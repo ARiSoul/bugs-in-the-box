@@ -1,5 +1,5 @@
 import { CHUNK, DENSITY_CLAMP } from './constants';
-import { BUILT, HARD } from './materials';
+import { BUILT, CARAMEL, HARD } from './materials';
 import { HIDDEN_CLEAR } from './sdf';
 import { CRATER_MAX, CRATER_WEIGHTS, craterReach, craterShape } from './crater';
 
@@ -269,10 +269,11 @@ export class Terrain {
    * Add thick flat pieces with round edges (eleven numbers each: the middle, two half axes square to each other, how
    * thick they are round them, and one not used here). Their body is hidden (COLLIDER: what is built is drawn apart, the
    * hidden body stops shots and bugs); what was solid keeps its material. The outer shell
-   * of the world stays as it is.
+   * of the world stays as it is. `look` 'caramel': drawn, as ground of caramel.
    */
-  deposit(pieces: readonly number[]): void {
+  deposit(pieces: readonly number[], look?: 'caramel'): void {
     const { sx, sy, sz, dens, scorch, material } = this;
+    const as = look === 'caramel' ? CARAMEL : BUILT;
     for (let q = 0; q + 10 < pieces.length; q += 11) {
       const px = pieces[q];
       const py = pieces[q + 1];
@@ -316,7 +317,7 @@ export class Terrain {
             const id = i + sx * (j + sy * k);
             // (clear samples round it too: a vertex of its body blends what all eight corners of its cell are of)
             if (dens[id] > 0 && d < HIDDEN_CLEAR) {
-              material[id] = BUILT;
+              material[id] = as;
               scorch[id] = 0;
             }
             if (d < dens[id]) dens[id] = d;

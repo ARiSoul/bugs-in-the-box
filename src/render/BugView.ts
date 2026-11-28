@@ -74,6 +74,12 @@ interface Leg {
 /** How long a blow's white glow lasts (s), and its colour. */
 const FLASH = 0.14;
 const FLASH_WHITE = new THREE.Color(0xffffff);
+/** Set in caramel: the colour it takes, and the warm light it gives back. */
+const CARAMEL_DARK = new THREE.Color(0x4a1e04);
+const CARAMEL_GLOW = new THREE.Color(0x3a1400);
+/** What a dressed bug's coat goes to: dead, grey; set in caramel, dark amber (linear). */
+const CORPSE_COAT = new THREE.Color().setRGB(0.05, 0.045, 0.04, THREE.LinearSRGBColorSpace);
+const CARAMEL_COAT = new THREE.Color(0x6a3208);
 
 export class BugView {
   readonly root = new THREE.Group();
@@ -103,6 +109,10 @@ export class BugView {
   tumble = 0;
   /** A blow lands: it glows white (1), fading over FLASH seconds. */
   flash = 0;
+  /** Set in caramel (0..1): it takes a dark amber, its shape kept. */
+  amber = 0;
+  private amberNow = 0;
+  private amberBase: { color: THREE.Color; emissive: THREE.Color }[] | null = null;
   private flashing = false;
   private fight = 0;
   /** Where its body rides when it stands on all its legs (a cockroach is low). */
@@ -149,6 +159,18 @@ export class BugView {
   private deadT = -1;
   /** How far a dead one has lost its colours (0..1). */
   dull = 0;
+  /** How far its coat goes to a flat colour (dead: grey; set in caramel: dark amber), and that colour. */
+  get fade(): number {
+    // (caramel all the way over its coat: the coats take 0.7..0.75 of this)
+    return Math.max(this.dull, this.amberNow * 1.33);
+  }
+  /** How far it is set in caramel (0..1): its coat turns glossy, like candy. */
+  get candy(): number {
+    return this.amberNow;
+  }
+  get fadeColor(): THREE.Color {
+    return this.amberNow > this.dull ? CARAMEL_COAT : CORPSE_COAT;
+  }
   /** Fell out of the world: nothing left to show. */
   private gone = false;
   /** The body: centre at rest, falling speed, orientation at death, the side it rolls to. */
@@ -414,6 +436,7 @@ export class BugView {
       for (const leg of this.legs) leg.pivot.rotation.z += leg.side * (0.75 + 0.3 * Math.sin(this.fight * 21 + leg.offset)) * this.tumble;
     }
     if (this.flash > 0 || this.flashing) this.glow(dt);
+    if (this.amber > 0 || this.amberNow > 0.001) this.caramel(dt);
     if (this.cases.length > 0) this.moveArmour(dt);
     if (this.pose.weight > 0.001) this.stand(ground);
     else if (this.posed) this.unpose();
@@ -425,6 +448,19 @@ export class BugView {
     this.flashing = this.flash > 0;
     for (const tint of this.tints) tint.m.emissive.copy(tint.emissive).lerp(FLASH_WHITE, this.flash * 0.8);
     this.flash = Math.max(0, this.flash - dt / FLASH);
+  }
+
+  /** Set in caramel: into dark amber, and out of it again. */
+  private caramel(dt: number): void {
+    if (!this.amberBase) this.amberBase = this.tints.map((t) => ({ color: t.m.color.clone(), emissive: t.m.emissive.clone() }));
+    this.amberNow += (this.amber - this.amberNow) * (1 - Math.exp(-dt * 4));
+    const k = this.amberNow < 0.001 && this.amber === 0 ? 0 : this.amberNow;
+    this.tints.forEach((t, i) => {
+      const b = (this.amberBase as { color: THREE.Color; emissive: THREE.Color }[])[i];
+      t.m.color.copy(b.color).lerp(CARAMEL_DARK, k * 0.85);
+      if (!this.flashing) t.m.emissive.copy(b.emissive).lerp(CARAMEL_GLOW, k);
+    });
+    if (k === 0) this.amberBase = null;
   }
 
   /** Into its shelter, or out of it. */

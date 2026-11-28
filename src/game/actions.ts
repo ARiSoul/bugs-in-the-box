@@ -57,6 +57,7 @@ const ABOUT: Readonly<Record<string, readonly [string, ...Tag[]]>> = {
   'wax-nest': ['Keeps off 60% until it breaks.', 'wax'],
   'titan-lift': ['A block torn out of the ground, thrown from over its head: it crushes where it lands.', 'earth'],
   'wing-storm': ['A gale beaten up before it: little harm, but it sweeps away every bug in its cone, off the map if they stand badly.', 'air'],
+  'honey-fall': ['A comb dropped on the spot you mark: it hurts who is near and leaves honey that holds them. Fire turns the honey to caramel.', 'honey', 'wax', 'sticky'],
   burrow: ['It digs along its aim and runs out through it. Three a match, once a turn; the turn goes on.', 'earth'],
   burst: ['It throws itself along its aim, far and fast, and lands softly. Twice a match; also while it gets away.', 'alive'],
   'thermal-paste': ['Smeared where you stand: others stick in it. It conducts shocks to all in it.', 'metal', 'sticky'],

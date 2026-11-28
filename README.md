@@ -11,7 +11,7 @@ Turn-based 3D artillery game in the browser. Bugs (ants, spiders, cockroaches, b
   - **Ants**: Burrow (a tunnel under the ground); specials Ant Column and Titan Lift.
   - **Spiders**: Web Shot and a thread to hang by; special Web Bow.
   - **Cockroaches**: Hard Shell (outlives one blow); specials Blackout Swarm and Wing Storm.
-  - **Bees**: they fly; special Queen's Flight.
+  - **Bees**: they fly; specials Queen's Flight and Honey Fall (a comb dropped on a marked spot, carried by the wind as it falls: its honey holds the enemies; the bees' own fire hardens it into caramel round them, and they skip a turn; the others' fire burns it away).
 - **Every bug has 100 health.** What tells the species apart is how hard each is to hurt (its toughness), its speed and its jump.
 - **Weapons and tags**: fire, electricity, silk, wax, chitin... meet and react (fire burns a web free, a whole shell stops an arc, a blast shatters chitin).
 - **Building and hiding**: a wall, a bridge and a shelter of each species' own.
@@ -19,7 +19,7 @@ Turn-based 3D artillery game in the browser. Bugs (ants, spiders, cockroaches, b
 - **Levels**: each species grows with play (ten levels, passives to learn, the second special unlocked at level 3).
 - **A computer opponent** at three levels (easy, normal, hard), which uses everything a player can.
 - **Online play**: rooms by a code or a link, matches in lockstep (only the inputs travel), checked by the server.
-- **Settings**: every number the game is tuned by (85 of them: weapons, species, passives, rules, physics) on a page, for testing and balance.
+- **Settings**: every number the game is tuned by (99 of them: weapons, species, passives, rules, physics) on a page, for testing and balance.
 
 ## Getting started
 
@@ -90,7 +90,7 @@ Each turn lasts 30 s (a rule on the setup screen). After a shot, the bug has 3 s
 | `npm run test` | all tests (Vitest), the golden replays included |
 | `npm run golden` | rewrite the golden replays (only when a change is meant to change how the game plays) |
 | `npm run bench` | CPU benchmark of the terrain pipeline and the bug physics |
-| `npm run balance -- [seeds]` | the computer plays itself on every map, every pair of species; prints who wins, and each weapon's use. `LEVELS=3,3` plays at level 3, `SPECIALS=titan-lift,wing-storm` picks second specials |
+| `npm run balance -- [seeds]` | the computer plays itself on every map, every pair of species; prints who wins, and each weapon's use. `LEVELS=3,3` plays at level 3, `SPECIALS=titan-lift,wing-storm,honey-fall` picks second specials |
 | `npm run crosscheck -- [port] [ticks]` | with the dev server running: whole matches recorded in Node are played again in a headless Chrome and back; they must be identical, bit for bit |
 
 Before a commit: `npm run typecheck && npm run test`.
@@ -118,7 +118,7 @@ The game reads these from the address (the setup screen writes most of them itse
 
 The **menu** box in the top-left corner of a match is for development:
 
-- **settings**: every number the game is tuned by, by group, with search, sliders, a mark on what is changed, back as shipped, export and import as JSON. Changes apply from the next match (Restart in the pause box plays the same match with them). **Your growth (testing)** sets each species' level, and **Load both specials now** fills both teams' special cards in the match (to try a special at once; `Specials → Load a turn` at 1000 loads them every turn).
+- **settings**: every number the game is tuned by, by group, with search, sliders, a mark on what is changed, back as shipped, export and import as JSON. Changes apply from the next match (Restart in the pause box plays the same match with them). **Your growth (testing)** sets each species' level, and **Load both specials now** fills both teams' special cards in the match (to try a special at once; `Specials → Load a turn` at 1000 loads them every turn). **Everything, for testing** gives every team, from then on in the match, every special of its species, always loaded and in its quick slots, and Burst, Burrow, building and hiding as often as one likes (not online).
 - **setup**, **new match**, **random**: back to the setup screen, the same map anew, another seed.
 - **free camera** and **cinematic camera**: fly round the map by hand, or along a scripted path.
 - **benchmark**: the terrain pipeline in the browser.

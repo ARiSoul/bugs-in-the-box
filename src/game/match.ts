@@ -86,8 +86,14 @@ export interface Web {
   readonly paste: number;
   /** Whose it is. */
   readonly team: number;
-  /** Honey from a melted comb. */
+  /** Honey (from a melted comb, a Honey Fall, caramel's top). */
   readonly honey?: boolean;
+  /** Honey: the units that pulled free of it (it holds the others on), and how long each still has to pull (ticks). */
+  freed?: number[];
+  pulls?: Record<number, number>;
+  /** Honey hardened into caramel (it does not again), and the units it set in it. */
+  hardened?: boolean;
+  set?: number[];
   /** Burst open by a special attack (render only). */
   readonly grand: boolean;
   /** Turns left, and pulling (ticks) it still stands. */
@@ -211,10 +217,18 @@ export type MatchEvent =
   | { type: 'collapse'; x: number; y: number; z: number; unit: number }
   | { type: 'cover'; x: number; y: number; z: number; units: readonly number[] }
   | { type: 'lights'; x: number; y: number; z: number; units: readonly number[] }
+  /** A comb is dropped onto a mark: it falls from `high` over it and lands in `ticks`. */
+  | { type: 'comb'; unit: number; x: number; y: number; z: number; nx: number; ny: number; nz: number; lx: number; ly: number; lz: number; lost: boolean; high: number; ticks: number }
+  /** It landed and broke: whom it hurt; its honey is the web `web`. */
+  | { type: 'combHit'; x: number; y: number; z: number; units: readonly number[]; web: number }
+  /** Fire on honey: it hardened into a lump of caramel there, `radius` wide. */
+  | { type: 'caramel'; x: number; y: number; z: number; nx: number; ny: number; nz: number; radius: number; half: number; units: readonly number[]; web: number; honey: number }
   | { type: 'shell'; unit: number }
   | { type: 'skill'; team: number }
   | { type: 'web'; id: number }
   | { type: 'stuck'; unit: number }
+  /** It pulled free of honey (the honey stays, for the others). */
+  | { type: 'freed'; unit: number }
   | { type: 'webGone'; id: number; torn: boolean }
   | { type: 'damage'; unit: number; amount: number }
   | { type: 'death'; unit: number }
@@ -272,6 +286,15 @@ export interface Column {
   /** The unit it swarms (-1: none yet). */
   victim: number;
 }
+
+/** A swarm sets out raised (or lowered) this much at most (the upward part of its way). */
+export const FLOCK_RISE = 0.3;
+
+/** For testing: how many uses a team has left of what it has only some of. */
+const TESTING_USES = 99;
+
+/** Whether a weapon is aimed by marking a spot (from above). */
+export const marked = (w: Weapon): boolean => w.kind === 'brood' || w.kind === 'comb';
 
 /** A brood called in the dark: ticks until it covers the mark, between bites, until the light is back; its bites. */
 export const BROOD_COVER = 108;
@@ -351,6 +374,41 @@ export interface Brood {
   readonly units: number[];
   readonly harm: number[];
 }
+
+/** A comb on its way down onto the mark (Honey Fall). */
+export interface Comb {
+  readonly at: Mark;
+  /** Where the wind carries it (null: off the world). */
+  readonly land: Mark | null;
+  ticks: number;
+}
+
+/** A comb falls this many ticks, from this high over the mark at most (less under a ceiling). */
+export const COMB_DROP = 66;
+export const COMB_HIGH = 26;
+/** The damage at the edge of what a comb covers, as a fraction of the full one. */
+export const COMB_EDGE = 0.4;
+/** How hard a comb throws a bug right under it, up (and a quarter of that outwards), over a floor of 1.5. */
+const COMB_THROW = 6;
+/** Where it lands is looked for straight down from this far over the mark's height, down to this far under it. */
+const COMB_OVER = 3;
+const COMB_BELOW = 12;
+/** A comb the wind carries against a wall stops this far from it; it does not land on ground steeper than this (the normal's up part). */
+const COMB_WALL = 0.8;
+const COMB_STEEP = 0.4;
+/** A web this near where it lands is broken with it. */
+const COMB_WEB = 2;
+/** How long its hit is looked at before the shooter may walk away. */
+const COMB_LINGER = Math.round(3 * TICK_RATE);
+/** A comb is marked on ground that faces up this much at least (it falls straight down). */
+export const COMB_FLAT = 0.5;
+/** Caramel: how far across (of its honey's radius) and how thick (a half) the lump is. */
+export const CARAMEL_WIDE = 0.8;
+export const CARAMEL_THICK = 1.05;
+/** Caramel: how much room it leaves round an enemy set in it. */
+const CARAMEL_ROOM = 0.3;
+/** Caramel settles on the ground found this far under its honey at most (in the crater of the fire that hardens it). */
+const CARAMEL_SEAT = 8;
 
 /** How long the bugs a gale threw are looked at, once its front has passed, before the turn goes on. */
 const GALE_LINGER = Math.round(1.5 * TICK_RATE);
@@ -466,6 +524,12 @@ export class Match {
   column: Column | null = null;
   /** The brood on its way, if any, and the spot marked for one. */
   brood: Brood | null = null;
+  /** A comb on its way down, if any. */
+  comb: Comb | null = null;
+  /** For testing: every special of a team's species, always loaded, and unlimited uses (`testAll`). */
+  testing = false;
+  /** Why the spot pointed at last is no mark ('' : it is one, or none was pointed at). */
+  markWhy: '' | 'too far' | 'not flat' | 'no ground' = '';
   mark: Mark | null = null;
   /** The swarm a player flies, if any, and the rings laid out for it. */
   flock: Flock | null = null;
@@ -745,6 +809,7 @@ export class Match {
       if (this.gusts.length > 0) this.galeTick();
       if (this.column) this.columnTick(this.column, unit, input);
       else if (this.brood) this.broodTick(this.brood, unit);
+      else if (this.comb) this.combTick(this.comb, unit);
       else if (this.flock) this.flockTick(this.flock, unit, input);
       else if (this.lingerTicks > 0) {
         // (a special attack's hit is looked at first; then the shooter may walk away)
@@ -909,11 +974,12 @@ export class Match {
       this.putAt(unit, w, input.place);
       return this.going ? this.goHide(unit) : IDLE;
     }
-    if (this.stance && w.kind === 'brood' && input.mark) this.setMark(unit, input.mark, w);
+    if (this.stance && marked(w) && input.mark) this.setMark(unit, input.mark, w);
     if (this.charging) {
       if (input.fire) this.power += 1 / CHARGE_TICKS;
-      if (!input.fire || this.power >= 1) {
-        if (this.power > 1) this.power = 1;
+      const cap = this.chargeCap(unit);
+      if (!input.fire || this.power >= cap) {
+        if (this.power > cap) this.power = cap;
         if (w.kind === 'burrow') {
           this.charging = false;
           this.burrow(unit, w, this.power);
@@ -928,8 +994,8 @@ export class Match {
     if (fireDown && unit.bug.grounded) {
       if (w.kind === 'wall' || w.kind === 'bridge') this.build(unit, w);
       else if (w.kind === 'shelter') this.shelter(unit, w);
-      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || (w.kind === 'brood' && this.mark)) this.fire(unit, w);
-      else if (w.kind !== 'brood') {
+      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
+      else if (!marked(w)) {
         this.charging = true;
         this.power = 0;
       }
@@ -965,6 +1031,7 @@ export class Match {
   private leaveStance(): void {
     this.stance = false;
     this.charging = false;
+    this.markWhy = '';
     if (this.currentWeapon.sceneTicks > 0) this.weapon = this.keptBy(this.activeUnit);
   }
 
@@ -976,9 +1043,19 @@ export class Match {
 
   /** Whether the unit has weapon `index` (a special attack may still have to load). */
   has(u: Unit, index: number): boolean {
-    // (of its species' special attacks, only the one its team took)
-    if (WEAPONS[index].sceneTicks > 0 && index !== this.special(u.team)) return false;
+    // (of its species' special attacks, only the one its team took; testing: all of them)
+    if (WEAPONS[index].sceneTicks > 0 && index !== this.special(u.team) && !(this.testing && WEAPONS[index].species === u.bug.species.id)) return false;
     return hasWeapon(u.bug.species.id, WEAPONS[index]) || this.usesLeft(u.team, index) > 0;
+  }
+
+  /**
+   * For testing (the settings page, not online): from now on in this match every team has every special of its species,
+   * always loaded, and as many uses of what it has only some of (Burst, Burrow, building, hiding) as it likes. Its own
+   * limits a turn stay.
+   */
+  testAll(): void {
+    this.testing = true;
+    for (let t = 0; t < this.teams.length; t++) this.pools[t].set(CHARGE_POOL, SKILL_FULL);
   }
 
   /** The special attack a team took into the match (its weapon index; -1: its species has none). */
@@ -994,13 +1071,14 @@ export class Match {
   usesLeft(team: number, index: number): number {
     const r = this.pools[team];
     const w = WEAPONS[index];
+    if (this.testing && w.start !== undefined) return TESTING_USES;
     const n = r.amount(usesPool(w.id));
     return w.start === undefined || w.alone ? n : Math.min(n, r.amount(WORKS_POOL));
   }
 
   /** Whether the unit can use weapon `index` now. */
   canUse(u: Unit, index: number): boolean {
-    return this.has(u, index) && (WEAPONS[index].sceneTicks === 0 || this.pools[u.team].amount(CHARGE_POOL) >= SKILL_FULL);
+    return this.has(u, index) && (WEAPONS[index].sceneTicks === 0 || this.testing || this.pools[u.team].amount(CHARGE_POOL) >= SKILL_FULL);
   }
 
   /** Whether `a` was used this turn as often as it may be. */
@@ -1011,7 +1089,7 @@ export class Match {
   /** `a` is used by `u`: what it costs comes off its side's pools, and its limit a turn counts it. */
   private use(u: Unit, a: AbilityDef): void {
     const team = u.team;
-    pay(costFor(a, u.bug.species.id), this.pools[team]);
+    if (!this.testing) pay(costFor(a, u.bug.species.id), this.pools[team]);
     if (a.perTurn !== undefined) this.usedOn.set(a.id, this.turnNumber);
   }
 
@@ -1057,6 +1135,13 @@ export class Match {
   /** Spaces for items. */
   spaces(team: number): number {
     return this.options.bag ?? levelAt(this.teams[team].growth?.level ?? 1).spaces + this.passive(team, 'carrier');
+  }
+
+  /** How far a unit may charge a shot (in honey, not all the way). */
+  chargeCap(u: Unit): number {
+    if (u.web < 0) return 1;
+    const w = this.webs.find((q) => q.id === u.web);
+    return w?.honey ? this.tuning.get(RULE.honeyCharge) : 1;
   }
 
   /** How far a brood of the active team covers. */
@@ -1113,10 +1198,24 @@ export class Match {
       u.web = w ? w.id : -1;
       u.bug.slow = w ? this.tuning.get(RULE.webSlow) : this.stuckTo(u);
       if (!w || u !== active || (move.move === 0 && !move.jump)) continue;
-      if (--w.strength > 0) continue;
-      this.removeWeb(w, true);
+      if (w.honey) {
+        // (set in caramel: no pulling out)
+        if (w.set?.includes(u.id)) continue;
+        // (each pulls on its own, and honey holds longer than silk)
+        const pulls = (w.pulls ??= {});
+        const left = (pulls[u.id] ?? Math.round(this.ticks(RULE.webTear) * this.tuning.get(RULE.honeyTear))) - 1;
+        pulls[u.id] = left;
+        if (left > 0) continue;
+      } else if (--w.strength > 0) continue;
       u.web = -1;
       u.bug.slow = 1;
+      if (w.honey) {
+        // (out of honey: it alone is free, the honey holds the others on)
+        (w.freed ??= []).push(u.id);
+        this.events.push({ type: 'freed', unit: u.id });
+        continue;
+      }
+      this.removeWeb(w, true);
       if (w.team >= 0 && w.team !== u.team && w.paste < 0) this.damage(u, this.passive(w.team, 'barbs'));
     }
   }
@@ -1127,6 +1226,7 @@ export class Match {
     if (!b.grounded) return null;
     for (const w of this.webs) {
       if (w.paste >= 0 ? w.paste === u.team : b.species.silk) continue;
+      if (w.freed?.includes(u.id)) continue;
       const dx = b.x - w.x;
       const dy = b.y - w.y;
       const dz = b.z - w.z;
@@ -1214,9 +1314,23 @@ export class Match {
     const dx = p[0] - b.x;
     const dy = p[1] - b.y;
     const dz = p[2] - b.z;
-    if (!(dx * dx + dy * dy + dz * dz <= w.markRange * w.markRange)) return;
+    if (!(dx * dx + dy * dy + dz * dz <= w.markRange * w.markRange)) {
+      if (w.kind === 'comb') {
+        this.mark = null;
+        this.markWhy = 'too far';
+      }
+      return;
+    }
+    this.markWhy = '';
     const m = this.toSurface(p[0], p[1], p[2]);
     // (a spot in the air is none)
+    // (a comb falls straight down: on ground that faces up; a spot it refuses is no mark)
+    const near = m !== null && (m.x - p[0]) * (m.x - p[0]) + (m.y - p[1]) * (m.y - p[1]) + (m.z - p[2]) * (m.z - p[2]) < 9;
+    if (w.kind === 'comb' && (!m || !near || m.ny < COMB_FLAT)) {
+      this.mark = null;
+      this.markWhy = m && near ? 'not flat' : 'no ground';
+      return;
+    }
     if (m && (m.x - p[0]) * (m.x - p[0]) + (m.y - p[1]) * (m.y - p[1]) + (m.z - p[2]) * (m.z - p[2]) < 9) this.mark = m;
   }
 
@@ -1258,6 +1372,233 @@ export class Match {
     this.brood = null;
     this.events.push({ type: 'lights', x: c.at.x, y: c.at.y, z: c.at.z, units: c.units });
     this.lingerTicks = LINGER_TICKS;
+  }
+
+  /** How far the wind carries a falling comb now (x, z). */
+  combDrift(): [number, number] {
+    const t = COMB_DROP / TICK_RATE;
+    const k = 0.5 * t * t * this.tuning.get(RULE.combDrift);
+    return [this.windX * k, this.windZ * k];
+  }
+
+  /**
+   * Where a comb let go over `at` lands: the wind carries it as it falls, as it carries a shot (`RULE.combDrift`), onto the
+   * ground under that place (down to a ledge below); null: nothing under it there, it falls out of the world.
+   */
+  combLanding(at: Mark): Mark | null {
+    let [ox, oz] = this.combDrift();
+    // (under a low ceiling: from under it)
+    const room = this.field.raycast(at.x, at.y + 0.5, at.z, 0, 1, 0, COMB_OVER);
+    const top = at.y + (room < 0 ? COMB_OVER : Math.max(0.6, room + 0.1));
+    // (carried sideways over the mark: something in the way stops it there, and it falls beside it)
+    const l = Math.sqrt(ox * ox + oz * oz);
+    if (l > 0.05) {
+      const t = this.field.raycast(at.x, top, at.z, ox / l, 0, oz / l, l);
+      if (t >= 0) {
+        const k = t > COMB_WALL ? (t - COMB_WALL) / l : 0;
+        ox *= k;
+        oz *= k;
+      }
+    }
+    const x = at.x + ox;
+    const z = at.z + oz;
+    if (this.field.sample(x, top, z) < 0) return null;
+    const down = this.field.raycast(x, top, z, 0, -1, 0, COMB_OVER + COMB_BELOW);
+    if (down < 0) return null;
+    const m = this.toSurface(x, top - down, z);
+    return m && m.ny >= COMB_STEEP ? m : null;
+  }
+
+  /** Whether a bug is set in caramel: it skips its turns while that honey holds it. */
+  encased(u: Unit): boolean {
+    if (u.web < 0 || !u.bug.alive) return false;
+    const w = this.webs.find((q) => q.id === u.web);
+    return w?.hardened === true && w.set?.includes(u.id) === true;
+  }
+
+  /**
+   * How far a comb that lands at `at` is from bug `u` (beyond its body), if it reaches it there: within `radius`, and no
+   * solid ground between them (a bug on a shelf below, or in a tunnel under it, is safe); -1: it does not.
+   */
+  combReach(at: Mark, u: Unit, radius: number): number {
+    const b = u.bug;
+    const dx = b.x - at.x;
+    const dy = b.y - at.y;
+    const dz = b.z - at.z;
+    let d = Math.sqrt(dx * dx + dy * dy + dz * dz) - b.species.radius;
+    if (d < 0) d = 0;
+    if (d > radius) return -1;
+    const sx = at.x + at.nx * 0.8;
+    const sy = at.y + at.ny * 0.8;
+    const sz = at.z + at.nz * 0.8;
+    const ex = b.x - sx;
+    const ey = b.y - sy;
+    const ez = b.z - sz;
+    const el = Math.sqrt(ex * ex + ey * ey + ez * ez);
+    if (el > b.species.radius && this.field.raycast(sx, sy, sz, ex / el, ey / el, ez / el, el - b.species.radius) >= 0) return -1;
+    return d;
+  }
+
+  /** A comb is let go over the mark: where it lands (the wind carries it), how high it falls from (under a ceiling, less). */
+  private dropComb(unit: Unit, at: Mark): void {
+    const land = this.combLanding(at);
+    const o = land ?? at;
+    const t = this.field.raycast(o.x, o.y + 1, o.z, 0, 1, 0, COMB_HIGH);
+    const high = t < 0 ? COMB_HIGH : Math.max(3, t - 0.5);
+    this.comb = { at, land, ticks: 0 };
+    this.events.push({ type: 'comb', unit: unit.id, x: at.x, y: at.y, z: at.z, nx: at.nx, ny: at.ny, nz: at.nz, lx: o.x, ly: land ? o.y : o.y - COMB_BELOW, lz: o.z, lost: !land, high, ticks: COMB_DROP });
+  }
+
+  /** One tick of a comb on its way down; when it lands, it breaks: it hurts and throws the enemies near, and pours its honey. */
+  private combTick(c: Comb, owner: Unit): void {
+    if (++c.ticks < COMB_DROP) return;
+    this.comb = null;
+    this.lingerTicks = COMB_LINGER;
+    const at = c.land;
+    // (carried off the edge by the wind: it falls out of the world)
+    if (!at) {
+      this.events.push({ type: 'combHit', x: c.at.x, y: c.at.y - COMB_BELOW, z: c.at.z, units: [], web: -1 });
+      return;
+    }
+    const w = this.currentWeapon;
+    const { x, y, z } = at;
+    // (it breaks, it does not blow up: no crater; a web where it lands is gone)
+    this.lookTicks = Math.max(this.lookTicks, LOOK_BLAST_TICKS);
+    for (let q = this.webs.length - 1; q >= 0; q--) {
+      const s = this.webs[q];
+      const near = COMB_WEB + s.radius * 0.5;
+      if ((s.x - x) * (s.x - x) + (s.y - y) * (s.y - y) + (s.z - z) * (s.z - z) < near * near) this.removeWeb(s, true);
+    }
+    const radius = w.coverRadius;
+    const hurt: number[] = [];
+    for (const u of this.units) {
+      const b = u.bug;
+      if (!b.alive || u.team === owner.team) continue;
+      const d = this.combReach(at, u, radius);
+      if (d < 0) continue;
+      hurt.push(u.id);
+      this.struck(u, Math.round(w.damage * this.hard * this.tired * (1 - ((1 - COMB_EDGE) * d) / radius)), tagsOf(w.id));
+      if (!b.alive || u.cover) continue;
+      // (thrown out from under it a little, and up: it lands back in the honey)
+      const dx = b.x - x;
+      const dz = b.z - z;
+      const hl = Math.sqrt(dx * dx + dz * dz);
+      const k = COMB_THROW * (1 - d / radius) + 1.5;
+      b.push(hl > 0.1 ? (dx / hl) * k * 0.25 : 0, k, hl > 0.1 ? (dz / hl) * k * 0.25 : 0);
+    }
+    const web = this.pour(at, w.webRadius, w.webTurns * this.teams.length, owner.team);
+    this.events.push({ type: 'combHit', x, y, z, units: hurt, web });
+  }
+
+  /** A puddle of honey on the ground at a place, that holds every team but `team` (it takes the place of honey right there); its web id. */
+  private pour(on: Mark, radius: number, turns: number, team: number): number {
+    for (let q = this.webs.length - 1; q >= 0; q--) {
+      const s = this.webs[q];
+      const near = radius * 0.5;
+      if (s.honey && (s.x - on.x) * (s.x - on.x) + (s.y - on.y) * (s.y - on.y) + (s.z - on.z) * (s.z - on.z) < near * near) this.removeWeb(s, false);
+    }
+    const id = this.nextWebId++;
+    this.webs.push({ id, x: on.x, y: on.y, z: on.z, nx: on.nx, ny: on.ny, nz: on.nz, radius, turns, strength: this.ticks(RULE.webTear), grand: false, paste: team, team, honey: true });
+    this.events.push({ type: 'web', id });
+    return id;
+  }
+
+  /**
+   * Fire of the honey's own side on it: it hardens into a lump of caramel, solid ground (a rounded hexagon, three flat
+   * pieces across each other), seated on the ground under the honey. An enemy in it is set in it (a hole in the caramel
+   * as big as it, burnt: `RULE.caramelBurn`), and the honey round it holds on a round longer; a bug of its own side is
+   * lifted onto it, where there is room. Honey hardens once.
+   */
+  private caramel(w: Web): void {
+    const nx = w.nx;
+    const ny = w.ny;
+    const nz = w.nz;
+    // (on the ground there now: a blast may have dug it away; none near, and the honey is just gone)
+    const down = this.field.raycast(w.x + nx, w.y + ny, w.z + nz, -nx, -ny, -nz, CARAMEL_SEAT);
+    if (down < 0 || !this.field.deposit) {
+      this.removeWeb(w, true);
+      return;
+    }
+    w.hardened = true;
+    // (it holds a round from now)
+    w.turns = this.teams.length;
+    // (in a crater the fire dug: it runs down and fills it, up to where the honey lay)
+    const deep = down > 1 ? down - 1 : 0;
+    const thick = CARAMEL_THICK + deep * 0.5;
+    // (two ways across the ground there, square to each other)
+    let ax = 0;
+    let ay = 0;
+    let az = 0;
+    if (ny > 0.9 || ny < -0.9) ax = 1;
+    else ay = 1;
+    let tx = ay * nz - az * ny;
+    let ty = az * nx - ax * nz;
+    let tz = ax * ny - ay * nx;
+    const tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+    tx /= tl;
+    ty /= tl;
+    tz /= tl;
+    const sx = ny * tz - nz * ty;
+    const sy = nz * tx - nx * tz;
+    const sz = nx * ty - ny * tx;
+    const R = w.radius * CARAMEL_WIDE;
+    const cx = w.x + nx * (0.35 - deep * 0.5);
+    const cy = w.y + ny * (0.35 - deep * 0.5);
+    const cz = w.z + nz * (0.35 - deep * 0.5);
+    const pieces: number[] = [];
+    // (cos and sin of 0, 60 and 120 degrees)
+    const C = [1, 0.5, -0.5];
+    const S = [0, 0.8660254037844386, 0.8660254037844386];
+    for (let k = 0; k < 3; k++) {
+      const ux = (tx * C[k] + sx * S[k]) * R;
+      const uy = (ty * C[k] + sy * S[k]) * R;
+      const uz = (tz * C[k] + sz * S[k]) * R;
+      const v = R * 0.57;
+      pieces.push(cx, cy, cz, ux, uy, uz, (sx * C[k] - tx * S[k]) * v, (sy * C[k] - ty * S[k]) * v, (sz * C[k] - tz * S[k]) * v, thick, 0);
+    }
+    this.field.deposit(pieces, 'caramel');
+    const set: Unit[] = [];
+    for (const u of this.units) {
+      const b = u.bug;
+      if (!b.alive) continue;
+      const rx = b.x - cx;
+      const ry = b.y - cy;
+      const rz = b.z - cz;
+      const h = rx * nx + ry * ny + rz * nz;
+      const px = rx - nx * h;
+      const py = ry - ny * h;
+      const pz = rz - nz * h;
+      if (px * px + py * py + pz * pz > (R + b.species.radius) * (R + b.species.radius) || h < -1 - deep || h > thick + b.species.radius * 2) continue;
+      // (an enemy the honey holds is set in it, in a hole of its own; any other bug there is not buried: a hole, or lifted onto it)
+      const hole = (): void => this.field.carve(b.x, b.y, b.z, b.species.radius + CARAMEL_ROOM, false, false);
+      if (u.cover) {
+        hole();
+        continue;
+      }
+      if (u.team !== w.paste) {
+        hole();
+        if (u.web === w.id && !w.freed?.includes(u.id)) set.push(u);
+        continue;
+      }
+      const lift = thick + b.species.radius + 0.05 - h;
+      if (lift <= 0) continue;
+      // (onto its top, if there is room there: not into a ceiling; else a hole)
+      if (this.field.sample(b.x + nx * lift, b.y + ny * lift, b.z + nz * lift) < b.species.radius * 0.5) {
+        hole();
+        continue;
+      }
+      b.x += nx * lift;
+      b.y += ny * lift;
+      b.z += nz * lift;
+      b.push(0, 0, 0);
+    }
+    w.set = set.map((u) => u.id);
+    this.events.push({ type: 'caramel', x: cx, y: cy, z: cz, nx, ny, nz, radius: R, half: thick, units: w.set, web: w.id, honey: w.radius });
+    for (const u of set) {
+      u.web = w.id;
+      this.damage(u, Math.round(this.tuning.get(RULE.caramelBurn) * this.hard));
+      this.events.push({ type: 'reacted', unit: u.id, word: 'set in caramel' });
+    }
   }
 
   // ---------------------------------------------------------------- building and hiding
@@ -1532,6 +1873,7 @@ export class Match {
       this.column = { head: this.columnHead(unit), path: [], left: Math.round(this.ticks(RULE.march) * power * (this.passive(unit.team, 'long-march') || 1)), swarm: 0, still: 0, victim: -1 };
     } else if (w.kind === 'flock') this.flock = this.newFlock(unit);
     else if (w.kind === 'brood' && this.mark) this.brood = { at: this.mark, ticks: 0, units: [], harm: [] };
+    else if (w.kind === 'comb' && this.mark) this.dropComb(unit, this.mark);
     else if (w.kind === 'gale') {
       // (the bugs it throws are looked at as they fly: from its last hit on)
       this.lingerTicks = this.gale(unit, w) + GALE_LINGER;
@@ -1615,7 +1957,8 @@ export class Match {
     const b = u.bug;
     const [dx, dy, dz] = this.aimDirection(u, aimed);
     const off = b.species.radius + 1.6;
-    const f = new Flock(b.x + dx * off, b.y + dy * off + 0.6, b.z + dz * off, this.rings).aim(dx, dy, dz);
+    // (it sets out the way the bee faces, near level: a steep aim, as every turn starts, would send it up)
+    const f = new Flock(b.x + dx * off, b.y + dy * off + 0.6, b.z + dz * off, this.rings).aim(dx, dy > FLOCK_RISE ? FLOCK_RISE : dy < -FLOCK_RISE ? -FLOCK_RISE : dy, dz);
     f.left = Math.round(f.left * (this.passive(u.team, 'long-flight') || 1));
     return f;
   }
@@ -1901,6 +2244,8 @@ export class Match {
       this.events.push({ type: 'over', winner: this.winner });
       return;
     }
+    // (a second pass if every bug that could play was set in caramel: each skips one turn, and then plays)
+    for (let pass = 0; pass < 2; pass++)
     for (let k = 0; k < n; k++) {
       const t = (team + k) % n;
       if (this.teamHealth(t) <= 0) continue;
@@ -1908,6 +2253,13 @@ export class Match {
       for (let j = 0; j < members.length; j++) {
         const u = members[(this.nextInTeam[t] + j) % members.length];
         if (!u.bug.alive || u.bug.health <= 0) continue;
+        // (set in caramel: it skips its next turn, once, and says so; the honey may still hold it)
+        if (this.encased(u)) {
+          const w = this.webs.find((q) => q.id === u.web);
+          if (w?.set) w.set = w.set.filter((id) => id !== u.id);
+          this.events.push({ type: 'reacted', unit: u.id, word: 'set fast: skips its turn' });
+          continue;
+        }
         this.nextInTeam[t] = (members.indexOf(u) + 1) % members.length;
         this.active = this.units.indexOf(u);
         this.phase = 'aim';
@@ -1916,7 +2268,9 @@ export class Match {
         this.lingerTicks = 0;
         this.column = null;
         this.brood = null;
+        this.comb = null;
         this.mark = null;
+        this.markWhy = '';
         this.flock = null;
         this.rings = [];
         this.weapon = this.keptBy(u);
@@ -1993,7 +2347,10 @@ export class Match {
   }
 
   /** Something with these tags happens within `r` of a place: what is built there, and the webs, take it as their tags say. */
-  private react(x: number, y: number, z: number, r: number, by: readonly Tag[]): void {
+  /** `side`: the team whose doing it is (fire happens only on its own turn: a shot, a blast, a dig). */
+  private react(x: number, y: number, z: number, r: number, by: readonly Tag[], side = this.units[this.active].team): void {
+    // (honey this very fire pours, melting a comb, is not hardened by it)
+    const poured = this.nextWebId;
     for (const s of this.structures) {
       const burn = reaction('burn', by, s.tags);
       const wear = reaction('melt', by, s.tags) ?? reaction('brittle', by, s.tags);
@@ -2013,12 +2370,22 @@ export class Match {
       this.events.push({ type: 'worn', build: s.id, x, y, z, radius: wide, word: wear.word });
       if (wear.id === 'melt') this.spill(s, at[0].i, x, z);
     }
-    if (by.includes('fire'))
-      for (let q = this.webs.length - 1; q >= 0; q--) {
-        const w = this.webs[q];
-        const reach = r + w.radius;
-        if (w.paste < 0 && (w.x - x) * (w.x - x) + (w.y - y) * (w.y - y) + (w.z - z) * (w.z - z) < reach * reach) this.removeWeb(w, true);
+    if (by.includes('fire')) {
+      // (fire burns a web; honey the fire of its own side hardens into caramel, the other side's burns away)
+      const fired: Web[] = [];
+      for (const w of this.webs) {
+        const reach = r + w.radius * (w.honey ? 0.6 : 1);
+        if ((w.x - x) * (w.x - x) + (w.y - y) * (w.y - y) + (w.z - z) * (w.z - z) < reach * reach) fired.push(w);
       }
+      for (const w of fired) {
+        if (!this.webs.includes(w)) continue;
+        if (w.paste < 0) this.removeWeb(w, true);
+        else if (w.honey && w.id < poured) {
+          if (w.paste !== side) this.removeWeb(w, true);
+          else if (!w.hardened) this.caramel(w);
+        }
+      }
+    }
   }
 
   private light(s: Structure, i: number, spread: number): void {
@@ -2579,7 +2946,8 @@ export class Match {
       const sy = s.y - y;
       const sz = s.z - z;
       const near = w.blastRadius + s.radius * 0.5;
-      if (sx * sx + sy * sy + sz * sz < near * near) this.removeWeb(s, true);
+      // (honey that fire gets to hardens instead: see `react`)
+      if (sx * sx + sy * sy + sz * sz < near * near && !(s.honey && tags.includes('fire'))) this.removeWeb(s, true);
     }
     this.react(x, y, z, w.blastRadius, tags);
     for (const it of this.items.near(x, y, z, w.blastRadius + BOX)) {
@@ -2811,8 +3179,9 @@ export class Match {
       }
     }
     const on = u.effects.tags();
-    if (u.web >= 0 && reaction('burn', by, on)) {
-      const w = this.webs.find((q) => q.id === u.web);
+    const holding = u.web >= 0 ? this.webs.find((q) => q.id === u.web) : undefined;
+    if (u.web >= 0 && !holding?.honey && reaction('burn', by, on)) {
+      const w = holding;
       if (w) this.removeWeb(w, false);
       u.web = -1;
       u.bug.slow = 1;

@@ -53,6 +53,15 @@ export function ownColor(get: (v: BugView) => THREE.Color): V3 {
 }
 
 
+/** Set in caramel: a coat's roughness goes low, and a sharp warm glint comes where it faces the view. */
+export function candied(m: THREE.MeshPhysicalNodeMaterial, rough: F): void {
+  const k = own((v) => v.candy);
+  m.roughnessNode = mix(rough, float(0.06), k);
+  const facing = abs(normalView.dot(positionViewDirection)) as unknown as F;
+  const glint = vec3(1, 0.82, 0.55).mul(facing.pow(18).mul(0.55).add(float(1).sub(facing).pow(3).mul(0.25))).mul(k);
+  m.emissiveNode = m.emissiveNode ? (m.emissiveNode as unknown as V3).add(glint) : glint;
+}
+
 /** The coats made so far: every fighter of a team shares them (a shader is slow to make). */
 const COATS = new Map<string, THREE.MeshPhysicalNodeMaterial>();
 
@@ -87,12 +96,14 @@ function coating(o: Coat): THREE.MeshPhysicalNodeMaterial {
     glow = glow.add(color(o.edge).mul(joint.mul(0.28))) as unknown as V3;
   }
   // (what happens to this one bug: dead, it fades; a special attack lights it up)
-  const dull = own((v) => v.dull);
+  const dull = own((v) => v.fade);
   m.fog = false;
-  m.colorNode = mix(c, vec3(0.045, 0.04, 0.034), dull.mul(0.75));
+  // (dead: grey; set in caramel: dark amber)
+  m.colorNode = mix(c, ownColor((v) => v.fadeColor), dull.mul(0.75));
   m.roughnessNode = (uniform(o.rough) as unknown as F).add(fine.mul(0.1));
   m.normalNode = bumpMap(bump, float(0.02));
   m.emissiveNode = glow.add(color(o.shell).mul(0.07)).mul(dull.oneMinus()).add(ownColor((v) => (o.limb ? v.legSkin : v.skin).emissive));
+  candied(m, m.roughnessNode as unknown as F);
   return m;
 }
 

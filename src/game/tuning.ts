@@ -14,7 +14,7 @@ export const TUNING = new Settings();
 const title = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
 
 /** Setting ids, by what they tune. */
-export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push'): string => `weapon.${w.id}.${what}`;
+export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push' | 'cover' | 'honey' | 'rounds'): string => `weapon.${w.id}.${what}`;
 export const speciesSetting = (s: BugSpecies, what: 'toughness' | 'walk' | 'jump'): string => `species.${s.id}.${what}`;
 
 for (const w of WEAPONS) {
@@ -23,6 +23,11 @@ for (const w of WEAPONS) {
   if (w.kind === 'gale') {
     TUNING.define({ id: weaponSetting(w, 'reach'), group: w.name, label: 'Reach', unit: 'units', min: 4, max: 60, step: 1, value: w.reach, help: 'How far its gale reaches.' });
     TUNING.define({ id: weaponSetting(w, 'push'), group: w.name, label: 'Push', unit: 'units/s', min: 0, max: 80, step: 1, value: w.push ?? 0, help: 'How hard it throws a bug right before it (60% of that at its far end).' });
+  }
+  if (w.kind === 'comb') {
+    TUNING.define({ id: weaponSetting(w, 'cover'), group: w.name, label: 'Reach', unit: 'units', min: 1, max: 20, step: 0.5, value: w.coverRadius, help: 'How far round where it lands it hurts (less at the edge).' });
+    TUNING.define({ id: weaponSetting(w, 'honey'), group: w.name, label: 'Honey: radius', unit: 'units', min: 1, max: 20, step: 0.5, value: w.webRadius, help: 'How wide the puddle of honey it leaves is.' });
+    TUNING.define({ id: weaponSetting(w, 'rounds'), group: w.name, label: 'Honey: rounds', unit: 'rounds', min: 1, max: 10, step: 1, value: w.webTurns, help: 'How many rounds its honey holds.' });
   }
   if (w.arcs > 0) TUNING.define({ id: weaponSetting(w, 'arc'), group: w.name, label: 'Arc damage', unit: 'health', min: 0, max: 200, step: 1, value: w.arcDamage, help: 'What each arc takes.' });
 }
@@ -57,6 +62,10 @@ export const RULE = {
   skillDone: TUNING.define({ id: 'specials.done', group: 'Specials', label: 'Load by damage done', unit: '× damage', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What hurting an enemy loads (by the blow, before its toughness).' }),
   skillTaken: TUNING.define({ id: 'specials.taken', group: 'Specials', label: 'Load by damage taken', unit: '× damage', min: 0, max: 10, step: 0.1, value: 1.8, help: 'What being hurt loads.' }),
 
+  honeyCharge: TUNING.define({ id: 'honey.charge', group: 'Honey', label: 'Held: charge', unit: '× full charge', min: 0.1, max: 1, step: 0.05, value: 0.6, help: 'How far a bug held in honey may charge a shot.' }),
+  honeyTear: TUNING.define({ id: 'honey.tear', group: 'Honey', label: 'Time to pull free', unit: '× a web', min: 0.5, max: 5, step: 0.25, value: 2, help: 'How much longer than out of a web a bug pulls to get out of honey (each on its own).' }),
+  caramelBurn: TUNING.define({ id: 'honey.caramel', group: 'Honey', label: 'Caramel burns', unit: 'health', min: 0, max: 100, step: 1, value: 30, help: 'What an enemy set in caramel takes, as the fire of the honey\'s own side hardens it (it then skips its turns while the honey holds it).' }),
+  combDrift: TUNING.define({ id: 'honey.drift', group: 'Honey', label: 'Comb: wind', unit: '× the wind', min: 0, max: 3, step: 0.1, value: 1.5, help: 'How much the wind carries a falling comb (1: as it carries a shot).' }),
   webSlow: TUNING.define({ id: 'webs.slow', group: 'Webs', label: 'Held: speed', unit: '× speed', min: 0, max: 1, step: 0.01, value: 0.12, help: 'How fast a bug held in a web still walks.' }),
   webTear: TUNING.define({ id: 'webs.tear', group: 'Webs', label: 'Time to tear free', unit: 's', min: 0.5, max: 15, step: 0.5, value: 4, help: 'How long a held bug pulls (walking or jumping) before its web gives.' }),
 
@@ -113,6 +122,10 @@ export function tunedWeapons(set: SettingsSet): readonly Weapon[] {
     const arcDamage = w.arcs > 0 ? set.get(weaponSetting(w, 'arc')) : w.arcDamage;
     const reach = w.kind === 'gale' ? set.get(weaponSetting(w, 'reach')) : w.reach;
     const push = w.kind === 'gale' ? set.get(weaponSetting(w, 'push')) : w.push;
-    return damage === w.damage && blastRadius === w.blastRadius && arcDamage === w.arcDamage && reach === w.reach && push === w.push ? w : { ...w, damage, blastRadius, arcDamage, reach, push };
+    const coverRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'cover')) : w.coverRadius;
+    const webRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'honey')) : w.webRadius;
+    const webTurns = w.kind === 'comb' ? set.get(weaponSetting(w, 'rounds')) : w.webTurns;
+    const same = damage === w.damage && blastRadius === w.blastRadius && arcDamage === w.arcDamage && reach === w.reach && push === w.push && coverRadius === w.coverRadius && webRadius === w.webRadius && webTurns === w.webTurns;
+    return same ? w : { ...w, damage, blastRadius, arcDamage, reach, push, coverRadius, webRadius, webTurns };
   });
 }

@@ -1,5 +1,6 @@
 import { ITEM_LOOKS } from './itemLooks';
 import * as THREE from 'three/webgpu';
+import { honeyMaterial } from './honeyScene';
 import { float, mix, positionLocal, smoothstep, uniform, vec3 } from 'three/tsl';
 import { BOX, WAY_STEP, type Item, type ItemKind } from '../../game/items';
 import type { Match, MatchEvent } from '../../game/match';
@@ -76,8 +77,7 @@ export class ItemViews {
     this.wing.opacity = 0.45;
     this.wing.side = THREE.DoubleSide;
     this.paste = std(0xaeb7c4, 0.28, 0.35);
-    this.honey = std(0xd98a12, 0.12);
-    this.honey.emissive.setHex(0x5a2600);
+    this.honey = honeyMaterial();
     this.beamMat = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide });
     this.beamMat.fog = false;
     const high = positionLocal.y;
@@ -470,7 +470,11 @@ export class ItemViews {
         const z = pos.getZ(i);
         const an = Math.atan2(z, x);
         const r = 1 + 0.16 * Math.sin(an * 5 + w.id) + 0.09 * Math.sin(an * 9 + 2);
-        pos.setXYZ(i, x * r, pos.getY(i) * 0.09 + 0.02 * Math.sin(x * 11) * Math.cos(z * 9), z * r);
+        // (honey: a flat top that rounds down at its edge, as thick liquid does; paste: a low dome)
+        const y = pos.getY(i);
+        const k = Math.hypot(x, z);
+        const h = w.honey ? (y > 0 ? 0.075 * Math.sqrt(Math.max(0, 1 - k ** 8)) + 0.006 * Math.sin(x * 13 + z * 7) : -0.03) : y * 0.09 + 0.02 * Math.sin(x * 11) * Math.cos(z * 9);
+        pos.setXYZ(i, x * r, h, z * r);
       }
       blob.geometry.computeVertexNormals();
       blob.receiveShadow = true;
@@ -487,6 +491,8 @@ export class ItemViews {
         continue;
       }
       m.position.set(w.x, w.y, w.z);
+      // (hardened into caramel: the caramel shows, not the honey under it)
+      m.visible = !w.hardened;
       m.quaternion.setFromUnitVectors(UP, this.n.set(w.nx, w.ny, w.nz));
     }
   }

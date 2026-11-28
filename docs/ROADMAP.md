@@ -6,7 +6,7 @@ Each phase must end with something playable or measurable. Do not move on to the
 
 A PC proof of concept: six maps, four species with their own traits, defences and specials, building and hiding, boxes, levels and passives, a computer opponent, local and online matches (a room server, lockstep, checked by the server), all synthesized sound and music. Under it: a linked engine (attributes, effects, triggers, abilities, reactions, settings), whole matches as records checked across clients, the player's data in the browser first.
 
-**Next**, in this order: the bee's second special (Honey Fall) and the spider's (to be chosen); the Blackout Swarm looks strong (cockroaches win 62% with it, 50% with the Wing Storm); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
+**Next**, in this order: the spider's second special (to be chosen); the Blackout Swarm looks strong (cockroaches win 62% with it, 50% with the Wing Storm); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
 
 ## Phase 0 · Terrain (done)
 - [x] Density grid + chunked Surface Nets
@@ -59,11 +59,11 @@ Goal now: a PC demo first, as a proof of concept. The phone items below are post
 - [x] Cinematic camera in the menu, for every map (the scripted flight, with pause, skip and restart)
 - [x] Pause in a match (Esc or the HUD's button): continue, restart the match, or leave it for the menu
 - [x] Building and hiding: a wall, a bridge and a shelter of each species' own, limits per kind and in all, the hand in three parts; the other ideas one prototype at a time (IDEAS); boxes that give more
-- [ ] Abilities per species: spider done (Web Shot, the thread, Web Bow), the ant's done (Ant Column and Titan Lift, its own Burrow; Acid Charge and Lightning Mandible for later, in IDEAS; a team takes one special, picked on its setup card; the second unlocked by playing, at level 3); the cockroach done (Hard Shell, Blackout Swarm, Wing Storm; the other ideas in IDEAS); the bee done (flight, Queen's Flight); each team's species is picked in the menu
+- [ ] Abilities per species: spider done (Web Shot, the thread, Web Bow), the ant's done (Ant Column and Titan Lift, its own Burrow; Acid Charge and Lightning Mandible for later, in IDEAS; a team takes one special, picked on its setup card; the second unlocked by playing, at level 3); the cockroach done (Hard Shell, Blackout Swarm, Wing Storm; the other ideas in IDEAS); the bee done (flight, Queen's Flight, Honey Fall; Honey Bomb and Dripping Comb, other ways of it, in IDEAS); each team's species is picked in the menu
 
 ## Settings and admins (begun)
 
-- [ ] One registry of settings (id, value, unit, range, what it does), by module, instead of constants spread over the code: limits, times, speeds, damage, texts (**begun**: `engine/settings.ts`, `game/tuning.ts`: 85 settings: the weapons' damage, blast and arcs, the species' toughness, walk and jump, the passives' numbers, and the rules of falls, knockback, getting away, wind, specials' loading, webs, the Ant Column, the brood, the Burrow and the boxes; and the physics of bugs and shots: 85 in all)
+- [ ] One registry of settings (id, value, unit, range, what it does), by module, instead of constants spread over the code: limits, times, speeds, damage, texts (**begun**: `engine/settings.ts`, `game/tuning.ts`: 99 settings: the weapons' damage, blast and arcs, the Wing Storm's reach and push, the Honey Fall's reach, honey and rounds, the species' toughness, walk and jump, the passives' numbers, and the rules of falls, knockback, getting away, wind, specials' loading, webs, the Ant Column, the brood, the Burrow, honey (the held charge, pulling free, caramel, the comb's wind) and the boxes; and the physics of bugs and shots: 99 in all)
 - [x] The client's data, offline first: IndexedDB (Dexie) under a cache, an outbox and a sync engine for any server (`src/data/`); the old `localStorage` values brought in
 - [x] A match takes a frozen, numbered set of settings (as it takes a seed): every client must simulate with the same (`MatchOptions.tuning`, its hash)
 - [x] A local settings page, in development (the debug menu's **settings**): every setting by group, search, changed marks, back as shipped, export and import; the set is kept in the browser and the next match takes it

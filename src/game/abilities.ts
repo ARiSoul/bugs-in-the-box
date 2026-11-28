@@ -33,6 +33,7 @@ const TARGETS: Readonly<Record<WeaponKind, Target>> = {
   lift: 'aim',
   gale: 'aim',
   brood: 'mark',
+  comb: 'mark',
   flock: 'steer',
   trap: 'self',
   wall: 'place',

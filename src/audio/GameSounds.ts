@@ -169,6 +169,11 @@ export class GameSounds {
           engine.play('wings', { at, scene: true, rate: 1.25 });
           engine.play('pour', { at, scene: true, rate: 0.8 });
         } else if (kind === 'flock') engine.play('beesOut', { at, scene: true, rate: 1.2 });
+        else if (kind === 'comb') {
+          // (it lets the comb go: a buzz, and the rush of it falling)
+          engine.play('wings', { at, scene: true, rate: 1.6, level: 0.8 });
+          engine.play('cloth', { at: match.mark ?? at, scene: true, rate: 0.45, level: 1.4 });
+        }
         else if (kind === 'gale') {
           // (wings beaten hard, and the rush of air they send off)
           engine.play('wings', { at, rate: 0.55, level: 1.5 });
@@ -240,6 +245,21 @@ export class GameSounds {
       case 'emerge':
         engine.play('burrow', { at: e, rate: 1.15, level: 0.9 });
         engine.play('slam', { at: e, rate: 1.3, level: 0.45 });
+        break;
+      case 'combHit':
+        // (it breaks: a heavy thump, wax cracking, honey thrown)
+        this.music.duck(0.3);
+        engine.play('slam', { at: e, rate: 0.7, level: 1.2 });
+        engine.play('cracks', { at: e, rate: 1.3, level: 0.9 });
+        engine.play('pour', { at: e, rate: 0.6, level: 0.9 });
+        engine.play('wax', { at: e, rate: 0.8, level: 0.9 });
+        if (e.units.length > 0) this.impact(match);
+        break;
+      case 'freed':
+        engine.play('cloth', { at: match.units[e.unit].bug, rate: 0.7, level: 0.8 });
+        break;
+      case 'caramel':
+        engine.play('solder', { at: e, rate: 0.7, level: 0.8 });
         break;
       case 'galeHit': {
         // (the front slaps into a bug)

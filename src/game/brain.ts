@@ -1,10 +1,11 @@
 import { PIECE, SPAN, SPANS, toPiece } from './build';
-import { wordFor } from './reactions';
+import { surfaceDistance } from './field';
+import { tagsOf, wordFor } from './reactions';
 import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, galeDirection, GALE_LIFT, galeSpeed, launch, LIFT_HIGH, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -49,6 +50,11 @@ const GOOD = 22;
 const KILL = 25;
 /** What hurts its own side counts this many times. */
 const OWN = 1.6;
+/** What a shot is worth for each enemy it leaves held in honey. */
+const HELD = 10;
+/** What setting an enemy in caramel is worth (beyond its burn): a turn it skips. */
+const SET = 30;
+const normal = new Float64Array(3);
 const WALKS = 4;
 /** How long a tried shot flies at most; how long it walks at most (ticks, in three steps). */
 const FLIGHT = 260;
@@ -270,7 +276,7 @@ export class Brain {
       if (!match.canUse(u, index) || (w.sceneTicks > 0 && !this.specials)) return;
       // (not a shot: what builds, hides or digs is thought of on its own; a burrow, as a way somewhere)
       if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow') return;
-      if (w.kind === 'brood') {
+      if (marked(w)) {
         for (const e of enemies) this.queue.push(() => this.tryMark(match, u, w, index, e));
       } else if (w.kind === 'flock') {
         for (const e of enemies) this.queue.push(() => this.tryFlock(match, u, index, e));
@@ -320,7 +326,8 @@ export class Brain {
       oz = b.z + (vel[2] / speed) * out + b.nz * up;
     }
     const charge = Math.round((speed / w.maxSpeed) * CHARGE_TICKS);
-    if (charge > CHARGE_TICKS || charge < Math.ceil(MIN_POWER * CHARGE_TICKS)) return -1e9;
+    // (held in honey, it cannot charge all the way)
+    if (charge > CHARGE_TICKS * match.chargeCap(u) || charge < Math.ceil(MIN_POWER * CHARGE_TICKS)) return -1e9;
     const plan: Plan = { weapon: index, fx: 0, fz: 0, aimH: 1, aimV: 0, charge, score: 0, target: e.id, mark: null };
     if (!toAim(b, vel[0] / speed, vel[1] / speed, vel[2] / speed, plan)) return -1e9;
     plan.score = this.shotScore(match, u, b, bugs, w, vel[0] / speed, vel[1] / speed, vel[2] / speed, charge);
@@ -379,6 +386,14 @@ export class Brain {
 
   private blastScore(match: Match, u: Unit, at: Bug, w: Weapon, x: number, y: number, z: number): number {
     let s = 0;
+    // (fire on its own honey: the enemies it holds are set in caramel, burnt, and skip a turn)
+    if (tagsOf(w.id).includes('fire'))
+      for (const h of match.webs) {
+        if (!h.honey || h.hardened || h.paste !== u.team) continue;
+        const reach = w.blastRadius + h.radius * 0.6;
+        if ((h.x - x) * (h.x - x) + (h.y - y) * (h.y - y) + (h.z - z) * (h.z - z) >= reach * reach) continue;
+        for (const q of match.units) if (q.team !== u.team && q.bug.alive && q.web === h.id && !h.freed?.includes(q.id)) s += this.harmScore(u, q, match.tuning.get(RULE.caramelBurn)) + SET;
+      }
     for (const q of match.units) {
       if (!q.bug.alive) continue;
       s += this.harmScore(u, q, Math.round(w.damage * blastShare(q === u ? at : q.bug, x, y, z, w)));
@@ -427,13 +442,43 @@ export class Brain {
     const z = b.z - b.nz * r;
     const d2 = (x - u.bug.x) * (x - u.bug.x) + (y - u.bug.y) * (y - u.bug.y) + (z - u.bug.z) * (z - u.bug.z);
     if (!b.grounded || d2 > w.markRange * w.markRange * 0.96) return;
+    // (a comb falls straight down: on ground that faces up; it hurts less at its edge, and its honey holds them)
+    const comb = w.kind === 'comb';
+    if (comb && b.ny < COMB_FLAT) return;
+    const edge = comb ? 1 - COMB_EDGE : 0.6;
     let score = 0;
+    const at = { x, y, z, nx: b.nx, ny: b.ny, nz: b.nz };
     for (const q of match.units) {
       if (q.team === u.team || !q.bug.alive) continue;
+      if (comb) {
+        const d = match.combReach(at, q, w.coverRadius);
+        if (d >= 0) score += this.harmScore(u, q, Math.round(w.damage * (1 - (edge * d) / w.coverRadius)));
+        const dw = Math.sqrt((q.bug.x - x) * (q.bug.x - x) + (q.bug.y - y) * (q.bug.y - y) + (q.bug.z - z) * (q.bug.z - z));
+        if (dw < w.webRadius) score += HELD;
+        continue;
+      }
       const d = Math.max(0, Math.sqrt((q.bug.x - x) * (q.bug.x - x) + (q.bug.y - y) * (q.bug.y - y) + (q.bug.z - z) * (q.bug.z - z)) - q.bug.species.radius);
-      if (d < w.coverRadius) score += this.harmScore(u, q, Math.round(w.damage * (1 - (0.6 * d) / w.coverRadius)));
+      if (d < w.coverRadius) score += this.harmScore(u, q, Math.round(w.damage * (1 - (edge * d) / w.coverRadius)));
     }
-    this.plans.push({ weapon: index, fx: u.bug.fx, fz: u.bug.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: score * 0.9, target: e.id, mark: [x, y, z] });
+    // (a comb: let go up the wind of where it is to land, on ground there that it may be marked on, and that lands it there)
+    let mx = x;
+    let my = y;
+    let mz = z;
+    if (comb) {
+      const [ox, oz] = match.combDrift();
+      mx = x - ox;
+      mz = z - oz;
+      if ((mx - u.bug.x) * (mx - u.bug.x) + (y - u.bug.y) * (y - u.bug.y) + (mz - u.bug.z) * (mz - u.bug.z) > w.markRange * w.markRange * 0.96) return;
+      const down = match.field.raycast(mx, y + 3, mz, 0, -1, 0, 6);
+      if (down < 0) return;
+      // (the ground there, and that it faces up enough to be marked)
+      my = y + 3 - down;
+      surfaceDistance(match.field, mx, my, mz, normal);
+      if (normal[1] < COMB_FLAT) return;
+      const land = match.combLanding({ x: mx, y: my, z: mz, nx: normal[0], ny: normal[1], nz: normal[2] });
+      if (!land || (land.x - x) * (land.x - x) + (land.y - y) * (land.y - y) + (land.z - z) * (land.z - z) > 2.25) return;
+    }
+    this.plans.push({ weapon: index, fx: u.bug.fx, fz: u.bug.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: score * 0.9, target: e.id, mark: [mx, my, mz] });
   }
 
   /** Could it fly there? It tries, in its head. */
@@ -1043,7 +1088,7 @@ export class Brain {
     for (let k = 0; k <= 6; k++)
       for (const s of k === 0 ? [0] : [-k, k]) {
         const c = p.charge + s;
-        if (c < 9 || c > CHARGE_TICKS) continue;
+        if (c < 9 || c > CHARGE_TICKS * match.chargeCap(u)) continue;
         const score = this.shotScore(match, u, u.bug, bugs, w, dx, dy, dz, c);
         if (score <= best + 0.01) continue;
         best = score;
@@ -1059,7 +1104,7 @@ export class Brain {
     const s = this.skill;
     // (a sight to aim by: a steadier hand)
     const hand = w.kind === 'arrow' ? 0.12 : 1;
-    p.charge = Math.max(9, Math.min(CHARGE_TICKS, charge + Math.round(this.spread() * s.charge * hand)));
+    p.charge = Math.max(9, Math.min(Math.floor(CHARGE_TICKS * match.chargeCap(u)), charge + Math.round(this.spread() * s.charge * hand)));
     rotate2(u.bug.fx, u.bug.fz, this.spread() * s.yaw * hand);
     const fx = rot[0];
     const fz = rot[1];

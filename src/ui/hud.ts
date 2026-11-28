@@ -3,7 +3,7 @@ import { actionOf } from '../game/actions';
 import { tagsOf, wordFor } from '../game/reactions';
 import { RING_DAMAGE } from '../game/weapons';
 import { TICK_RATE } from '../game/bug';
-import { galeDirection, SKILL_FULL, WIND_MAX, type Match } from '../game/match';
+import { galeDirection, marked, SKILL_FULL, WIND_MAX, type Match } from '../game/match';
 import type { ItemKind } from '../game/items';
 import { WEAPONS, type Weapon } from '../game/weapons';
 import { CHUNK } from '../terrain/constants';
@@ -333,7 +333,15 @@ export class Hud {
     }, `${power.toFixed(2)}|${match.charging}`);
 
     // the aim angle above the horizon, in degrees, for fine aiming
-    const brood = match.currentWeapon.kind === 'brood' && match.stance;
+    const marking = marked(match.currentWeapon) && match.stance;
+    const comb = match.currentWeapon.kind === 'comb';
+    // (a comb: how many enemies it would hurt there)
+    const mark = match.mark;
+    // (where the wind carries it: the ring shows it there)
+    const landing = comb && mark ? match.combLanding(mark) : null;
+    const inReach = landing ? match.units.filter((q) => q.team !== u.team && q.bug.alive && match.combReach(landing, q, match.currentWeapon.coverRadius) >= 0).length : 0;
+    // (and how far the wind will carry it as it falls)
+    const drift = comb ? Math.hypot(...match.combDrift()) : 0;
     // (a gale: who it would take, and that it turns the wind)
     const gale = match.currentWeapon.kind === 'gale' && match.stance && match.phase === 'aim';
     const inPath = gale ? match.galeHits(u, match.currentWeapon, galeDirection(u.bug, u.aimH, u.aimV, this.dir)).length : 0;
@@ -341,10 +349,20 @@ export class Hud {
       ? ''
       : gale
         ? `<b>${match.currentWeapon.name}</b> ${inPath === 0 ? 'nobody in its path' : inPath === 1 ? '1 bug in its path' : `${inPath} bugs in its path`} · A/D turn it · the next turn's wind blows its way · its slot again (or Q): beat it up`
-      : brood && !match.mark
-        ? 'point at a spot nearer to it'
-        : brood
-          ? 'point at a spot, click (or the fire key) to call them · W/S move, right drag turns the view'
+      : marking && !match.mark
+        ? comb && match.markWhy === 'not flat'
+          ? 'it falls straight down: point at ground that faces up'
+          : comb && match.markWhy === 'too far'
+            ? 'point at a spot nearer to it'
+            : comb
+              ? 'point at the ground to mark where the comb is let go'
+              : 'point at a spot nearer to it'
+        : marking
+          ? comb
+            ? !landing
+              ? 'the wind would carry it off the edge · point elsewhere'
+              : `${inReach === 0 ? 'nobody in reach' : inReach === 1 ? '1 enemy in reach' : `${inReach} enemies in reach`}${drift >= 0.5 ? ` · the wind carries it about ${Math.max(1, Math.round(drift))} ${Math.round(drift) > 1 ? 'units' : 'unit'}: the ring is where it lands` : ''} · click (or the fire key) to drop it · W/S move, right drag turns the view`
+            : 'point at a spot, click (or the fire key) to call them · W/S move, right drag turns the view'
           : match.underground
             ? ''
             : match.inTunnel
@@ -363,6 +381,11 @@ export class Hud {
       const word = s ? wordFor(match.currentWeapon.id, s.weapon.id) : '';
       if (s && word) aim += ` · <b>${word}: ${s.weapon.name}</b>`;
     }
+    // (its side's honey holds enemies: fire on it sets them in caramel)
+    if (aim && match.phase === 'aim' && !match.stance && tagsOf(match.currentWeapon.id).includes('fire') && match.webs.some((w) => w.honey && !w.hardened && w.paste === u.team && match.units.some((q) => q.team !== u.team && q.web === w.id)))
+      aim += ' · <b>fire on your honey sets them in caramel</b>';
+    // (held in honey: what it costs, and how to get out)
+    if (aim && match.phase === 'aim' && !match.stance && match.chargeCap(u) < 1) aim = `<b>held in honey</b> walk or jump to pull free · shots charge to ${Math.round(match.chargeCap(u) * 100)}% · ${aim}`;
     if (aim && match.currentWeapon.start !== undefined && !match.currentWeapon.alone && !match.inTunnel) aim = match.going ? `<b>${match.currentWeapon.name}</b> on its way` : `<b>${match.currentWeapon.name}</b> ${match.currentWeapon.kind === 'bridge' ? 'click its near end, then its far one' : match.currentWeapon.kind === 'shelter' ? 'click where it goes to hide' : 'click where it stands · wheel turns it'} · right click drops it · fire key: right here`;
     if (aim && match.built && (match.currentWeapon.kind === 'wall' || match.currentWeapon.kind === 'bridge')) aim += ' · once a turn';
     this.showFlock(match, computer);

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Brain, SKILLS } from '../src/game/brain';
 import { RINGS } from '../src/game/flock';
-import { Match, NO_INPUT, type MatchEvent, type MatchInput, SKILL_FULL } from '../src/game/match';
+import { FLOCK_RISE, Match, NO_INPUT, type MatchEvent, type MatchInput, SKILL_FULL } from '../src/game/match';
 import { ANT, BEE } from '../src/game/species';
 import { QUEENS_FLIGHT, RING_DAMAGE, WEAPONS } from '../src/game/weapons';
 import type { Terrain } from '../src/terrain/Terrain';
@@ -81,6 +81,20 @@ describe("Queen's Flight", () => {
     expect([m.activeUnit.team, m.weapon]).toEqual([1, 2]);
     pass();
     expect([m.activeUnit.team, m.weapon]).toEqual([0, 1]);
+  });
+
+  it('sets out the way the bee faces, near level, even aimed steeply (as every turn starts)', () => {
+    const m = setup(plain());
+    run(m, QUEENS_FLIGHT.sceneTicks + 1, { weapon: INDEX });
+    expect(m.stance).toBe(true);
+    // (aimed straight up)
+    run(m, 120, { aim: 1 });
+    expect(m.activeUnit.aimV).toBeGreaterThan(0.9);
+    run(m, 1, { fire: true });
+    const f = m.flock as NonNullable<typeof m.flock>;
+    expect(f).toBeTruthy();
+    expect(f.v).toBeLessThanOrEqual(FLOCK_RISE + 1e-9);
+    expect(f.fx * m.units[0].bug.fx + f.fz * m.units[0].bug.fz).toBeGreaterThan(0.99);
   });
 
   it('the player flies it: to the right, up and down', () => {

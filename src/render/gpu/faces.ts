@@ -3,7 +3,7 @@ import { abs, attribute, bumpMap, color, float, floor, fract, mix, mx_noise_floa
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { BugView } from '../BugView';
 import { coat, ellipsoid, FEMUR, FOOT, fur, hairs, shape, ss, tube } from './beeModel';
-import { own, ownColor } from './heroDress';
+import { candied, own, ownColor } from './heroDress';
 
 type F = THREE.Node<'float'>;
 type V3 = THREE.Node<'vec3'>;
@@ -178,11 +178,12 @@ function painted(side: number, gloss: number): THREE.Material {
   return once(`painted${side}${gloss}`, () => {
     const m = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.95 - 0.4 * gloss, clearcoat: 0, specularIntensity: 0.02 + 0.1 * gloss, envMapIntensity: 0.8 });
     m.fog = false;
-    const dull = own((b) => b.dull);
+    const dull = own((b) => b.fade);
     const c = c3(attribute('paint', 'vec3'));
-    m.colorNode = mix(c.mul(mx_noise_float(positionGeometry.mul(14)).mul(0.06).add(1)), vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+    m.colorNode = mix(c.mul(mx_noise_float(positionGeometry.mul(14)).mul(0.06).add(1)), ownColor((b) => b.fadeColor), dull.mul(0.7));
     if (gloss > 0) m.normalNode = bumpMap(f(mx_noise_float(positionGeometry.mul(46))), float(0.004));
     m.emissiveNode = c3(tint(HUE[side].edge).mul(rim(3.2).mul(0.015))).mul(dull.oneMinus()).add(ownColor((b) => b.skin.emissive));
+    candied(m, float(0.95 - 0.4 * gloss));
     return m;
   });
 }
@@ -213,7 +214,7 @@ function eyeMaterial(side: number, facets: boolean): THREE.Material {
     };
     const lights = f(at(0.3, 0.5, 0.8, 0.27, 0.3).add(at(-0.22, -0.4, 0.88, 0.12, 0.45).mul(0.8)).add(at(0.02, 0.28, 0.95, 0.07, 0.5).mul(0.6)));
     const bounce = f(smoothstep(0, -0.9, u.y).mul(ndv.oneMinus().mul(0.8).add(0.1)));
-    const dull = own((b) => b.dull);
+    const dull = own((b) => b.fade);
     m.emissiveNode = c3(tint(T.light).mul(bounce.mul(0.3)).add(tint(T.edge).mul(rim(3).mul(0.14))).add(vec3(0.95, 0.94, 0.9).mul(lights))).mul(dull.oneMinus()).add(ownColor((b) => b.eyes.emissive));
     return m;
   });
@@ -223,8 +224,9 @@ const plain = (key: string, c: THREE.ColorRepresentation, rough: number, coatOf 
   once(`plain${key}`, () => {
     const m = new THREE.MeshPhysicalNodeMaterial({ roughness: rough, clearcoat: coatOf, clearcoatRoughness: 0.25, specularIntensity: rough > 0.7 ? 0.05 : 0.4 });
     m.fog = false;
-    const dull = own((b) => b.dull);
-    m.colorNode = mix(tint(c), vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+    const dull = own((b) => b.fade);
+    m.colorNode = mix(tint(c), ownColor((b) => b.fadeColor), dull.mul(0.7));
+    candied(m, float(rough));
     return m;
   });
 
@@ -236,12 +238,13 @@ export function limbSkin(side: number, shell: number, deep: number): THREE.Mater
   return once(`limb${side}${shell}${deep}`, () => {
     const m = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.6, clearcoat: 0, specularIntensity: 0.18, envMapIntensity: 0.7 });
     m.fog = false;
-    const dull = own((b) => b.dull);
+    const dull = own((b) => b.fade);
     const y = positionGeometry.y;
     const joint = f(smoothstep(0.2, 0.0, y).pow(1.4).add(smoothstep(0.86, 1, y).mul(0.5)));
     const body = c3(mix(tint(shell).mul(0.4), tint(deep).mul(0.8), smoothstep(0.15, 0.75, y)));
-    m.colorNode = mix(mix(body, tint(shell).mul(0.55), joint.mul(0.8)), vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+    m.colorNode = mix(mix(body, tint(shell).mul(0.55), joint.mul(0.8)), ownColor((b) => b.fadeColor), dull.mul(0.7));
     m.emissiveNode = c3(tint(HUE[side].edge).mul(rim(3).mul(0.03))).mul(dull.oneMinus()).add(ownColor((b) => b.legSkin.emissive));
+    candied(m, float(0.6));
     return m;
   });
 }
@@ -680,9 +683,9 @@ export function roachBack(view: BugView, side: number): () => void {
   const lacquer = once(`lacquer${side}`, () => {
     const q = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.6, clearcoat: 0.22, clearcoatRoughness: 0.3, specularIntensity: 0.08, envMapIntensity: 0.35, side: THREE.DoubleSide });
     q.fog = false;
-    const dull = own((b) => b.dull);
+    const dull = own((b) => b.fade);
     const c = c3(attribute('paint', 'vec3'));
-    q.colorNode = mix(c, vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+    q.colorNode = mix(c, ownColor((b) => b.fadeColor), dull.mul(0.7));
     q.normalNode = bumpMap(f(mx_noise_float(positionGeometry.mul(40))), float(0.003));
     q.emissiveNode = c3(tint(T.edge).mul(rim(3).mul(0.02))).mul(dull.oneMinus()).add(ownColor((b) => b.skin.emissive));
     return q;
@@ -700,10 +703,10 @@ export function roachBack(view: BugView, side: number): () => void {
   const amber = once(`belly${side}`, () => {
     const q = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.6, specularIntensity: 0.2 });
     q.fog = false;
-    const dull = own((b) => b.dull);
+    const dull = own((b) => b.fade);
     const t = f(fract(positionGeometry.z.div(-1.72).mul(7)));
     const c = c3(mix(tint(side ? 0x14285a : 0x4a2208), tint(side ? 0x060e24 : 0x200803), f(smoothstep(0.5, 0.85, t))));
-    q.colorNode = mix(c, vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+    q.colorNode = mix(c, ownColor((b) => b.fadeColor), dull.mul(0.7));
     q.normalNode = bumpMap(t, float(0.03));
     return q;
   });

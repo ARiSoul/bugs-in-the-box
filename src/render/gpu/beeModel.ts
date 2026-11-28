@@ -178,11 +178,11 @@ function furMaterial(cool: boolean): THREE.MeshPhysicalNodeMaterial {
   m.fog = false;
   const s = f(attribute('tall', 'float'));
   const hair = c3(attribute('instanceColor', 'vec3'));
-  const dull = own((b) => b.dull);
+  const dull = own((b) => b.fade);
   // (darker and redder at the root, as light does not get there)
   const root = c3(cool ? hair.mul(vec3(0.46, 0.4, 0.38)) : hair.mul(vec3(0.6, 0.38, 0.18)));
   const base = c3(mix(root, cool ? hair.mul(1.02) : hair, smoothstep(0, cool ? 0.95 : 0.65, s)));
-  m.colorNode = mix(base, vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+  m.colorNode = mix(base, ownColor((b) => b.fadeColor), dull.mul(0.7));
   // (its own warm glow: in weak or cool light the gold stays gold, not olive)
   m.emissiveNode = c3((cool ? hair.mul(0.55) : hair.mul(vec3(1.35, 0.95, 0.3))).mul(s.mul(0.11).add(0.05))).mul(dull.oneMinus()).add(ownColor((b) => b.skin.emissive).mul(0.6));
   furMats[cool ? 1 : 0] = m;
@@ -414,8 +414,8 @@ let shared: { lid: THREE.InstancedMesh; head: THREE.InstancedMesh; face: THREE.I
 function skin(c: V3, rough = 0.6): THREE.MeshStandardNodeMaterial {
   const m = new THREE.MeshStandardNodeMaterial({ roughness: rough });
   m.fog = false;
-  const dull = own((b) => b.dull);
-  m.colorNode = mix(c, vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+  const dull = own((b) => b.fade);
+  m.colorNode = mix(c, ownColor((b) => b.fadeColor), dull.mul(0.7));
   m.emissiveNode = c3(c.mul(0.03)).mul(dull.oneMinus()).add(ownColor((b) => b.skin.emissive));
   return m;
 }
@@ -516,7 +516,7 @@ function partsOf(side: number): Parts {
   });
 
   const rim = (p: number): F => f(float(1).sub(abs(normalView.dot(positionViewDirection))).pow(p));
-  const dull = own((b) => b.dull);
+  const dull = own((b) => b.fade);
   const wing = (t: THREE.CanvasTexture): THREE.MeshPhysicalNodeMaterial => {
     const m = new THREE.MeshPhysicalNodeMaterial({ transparent: true, side: THREE.DoubleSide, depthWrite: false, roughness: 0.3, clearcoat: 0.25, clearcoatRoughness: 0.15, specularIntensity: 0.25, envMapIntensity: 0.5 });
     m.fog = false;
@@ -569,7 +569,7 @@ function partsOf(side: number): Parts {
   const banded = c3(mix(mix(tint(0xb06a06), tint(0xe8a40c), smoothstep(-0.4, 0.4, positionGeometry.y)), tint(T.band).mul(0.8), smoothstep(0.47, 0.51, ring).mul(smoothstep(1, 0.98, ring)).max(smoothstep(0.88, 0.92, tOf))));
   const back = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.92, specularIntensity: 0.1 });
   back.fog = false;
-  back.colorNode = mix(banded, vec3(0.05, 0.045, 0.04), dull.mul(0.7));
+  back.colorNode = mix(banded, ownColor((b) => b.fadeColor), dull.mul(0.7));
   back.emissiveNode = c3(tint(T.edge).mul(rim(3).mul(0.12))).mul(dull.oneMinus()).add(ownColor((b) => b.skin.emissive));
 
   const limb = new THREE.MeshPhysicalNodeMaterial({ roughness: 0.38, clearcoat: 0.45, clearcoatRoughness: 0.25 });

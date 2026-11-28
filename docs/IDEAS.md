@@ -46,7 +46,9 @@ Special skills as attacks, each with its own attack animation (a skill is a weap
 - **Queen's Flight (bee, in the game):** a ring of light becomes its crown; the player flies the swarm through the air, and every ring of pollen it takes makes the hit stronger.
 - **Waggle Squadron (bee):** the dance is the order: the player marks three waypoints, and a squadron in an arrow flies that route and dives at its end.
 - **Last Sting (bee):** the bee itself is the shot, a dive in slow motion onto one enemy; huge damage, and it costs the bee health.
-- **Honey Fall (bee):** a comb breaks over a place: damage in an area, and whoever is in the honey sticks and loses the next walk.
+- **Honey Fall (bee, in the game):** the bee marks a spot from above; a great comb falls there and breaks: damage in an area, and a wide puddle of honey that holds the enemies in it. Fire on honey hardens it into caramel, a solid lump of ground.
+- **Honey Bomb (bee, another way of Honey Fall, kept for later):** aimed like a shot, with arc and wind; the comb bursts in the air over the target and rains drops: less damage (about 20), but several small puddles over a wider area, on walls too.
+- **Dripping Comb (bee, another way of Honey Fall, kept for later):** the bee hangs a comb under a ceiling or a ledge; for three turns it drips: a little damage each turn and a puddle that grows under it. It closes a passage or a hiding place; the computer would have to learn to use it and to keep away from it.
 - **Choosing skills:** each species will have several; the player picks the main one, with progress more may be active at once, and some may turn up in the boxes on the map.
 - **How special skills are earned (the skill loader is in the game; the others to come):** a match should not open with them. Ways to get one, alone or together:
   - the **skill loader** (in the game): a card per team that fills by turn and by damage done and taken, and gives one special when full;

@@ -10,7 +10,7 @@ import { PerfLog } from './debug/perf';
 import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
-import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
+import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
@@ -20,6 +20,7 @@ import { AimView } from './render/aim';
 import { BugView } from './render/BugView';
 import { BowScene } from './render/gpu/bowScene';
 import { BroodScene } from './render/gpu/broodScene';
+import { HoneyScene } from './render/gpu/honeyScene';
 import { FlockScene } from './render/gpu/flockScene';
 import { ColumnScene } from './render/gpu/columnScene';
 import { itemIndex } from './game/actions';
@@ -268,8 +269,10 @@ const bow = new BowScene(stage.scene, stage.fx);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
 const flock = new FlockScene(stage.scene, stage.fx, bow.light);
+const honey = new HoneyScene(stage.scene, stage.fx, bow.light);
 /** The special attack whose scene has the view now, if any. */
-const inScene = (): BowScene | ColumnScene | BroodScene | FlockScene | null => (bow.camera.active ? bow : antColumn.camera.active ? antColumn : brood.camera.active ? brood : flock.camera.active ? flock : null);
+const inScene = (): BowScene | ColumnScene | BroodScene | FlockScene | HoneyScene | null =>
+  bow.camera.active ? bow : antColumn.camera.active ? antColumn : brood.camera.active ? brood : flock.camera.active ? flock : honey.camera.active ? honey : null;
 /** What the player builds follows the pointer, until a click puts it down. */
 /** What hides the bug is seen through; or (as it was) the camera moves out of the way. The player's choice. */
 const seeThrough = new SeeThrough();
@@ -287,8 +290,10 @@ const reading = { turn: 20, match: [90, 90], key: '', on: false };
 /** Online, what this side may still hold the match for on its own turn with the pause box (the settings). */
 const pauseReserve = new PauseReserve(60);
 const places = (): boolean => !reading.on && !notMine() && !debugCamera && !menus.setup && !menus.over && match.phase === 'aim' && !match.going && match.activeUnit.bug.alive && Placing.takes(match.currentWeapon);
-/** The player marks a spot for a brood. */
-const marking = (): boolean => !notMine() && match.stance && match.phase === 'aim' && match.currentWeapon.kind === 'brood' && brood.camera.active;
+/** The view a spot is marked from (a brood's, a comb's). */
+const markView = (): BroodScene | HoneyScene => (match.currentWeapon.kind === 'comb' ? honey : brood);
+/** The player marks a spot for a brood, or a comb. */
+const marking = (): boolean => !notMine() && match.stance && match.phase === 'aim' && marked(match.currentWeapon) && markView().camera.active;
 const follow = new FollowCamera(stage.camera, stage.controls);
 // the right button turns the view (and the bug with it), the wheel zooms; the left button stays free
 stage.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
@@ -341,7 +346,7 @@ let bowPending = false;
 /** The turntable's turn when the drawn ground was indexed. */
 let indexedTurns = 0;
 let views: ScenarioViews;
-let bugViews: { view: BugView; face: Face; wing: number; blink: number; label: UnitLabel; height: number }[] = [];
+let bugViews: { view: BugView; face: Face; wing: number; hover: number; blink: number; label: UnitLabel; height: number }[] = [];
 
 /** New map and new match from one number: the seed is all two players need to share. */
 function newMatch(s: number): void {
@@ -442,7 +447,7 @@ function newTeams(s: number, turns = 0): void {
     const label = new UnitLabel(u.name, (match.teams[u.team].growth?.level ?? 1) >= LEVELS ? 0xffd45a : match.teams[u.team].color);
     stage.scene.add(view.root);
     stage.hud.add(label.sprite);
-    return { view, face, wing: 0, blink: 1 + Math.random() * 4, label, height: u.bug.species.radius * 2.4 };
+    return { view, face, wing: 0, hover: 0, blink: 1 + Math.random() * 4, label, height: u.bug.species.radius * 2.4 };
   });
   bestHit = 0;
   minimap.touch();
@@ -463,6 +468,7 @@ function newTeams(s: number, turns = 0): void {
   antColumn.clear();
   brood.clear();
   flock.clear();
+  honey.clear();
   gameSounds.reset(match, scenario.id);
   indexedTurns = turns;
   ground.reset(stage.scene, [...bugViews.map((v) => v.view.root), buildViews.root]);
@@ -481,7 +487,15 @@ function showDamage(unit: number, amount: number, long: boolean): void {
   if (stung) texts.clear();
   // (beside it: over it is the one that stung it)
   at2.set(stung ? -2.6 : 0, 0, 0).applyQuaternion(stage.camera.quaternion);
-  texts.spawn(`-${amount}`, stung ? 0xffc83a : match.teams[u.team].color, at.set(u.bug.x, u.bug.y + (stung ? 0.4 : bugViews[unit].height + (long ? 1.9 : 1)), u.bug.z).add(at2), long && !stung ? 2.6 : 1.1, stung ? 1.8 : 1);
+  at.set(u.bug.x, u.bug.y + (stung ? 0.4 : bugViews[unit].height + (long ? 2.7 + (unit % 2) * 0.9 : 1.5 + (unit % 2) * 0.6)), u.bug.z).add(at2);
+  // (not up in the HUD's band at the top: then beside its name instead)
+  // (beside its name it goes sooner, before it rises past it)
+  const beside = !stung && at3.copy(at).project(stage.camera).y > 0.6;
+  if (beside) {
+    at2.set(unit % 2 ? 3.6 : -3.6, 0, 0).applyQuaternion(stage.camera.quaternion);
+    at.set(u.bug.x, u.bug.y + bugViews[unit].height - 0.2, u.bug.z).add(at2);
+  }
+  texts.spawn(`-${amount}`, stung ? 0xffc83a : match.teams[u.team].color, at, beside ? 1.2 : long && !stung ? 2.6 : 1.1, stung ? 1.8 : 1);
 }
 
 /** The sight of a special attack: where its dart points, and how far the string is drawn. */
@@ -516,6 +530,7 @@ function placeSight(): void {
 
 const at = new THREE.Vector3();
 const at2 = new THREE.Vector3();
+const at3 = new THREE.Vector3();
 function handleEvents(events: readonly MatchEvent[]): void {
   for (const e of events) {
     itemViews.on(e);
@@ -565,8 +580,12 @@ function handleEvents(events: readonly MatchEvent[]): void {
         texts.spawn('fuse blown', 0x8ccaff, at.set(match.units[e.unit].bug.x, match.units[e.unit].bug.y + 3.2, match.units[e.unit].bug.z));
         break;
       case 'reacted':
+        // (set in caramel: said once, over the caramel)
+        if (e.word === 'set in caramel') break;
         // (tags met on a bug: what came of it, in a word)
-        texts.spawn(e.word, 0xffc98a, at.set(match.units[e.unit].bug.x, match.units[e.unit].bug.y + 3.4, match.units[e.unit].bug.z));
+        // (several at once, a little apart: by the bug's place in its team, up and to the side)
+        at2.set(e.unit % 2 ? 2.4 : -2.4, (e.unit % 3) * 0.7 - 0.7, 0).applyQuaternion(stage.camera.quaternion);
+        texts.spawn(e.word, 0xffc98a, at.set(match.units[e.unit].bug.x, match.units[e.unit].bug.y + 2.4, match.units[e.unit].bug.z).add(at2));
         break;
       case 'noRoom':
         // (a burrow where the ground is too thin, or hard: it says so)
@@ -582,6 +601,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
         hud.box(match.items.list.find((q) => q.id === e.id)?.by ?? 'bee');
         break;
       case 'explosion':
+        // (a blast takes the glaze off caramel it reaches)
+        honey.blast(e.x, e.y, e.z, e.radius);
         // (an ant column digs: no fireball)
         if (!antColumn.camera.active && !flock.camera.active) flashes.spawn(at.set(e.x, e.y, e.z), e.radius);
         // (lumps of the ground thrown out, of its colour)
@@ -667,6 +688,21 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'cover':
         brood.onCover(e.units, bugViews.map((v) => v.view));
         break;
+      case 'comb':
+        honey.onComb(e);
+        break;
+      case 'combHit':
+        honey.onHit(e);
+        shake = Math.max(shake, 0.65);
+        break;
+      case 'caramel':
+        honey.setAt.length = 0;
+        for (const i of e.units) honey.setAt.push(new THREE.Vector3(match.units[i].bug.x, match.units[i].bug.y, match.units[i].bug.z));
+        honey.onCaramel(e);
+        // (one word for it, over the caramel)
+        at2.set(-3, 0, 0).applyQuaternion(stage.camera.quaternion);
+        texts.spawn(e.units.length > 0 ? 'set in caramel!' : 'caramel!', 0xffb43a, at.set(e.x, e.y + e.half + 2.2, e.z).add(at2));
+        break;
       case 'lights':
         brood.onLights();
         break;
@@ -719,8 +755,17 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       case 'stuck': {
         const u = match.units[e.unit];
+        // (set in caramel: that is said already)
+        if (match.encased(u)) break;
         lookAtUnit(e.unit, 1);
-        texts.spawn('stuck!', 0xf2f2ee, at.set(u.bug.x, u.bug.y + bugViews[e.unit].height + 1, u.bug.z));
+        // (low, on what holds it: the numbers and its name are over it)
+        at2.copy(stage.camera.position).sub(at.set(u.bug.x, u.bug.y, u.bug.z)).setY(0).normalize().multiplyScalar(4.2);
+        texts.spawn('stuck!', 0xf2f2ee, at.set(u.bug.x, u.bug.y - 0.6, u.bug.z).add(at2), 1.6, 0.85);
+        break;
+      }
+      case 'freed': {
+        const u = match.units[e.unit];
+        texts.spawn('pulled free!', 0xffd27a, at.set(u.bug.x, u.bug.y + bugViews[e.unit].height + 1.6, u.bug.z));
         break;
       }
       case 'damage':
@@ -1252,9 +1297,17 @@ const tuningPage = new TuningPage(
       load.textContent = 'Loaded';
       setTimeout(() => (load.textContent = 'Load both specials now'), 1200);
     });
+    const all = document.createElement('button');
+    all.textContent = 'Everything, for testing';
+    all.title = "in this match, from now on: every special of every team's species, always loaded, and Burst, Burrow, building and hiding as often as one likes (not online)";
+    all.addEventListener('click', () => {
+      match.testAll();
+      if (recorder) recorder.touched = true;
+      all.textContent = 'On: every special and skill';
+    });
     const row = document.createElement('div');
     row.className = 'tuning-tools';
-    row.append(load);
+    row.append(load, all);
     into.append(row);
   },
 );
@@ -1273,6 +1326,9 @@ function grown(): void {
 let mouseFreedAt = -1e9;
 document.addEventListener('pointerlockchange', () => {
   if (!document.pointerLockElement) mouseFreedAt = performance.now();
+  // (the leap some browsers report as the mouse is taken or given back is no turn of the swarm)
+  swarmAim.quiet = performance.now() + 200;
+  swarmAim.hold = 0;
 });
 /** Controls were on when it opened (they come back on with it closing). */
 let controlsWere = false;
@@ -1459,7 +1515,7 @@ window.addEventListener('pointermove', (e) => {
 canvas.addEventListener(
   'wheel',
   (e) => {
-    if (marking()) brood.camera.zoomBy(Math.exp(e.deltaY * 0.001));
+    if (marking()) markView().camera.zoomBy(Math.exp(e.deltaY * 0.001));
     else if (places()) placing.turn(Math.sign(e.deltaY));
   },
   { passive: true },
@@ -1468,13 +1524,15 @@ canvas.addEventListener('pointermove', (e) => {
   pointer.clientX = e.clientX;
   pointer.clientY = e.clientY;
   if (marking()) {
-    if ((e.buttons & 2) !== 0) brood.camera.turn(-e.movementX * 0.005, e.movementY * 0.004);
+    if ((e.buttons & 2) !== 0) markView().camera.turn(-e.movementX * 0.005, e.movementY * 0.004);
     return;
   }
   // (a swarm: the mouse alone turns its bee, then flies it)
   if (flockAims()) {
     const f = match.flock;
     const u = match.activeUnit;
+    // (as the mouse is taken, and just after the swarm sets out, the browser may report a leap: not a turn)
+    if (performance.now() < swarmAim.quiet) return;
     if (swarmAim.hold <= 0) {
       swarmAim.yaw = f ? Math.atan2(f.fx, f.fz) : Math.atan2(u.bug.fx, u.bug.fz);
       swarmAim.pitch = f ? Math.asin(f.v) : Math.atan2(u.aimV, u.aimH);
@@ -1483,7 +1541,7 @@ canvas.addEventListener('pointermove', (e) => {
     const most = (v: number): number => Math.max(-160, Math.min(160, v));
     // (seen from the front as it sets out: to the sides only once the view is behind it)
     if (!f || f.age > 36) swarmAim.yaw -= most(e.movementX) * SWARM_SPEED;
-    swarmAim.pitch = Math.max(-1, Math.min(1.1, swarmAim.pitch - most(e.movementY) * SWARM_SPEED));
+    swarmAim.pitch = Math.max(-0.8, Math.min(0.8, swarmAim.pitch - most(e.movementY) * SWARM_SPEED * SWARM_RISE));
     swarmAim.hold = SWARM_HOLD;
     return;
   }
@@ -1506,8 +1564,10 @@ canvas.addEventListener('pointermove', (e) => {
   controls.tilt(-e.movementY * slow);
 });
 /** Where the mouse points the swarm (radians), and the ticks left in which it still turns there. */
-const swarmAim = { yaw: 0, pitch: 0, hold: 0 };
+const swarmAim = { yaw: 0, pitch: 0, hold: 0, quiet: 0, flying: false };
 const SWARM_SPEED = 0.0026;
+/** Up and down the mouse turns it less than to the sides: a climb is hard to come back from. */
+const SWARM_RISE = 0.6;
 const SWARM_HOLD = 40;
 /** It points no further off its way than this. */
 const SWARM_LEAD = 0.7;
@@ -1517,6 +1577,12 @@ function flockAims(): boolean {
 }
 /** The next tick's input turns the swarm (or its bee) towards where the mouse points. */
 function steerSwarm(): void {
+  // (it sets out the way the bee faces: what the mouse did before does not carry over)
+  if ((match.flock !== null) !== swarmAim.flying) {
+    swarmAim.flying = match.flock !== null;
+    swarmAim.hold = 0;
+    swarmAim.quiet = performance.now() + 250;
+  }
   if (swarmAim.hold <= 0) return;
   if (!flockAims() || controls.turnHeld !== 0 || (match.flock && controls.moveHeld !== 0)) {
     swarmAim.hold = 0;
@@ -1819,14 +1885,14 @@ function frame(now: number): void {
     }
     if (p) controls.markAt(p.x, p.y, p.z);
   }
-  brood.pan = marking() ? controls.moveHeld : 0;
+  brood.pan = honey.pan = marking() ? controls.moveHeld : 0;
   // (the wheel turns what is placed, not the view)
   stage.controls.enableZoom = !places();
   if (!places() || inMenu) placing.clear();
   else placing.update(match, match.activeUnit, match.currentWeapon, pointer.clientX < 0 || overHud ? null : pickTerrain(pointer, canvas, stage.camera, terrain, seeThrough.on ? Math.max(0, stage.camera.position.distanceTo(stage.controls.target) - 4) : 0));
   let faced = false;
   // (a special attack slows the match for a moment: the same ticks, later)
-  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale);
+  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale);
   // (reading: time stands still)
   const readKey = `${match.turnNumber}|${match.active}`;
   if (reading.key !== readKey) {
@@ -1889,11 +1955,14 @@ function frame(now: number): void {
   antColumn.update({ match, view: bugViews[match.active].view, views: bugViews.map((v) => v.view), ground, camera: stage.camera, alpha, dt: scaled });
   brood.update({ match, view: bugViews[match.active].view, views: bugViews.map((v) => v.view), ground, camera: stage.camera, alpha, dt: scaled });
   flock.update({ match, view: bugViews[match.active].view, views: bugViews.map((v) => v.view), ground, camera: stage.camera, alpha, dt: scaled });
+  honey.update({ match, view: bugViews[match.active].view, views: bugViews.map((v) => v.view), ground, camera: stage.camera, alpha, dt: scaled });
   const sceneNow = inScene();
   buildViews.pose(match, bugViews.map((v) => v.view));
   match.units.forEach((u, i) => {
     const v = bugViews[i];
     v.view.held = u.web >= 0 ? 1 : 0;
+    // (in honey that hardened: in caramel)
+    v.view.amber = u.web >= 0 && u.bug.alive && match.webs.some((w) => w.id === u.web && w.hardened === true) ? 1 : 0;
     v.view.cracked = u.bug.species.shell === true && !u.shell;
     v.view.update(u.bug, alpha, scaled, ground);
     // (an ant under the ground: head down on its way in, up on its way out)
@@ -1920,9 +1989,14 @@ function frame(now: number): void {
     if (queen && !flock.glad) v.blink = Math.max(v.blink, 0.4);
     v.face.blink(!u.bug.alive || (queen && flock.glad) || (sceneNow === flock && flock.hurts(v.view)) || v.blink < 0 ? 1 : 0);
     // (a Wing Storm: its wings open wide as it winds up, and beat while it holds its stance)
-    const storm = i === match.active && u.bug.alive && match.currentWeapon.kind === 'gale' && (match.phase === 'special' || match.stance);
-    v.wing += (Math.max(queen ? flock.wing : 0, storm ? 1 : 0, u.bug.alive && !u.bug.grounded ? (u.bug.flying ? 1 : 0.5) : 0) - v.wing) * (1 - Math.exp(-scaled * 14));
-    v.face.wingsTo?.(v.wing, u.bug.flying || storm || (queen && flock.wing > 0) ? 1 : 0, now / 1000);
+    // (and a bee's, as it calls a Honey Fall and marks its spot)
+    const beating = i === match.active && u.bug.alive && (match.currentWeapon.kind === 'gale' || match.currentWeapon.kind === 'comb') && (match.phase === 'special' || match.stance);
+    v.wing += (Math.max(queen ? flock.wing : 0, beating ? 1 : 0, u.bug.alive && !u.bug.grounded ? (u.bug.flying ? 1 : 0.5) : 0) - v.wing) * (1 - Math.exp(-scaled * 14));
+    v.face.wingsTo?.(v.wing, u.bug.flying || beating || (queen && flock.wing > 0) ? 1 : 0, now / 1000);
+    // (a bee calling a Honey Fall rises off the ground a little, and hangs there)
+    const hover = i === match.active && beating && match.currentWeapon.kind === 'comb' && match.phase === 'special' ? Math.min(1, (match.currentWeapon.sceneTicks - match.specialTicks) / 30) : 0;
+    v.hover += (hover - v.hover) * (1 - Math.exp(-scaled * 6));
+    if (v.hover > 0.001) v.view.root.position.addScaledVector(liftUp.set(u.bug.nx, u.bug.ny, u.bug.nz), v.hover * (1.7 + 0.18 * Math.sin(now * 0.008)));
     v.face.jaws(!u.bug.alive ? 0.3 : i === match.active && match.charging ? match.power : 0.12 + 0.1 * Math.sin(now * 0.002 + i * 2));
   });
   // (stung: it cries out)
@@ -1946,7 +2020,8 @@ function frame(now: number): void {
   else if (wasSpecial) stage.hud.visible = true;
   if (!sceneNow || sceneNow.hitFor > (sceneNow === flock ? 1.35 : 0.8)) {
     // (the damage of a special attack shows when its flash is over)
-    for (const e of heldDamage) showDamage(e.unit, e.amount, true);
+    // (one after the other, a little apart)
+    heldDamage.forEach((e, k) => (k === 0 ? showDamage(e.unit, e.amount, true) : setTimeout(() => showDamage(e.unit, e.amount, true), k * 120)));
     heldDamage.length = 0;
   }
   placeSight();
@@ -1996,7 +2071,7 @@ function frame(now: number): void {
     }
     galeVictim = -2;
   }
-  brood.hideMark = watching();
+  brood.hideMark = honey.hideMark = watching();
   if (inMenu || menus.over) {
     aim.hide();
     for (const v of bugViews) v.view.root.visible = false;
@@ -2123,7 +2198,7 @@ function frame(now: number): void {
   flockState.active = flock.camera.active;
   flockState.hitFor = flock.hitFor;
   flockState.time = flock.sceneTime;
-  gameSounds.frame(match, dt, Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale), bowState, columnState, broodState, flockState);
+  gameSounds.frame(match, dt, Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale), bowState, columnState, broodState, flockState);
   hear();
   updateMenus(dt);
   flashes.update(now);
@@ -2291,6 +2366,7 @@ const debugApi = {
   antColumn,
   brood,
   flock,
+  honey,
   follow,
   sound,
   music,

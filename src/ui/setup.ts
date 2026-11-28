@@ -62,6 +62,7 @@ const ABOUT: Record<string, [string, string, string]> = {
 const SPECIAL_ABOUT: Record<string, string> = {
   'titan-lift': 'Tear a block out of the ground, throw it at them',
   'wing-storm': 'Beat up a gale, sweep them off their feet',
+  'honey-fall': 'Drop a comb on them, glue them in honey',
 };
 /** A line for each device, and its colour. */
 const PLACES: Record<string, [string, string]> = {

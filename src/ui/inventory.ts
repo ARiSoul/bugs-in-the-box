@@ -1,7 +1,7 @@
 import { ACTIONS, firstSlots, QUICK_SLOTS, type Action, type Category } from '../game/actions';
 import { levelAt, levelOf } from '../game/progress';
 import { SKILL_FULL, type Match, type Unit } from '../game/match';
-import { WEAPONS, WORKS } from '../game/weapons';
+import { WEAPONS, WORKS, specialsOf } from '../game/weapons';
 import { ITEM_LOOKS } from '../render/gpu/itemLooks';
 import { ARMS, BUGS } from './emblems';
 import { art } from './skillCard';
@@ -215,7 +215,7 @@ export class Inventory {
     const id = u.bug.species.id;
     const level = match.teams[u.team].growth?.level ?? 1;
     const count = levelAt(level).slots;
-    const took = match.special(u.team);
+    const took = match.special(u.team) + (match.testing ? 1000 : 0);
     if (id !== this.species || count !== this.count || took !== this.took) {
       this.species = id;
       this.took = took;
@@ -228,8 +228,16 @@ export class Inventory {
         const a = byId(s);
         return a !== undefined && a.weapon >= 0 && WEAPONS[a.weapon].sceneTicks > 0;
       };
-      const theirs = (s: string): string => (special && isSpecial(s) ? special : s);
+      const theirs = (s: string): string => (special && isSpecial(s) && !match.testing ? special : s);
       this.slots = Array.from({ length: count }, (_, i) => theirs(Array.isArray(was) ? (typeof was[i] === 'string' ? was[i] : '') : (first[i] ?? '')));
+      // (testing: every special of its species in a slot, the first ones it finds free, else the last)
+      if (match.testing)
+        for (const w of specialsOf(id)) {
+          if (this.slots.includes(w.id)) continue;
+          const free = this.slots.indexOf('');
+          const at = free >= 0 ? free : this.slots.findIndex((s, i) => i > 0 && !isSpecial(s) && s !== 'burst');
+          if (at >= 0) this.slots[at] = w.id;
+        }
       this.chosen = '';
     }
     const load = Math.floor((match.skill[u.team] / SKILL_FULL) * 50) / 50;

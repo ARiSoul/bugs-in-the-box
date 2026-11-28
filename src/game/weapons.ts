@@ -26,6 +26,8 @@ export type WeaponKind =
   | 'gale'
   /** A swarm called in the dark, from everywhere, onto a marked spot: it covers every enemy near it. */
   | 'brood'
+  /** A comb dropped from above onto a marked spot: it hurts every enemy near it and leaves a puddle of honey that holds them. */
+  | 'comb'
   /** A swarm the player flies through the air, through rings that make it stronger, into whatever it meets. */
   | 'flock'
   /** Laid where the bug stands: it holds whoever of the other teams steps on it. */
@@ -63,7 +65,7 @@ export interface Weapon {
   /** Tunnel: length and radius. */
   readonly tunnelLength: number;
   readonly tunnelRadius: number;
-  /** Brood: how far from the caller it can be marked, and how far round the mark it covers (it hurts less at the edge). */
+  /** Brood, comb: how far from the caller it can be marked, and how far round the mark it covers (it hurts less at the edge). */
   readonly markRange: number;
   readonly coverRadius: number;
   /** Web: its radius, and how many turns it lasts. */
@@ -337,7 +339,27 @@ export const WING_STORM: Weapon = {
   color: 0x9fd8ff,
 };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM];
+/**
+ * The bee's second special: it flies up and marks a spot; a great comb falls there from above and breaks. It hurts every
+ * enemy near the spot (less at the edge) and leaves a wide puddle of honey that holds them (`webRadius`, `webTurns`: turns of
+ * every team). Fire on honey turns it into a lump of caramel, solid ground.
+ */
+export const HONEY_FALL: Weapon = {
+  ...BASE,
+  id: 'honey-fall',
+  name: 'Honey Fall',
+  kind: 'comb',
+  species: 'bee',
+  damage: 55,
+  markRange: 46,
+  coverRadius: 6,
+  webRadius: 6.5,
+  webTurns: 2,
+  sceneTicks: 150,
+  color: 0xffb21e,
+};
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

@@ -15,8 +15,11 @@ export interface TerrainField {
   carve(x: number, y: number, z: number, r: number, rough?: boolean, burn?: boolean): void;
   /** Whether what is at a place cannot be dug (an ant's Burrow stops short of it). Optional: where it is missing, all can be. */
   hard?(x: number, y: number, z: number): boolean;
-  /** Add what a bug builds (pieces, see `build.ts`). Optional: where it is missing, nothing can be built. */
-  deposit?(pieces: readonly number[]): void;
+  /**
+   * Add what a bug builds (pieces, see `build.ts`): a hidden body, drawn apart. `look` 'caramel': drawn as part of the
+   * ground, in caramel. Optional: where it is missing, nothing can be built.
+   */
+  deposit?(pieces: readonly number[], look?: 'caramel'): void;
   /** Take pieces away again, or what of them is inside a sphere (x, y, z, radius). Optional, as `deposit` is. */
   erase?(pieces: readonly number[], sphere?: readonly number[] | null): void;
   /** Turn a turntable a quarter turn (+x to +z) about the sample (cx, cz): rows j0..j1, radius r. Optional. */

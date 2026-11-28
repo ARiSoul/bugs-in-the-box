@@ -17,6 +17,9 @@ export interface BroodShot {
   markUp: THREE.Vector3;
   subject: THREE.Vector3;
   covered: boolean;
+  /** How much further off the spot the view stays (something over it is to be seen too); soft: no cut as the hit comes, it eases there. */
+  reach?: number;
+  soft?: boolean;
   /** Which way the player moves the view over the ground. */
   pan: number;
   dt: number;
@@ -24,7 +27,7 @@ export interface BroodShot {
 }
 
 /** One shot: angle round from its front (degrees), angle up, distance (radii), height it looks at (radii), lens. */
-interface Cut {
+export interface Cut {
   t0: number;
   t1: number;
   a: [number, number, number, number, number];
@@ -52,6 +55,8 @@ const PAN = 34;
 /** The Blackout Swarm's camera: cuts round the cockroach, a view over the dark to mark from, the marked spot. */
 export class BroodCamera {
   active = false;
+  /** `cuts`: the scene's shots round the bug before it marks (the Blackout Swarm's by default). */
+  constructor(private readonly cuts: readonly Cut[] = CUTS) {}
   private shake = 0;
   private side = 1;
   private lift = 0;
@@ -126,9 +131,9 @@ export class BroodCamera {
       if (cut(3)) this.angle = this.freest(x);
       const near = x.hitT >= 0 ? 8.4 + 3.4 * (1 - Math.exp(-x.hitT * 2.2)) : x.covered ? 12.5 - 4.1 * Math.min(1, (x.shotT - 1.8) / 1.7) : 16 - 3.5 * Math.min(1, x.shotT / 1.8);
       const el = x.hitT >= 0 ? 0.42 + 0.14 * Math.min(1, x.hitT / 2) : 0.34;
-      this.spot(this.angle + x.shotT * 0.09, el, near, x);
+      this.spot(this.angle + x.shotT * 0.09, el, near + (x.reach ?? 0), x);
       const c = x.shotT < 0.05;
-      const hit = x.hitT >= 0 && x.hitT < 0.02;
+      const hit = x.hitT >= 0 && x.hitT < 0.02 && !x.soft;
       this.place.lerp(this.want, c || hit ? 1 : 1 - Math.exp(-x.dt * 5));
       this.s.copy(x.subject).addScaledVector(x.markUp, 0.5);
       this.look.lerp(this.s, c ? 1 : 1 - Math.exp(-x.dt * 4));
@@ -160,8 +165,8 @@ export class BroodCamera {
       this.look.lerp(this.s, c ? 1 : 1 - Math.exp(-x.dt * 11));
       fov = 55;
     } else {
-      const i = CUTS.findIndex((c) => x.t >= c.t0 && x.t < c.t1);
-      const c = CUTS[Math.max(0, i)];
+      const i = this.cuts.findIndex((c) => x.t >= c.t0 && x.t < c.t1);
+      const c = this.cuts[Math.max(0, i)];
       if (cut(10 + i)) this.choose(c, x);
       const u = Math.min(1, (x.t - c.t0) / (Math.min(c.t1, c.t0 + 1.2) - c.t0));
       const e = u * u * (3 - 2 * u);

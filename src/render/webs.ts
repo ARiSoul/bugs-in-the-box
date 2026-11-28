@@ -137,6 +137,8 @@ export class WebViews {
   private readonly silk = new THREE.MeshBasicMaterial({ color: 0xd9dadb, transparent: true, opacity: 0.8, depthWrite: false, fog: false });
   private readonly bound = new THREE.MeshStandardMaterial({ color: 0xe9ebec, roughness: 0.6, emissive: 0x9fb4bd, emissiveIntensity: 0.35, fog: false });
   private readonly strand = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
+  /** Strands of honey on a bug held in it: thick, amber, glossy. */
+  private readonly sticky = new THREE.MeshStandardMaterial({ color: 0xc8700c, roughness: 0.12, emissive: 0x8a3c00, emissiveIntensity: 0.6, fog: false });
   private used = 0;
   private soon = { id: -1, frames: 0 };
   private readonly a = new THREE.Vector3();
@@ -146,7 +148,7 @@ export class WebViews {
   constructor(private readonly scene: THREE.Scene) {
     // (each material drawn once from the start, too small to see: none is compiled when the first web opens)
     const web = new THREE.MeshBasicMaterial({ color: 0xd4d6d8, transparent: true, opacity: 0.75, depthWrite: false, side: THREE.DoubleSide, fog: false });
-    for (const m of [this.silk, this.bound, web]) {
+    for (const m of [this.silk, this.bound, this.sticky, web]) {
       const speck = new THREE.Mesh(m === web ? new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(1, 0, 0), new THREE.Vector3(0, 1, 0)]) : this.strand, m);
       speck.position.set(0, -500, 0);
       speck.scale.setScalar(1e-4);
@@ -242,6 +244,24 @@ export class WebViews {
         }
         continue;
       }
+      // (honey: short thick strands from its legs down into it, sagging)
+      if (w.honey) {
+        for (let k = 0; k < HOLD; k++) {
+          const c = Math.cos((k / HOLD) * Math.PI * 2 + 0.4);
+          const s = Math.sin((k / HOLD) * Math.PI * 2 + 0.4);
+          this.a.set(b.hx * c, b.hy * c, b.hz * c).addScaledVector(this.side(b), s).multiplyScalar(r * 1.25);
+          this.a.add(this.b);
+          this.a.x -= b.nx * r * 0.95;
+          this.a.y -= b.ny * r * 0.95;
+          this.a.z -= b.nz * r * 0.95;
+          const knee = this.top.set(b.hx * c, b.hy * c, b.hz * c).addScaledVector(this.side(b), s).multiplyScalar(r * 0.8).add(this.b);
+          knee.x -= b.nx * r * 0.3;
+          knee.y -= b.ny * r * 0.3;
+          knee.z -= b.nz * r * 0.3;
+          this.line(this.a, knee, 0.085 + 0.025 * ((k * 7) % 3), false, true);
+        }
+        continue;
+      }
       for (let k = 0; k < HOLD; k++) {
         const c = Math.cos((k / HOLD) * Math.PI * 2 + 0.4);
         const s = Math.sin((k / HOLD) * Math.PI * 2 + 0.4);
@@ -294,7 +314,7 @@ export class WebViews {
     return this.across.set(b.ny * b.hz - b.nz * b.hy, b.nz * b.hx - b.nx * b.hz, b.nx * b.hy - b.ny * b.hx);
   }
 
-  private line(from: THREE.Vector3, to: THREE.Vector3, radius: number, solid = false): void {
+  private line(from: THREE.Vector3, to: THREE.Vector3, radius: number, solid = false, honey = false): void {
     let m = this.strands[this.used];
     if (!m) {
       m = new THREE.Mesh(this.strand, this.silk);
@@ -303,7 +323,7 @@ export class WebViews {
       this.strands.push(m);
     }
     this.used++;
-    m.material = solid ? this.bound : this.silk;
+    m.material = honey ? this.sticky : solid ? this.bound : this.silk;
     m.visible = true;
     m.position.copy(from);
     const d = this.across.copy(to).sub(from);

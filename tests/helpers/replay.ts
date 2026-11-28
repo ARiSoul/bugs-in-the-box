@@ -22,6 +22,8 @@ export interface ReplayCase {
   readonly ticks: number;
   /** A smaller map than the scenario's own (cx, cy, cz chunks), to keep the test quick. */
   readonly size?: readonly [number, number, number];
+  /** Which special each side takes (none: its first). */
+  readonly specials?: readonly [string | undefined, string | undefined];
 }
 
 /** Ticks between two digests. */
@@ -34,6 +36,7 @@ export const CASES: readonly ReplayCase[] = [
   { id: 'fridge-bee-ant', scenario: 'fridge', seed: 7, species: ['bee', 'ant'], levels: [10, 2], ticks: 14400 },
   { id: 'microwave-spider-cockroach', scenario: 'microwave', seed: 2, species: ['spider', 'cockroach'], levels: [6, 6], ticks: 14400 },
   { id: 'car-ant-bee', scenario: 'car', seed: 9, species: ['ant', 'bee'], levels: [3, 9], ticks: 14400 },
+  { id: 'desk-bee-honey-spider', scenario: 'desk', seed: 4, species: ['bee', 'spider'], levels: [5, 5], ticks: 14400, specials: ['honey-fall', undefined] },
 ];
 
 /** Play a case; its digests (one every `EVERY` ticks, the ground's last). */
@@ -50,8 +53,8 @@ export function replay(c: ReplayCase): string[] {
   const m = new Match(
     terrain,
     [
-      { name: 'a', species: species[0], color: 0, size: 3, growth: computerGrowth(species[0].id, c.levels[0]) },
-      { name: 'b', species: species[1], color: 0, size: 3, growth: computerGrowth(species[1].id, c.levels[1]) },
+      { name: 'a', species: species[0], color: 0, size: 3, growth: computerGrowth(species[0].id, c.levels[0]), special: c.specials?.[0] },
+      { name: 'b', species: species[1], color: 0, size: 3, growth: computerGrowth(species[1].id, c.levels[1]), special: c.specials?.[1] },
     ],
     c.seed * 31,
     { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },

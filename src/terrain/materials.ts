@@ -52,6 +52,8 @@ export const DASH_TRIM = 36; // a car's dark grey hard plastic: the doors, the t
  * the walls of its holes). Its metalness, below 0 (impossible), marks it.
  */
 export const BUILT = 37;
+/** Caramel: honey hardened by fire (Honey Fall), glossy amber. */
+export const CARAMEL = 38;
 /** A metalness below this marks a hidden body whose craters are not drawn. */
 export const BUILT_METAL = -0.1;
 
@@ -107,6 +109,7 @@ export const MATERIAL_PBR: readonly (readonly [number, number, number])[] = [
   [0.95, 0, 0], // DASH_FOAM
   [0.7, 0, 0], // DASH_TRIM
   [HIDDEN_ROUGHNESS, -1, 0], // BUILT: never drawn, nor its craters
+  [0.08, 0, 0], // CARAMEL: glossy, hard
 ];
 
 /**
@@ -114,7 +117,8 @@ export const MATERIAL_PBR: readonly (readonly [number, number, number])[] = [
  * Clean painted and moulded surfaces barely vary; a white one shows any variation as dirt.
  */
 export const MATERIAL_NOISE: readonly number[] = (() => {
-  const n = new Array<number>(38).fill(0.24);
+  const n = new Array<number>(39).fill(0.24);
+  n[CARAMEL] = 0.1;
   n[ENAMEL] = 0.025;
   n[LINER] = 0.025;
   n[TILE] = 0.1;
@@ -170,6 +174,7 @@ export const MATERIAL_RGB: readonly (readonly [number, number, number])[] = [
   [0.34, 0.27, 0.15], // DASH_FOAM: pale yellow-brown
   [0.05, 0.05, 0.053], // DASH_TRIM
   [0.02, 0.02, 0.02], // BUILT (never drawn)
+  [0.46, 0.2, 0.03], // CARAMEL: deep amber under its glaze
 ];
 
 /**
