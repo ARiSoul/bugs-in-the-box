@@ -97,6 +97,22 @@ describe("Queen's Flight", () => {
     expect(f.fx * m.units[0].bug.fx + f.fz * m.units[0].bug.fz).toBeGreaterThan(0.99);
   });
 
+  it("a player's flight left alone eases back towards the next ring's height: it does not stay pointing up", () => {
+    const climb = (level: boolean): number => {
+      const m = setup(plain());
+      call(m, 1, 0);
+      // (up hard, then let go)
+      run(m, 40, { aim: 1, level });
+      const up = (m.flock as NonNullable<typeof m.flock>).v;
+      expect(up).toBeGreaterThan(0.6);
+      run(m, 90, { level });
+      return (m.flock as NonNullable<typeof m.flock>).v;
+    };
+    expect(climb(true)).toBeLessThan(0.55);
+    // (the computer steers on its own: it stays as it was left)
+    expect(climb(false)).toBeGreaterThan(0.6);
+  });
+
   it('the player flies it: to the right, up and down', () => {
     const m = setup(plain());
     call(m, 1, 0);

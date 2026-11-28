@@ -21,6 +21,8 @@ export interface FlockInput {
   faceX: number;
   faceZ: number;
   pitch: number;
+  /** A player flies it by hand: left alone, it eases back towards the next ring's height (the computer steers on its own). */
+  level?: boolean;
 }
 
 export const RINGS = 5;
@@ -38,6 +40,10 @@ const GRIP = 0.14;
 const STEEP = 0.86;
 /** The view turns it at most this much in a tick. */
 const VIEW = 0.05;
+/** Left alone, it eases back to the next ring's height (or level): this much of the way a tick, at most this fast (radians/s), never steeper than this. */
+const LEVEL_EASE = 0.06;
+const LEVEL_RATE = 0.9;
+const LEVEL_MOST = 0.5;
 /** How near it comes to a solid before it bursts on it. */
 const THICK = 0.55;
 /** How near its head comes to a bug. */
@@ -152,6 +158,28 @@ export class Flock {
       const k = Math.sqrt(rot[0] * rot[0] + rot[1] * rot[1]);
       this.h = rot[0] / k;
       this.v = rot[1] / k;
+    }
+    // (nobody raises or lowers it: it eases back towards the next ring's height, or level; it does not stay pointing up)
+    if (input.level === true && input.up === 0 && input.pitch === 0 && this.pitch < 1e-3 && this.pitch > -1e-3) {
+      let want = 0;
+      for (const r of this.rings) {
+        if (r.taken) continue;
+        const ax = r.x - this.x;
+        const ay = r.y - this.y;
+        const az = r.z - this.z;
+        const d = Math.sqrt(ax * ax + ay * ay + az * az);
+        if (d > 1e-3) want = ay / d;
+        break;
+      }
+      want = want > LEVEL_MOST ? LEVEL_MOST : want < -LEVEL_MOST ? -LEVEL_MOST : want;
+      let a = (want - this.v) * LEVEL_EASE;
+      a = a > LEVEL_RATE * DT ? LEVEL_RATE * DT : a < -LEVEL_RATE * DT ? -LEVEL_RATE * DT : a;
+      rotate2(this.h, this.v, a);
+      if (rot[0] > 0) {
+        const k = Math.sqrt(rot[0] * rot[0] + rot[1] * rot[1]);
+        this.h = rot[0] / k;
+        this.v = rot[1] / k;
+      }
     }
     const step = (SPEED + RING_SPEED * this.taken) * DT * (this.age < SPEED_UP ? SLOW + ((1 - SLOW) * this.age) / SPEED_UP : 1);
     this.x += this.dx * step;

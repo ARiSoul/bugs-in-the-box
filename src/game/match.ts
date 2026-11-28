@@ -195,6 +195,8 @@ export interface MatchInput {
   place?: Place | null;
   /** Use an item the team keeps (an index into ITEM_KINDS, -1 or nothing: none). */
   item?: number;
+  /** A player's own hands: a swarm it flies eases back level when it is left alone (see FlockInput.level). */
+  level?: boolean;
 }
 
 export type Place = readonly [number, number, number, number, number, number];
@@ -2002,6 +2004,7 @@ export class Match {
     flying.faceX = input.faceX;
     flying.faceZ = input.faceZ;
     flying.pitch = input.pitch ?? 0;
+    flying.level = input.level === true;
     foes.length = 0;
     for (const q of this.units) if (q.team !== owner.team) foes.push(q.bug);
     const end = f.step(this.field, flying, foes);

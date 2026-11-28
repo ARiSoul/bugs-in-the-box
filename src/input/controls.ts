@@ -242,6 +242,7 @@ export class Controls {
     this.out.turn = this.turnHeld;
     this.out.run = this.any('run');
     this.out.aim = this.any('aimUp') ? 1 : this.any('aimDown') ? -1 : 0;
+    this.out.level = true;
     this.out.fire = this.any('fire') || this.clicked || this.firing > 0;
     this.clicked = false;
     if (this.firing > 0) this.firing--;
