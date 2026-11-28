@@ -1,5 +1,6 @@
 import type { BugSpecies } from '../game/species';
 import { SPECIES } from '../game/species';
+import { classesOf, classSpecial, plainClass, type ClassDef } from '../game/classes';
 import { brings, type Gain, type Level } from '../game/progress';
 import { SPECIAL_AT, specialsAt, specialsOf } from '../game/weapons';
 import { SCENARIOS } from '../terrain/scenarios';
@@ -14,6 +15,8 @@ export interface SetupChoice {
   species: [BugSpecies, BugSpecies];
   /** Which of its species' special attacks each side takes (a weapon id; '': the first). */
   specials: [string, string];
+  /** Each side's bugs' classes, in order (class ids; missing ones: the plain class). */
+  members: [string[], string[]];
   players: [string, string];
   size: number;
   seconds: number;
@@ -64,6 +67,10 @@ const SPECIAL_ABOUT: Record<string, string> = {
   'wing-storm': 'Beat up a gale, sweep them off their feet',
   'honey-fall': 'Drop a comb on them, glue them in honey',
 };
+/** Names to show: a class's, an attribute's, a special's. */
+const CLASS_NAMES: Record<string, string> = Object.fromEntries(['ant', 'spider', 'cockroach', 'bee'].flatMap((s) => classesOf(s).map((q) => [q.id, q.name])));
+const ATTR_NAMES: Record<string, string> = { health: 'health', speed: 'speed', jump: 'jump', jumpForward: 'leap', damage: 'damage', defence: 'toughness', breath: 'breath', luck: 'luck' };
+const SPECIAL_NAMES: Record<string, string> = Object.fromEntries(['ant', 'spider', 'cockroach', 'bee'].flatMap((s) => specialsOf(s).map((w) => [w.id, w.name])));
 /** A line for each device, and its colour. */
 const PLACES: Record<string, [string, string]> = {
   'pc-case': ['Fans, cables and a hot graphics card', '#b06cff'],
@@ -283,7 +290,9 @@ export class SetupScreen {
     const card = this.cards[i];
     // (the specials it has played to: all of them in a match with no levels)
     const reach = this.reach(i);
-    if (card.dataset.species !== s.id || card.dataset.special !== c.specials[i] || card.dataset.reach !== String(reach)) {
+    const squad = this.squad(i);
+    if (card.dataset.species !== s.id || card.dataset.special !== c.specials[i] || card.dataset.reach !== String(reach) || card.dataset.members !== squad.join()) {
+      card.dataset.members = squad.join();
       card.dataset.species = s.id;
       card.dataset.special = c.specials[i];
       card.dataset.reach = String(reach);
@@ -298,6 +307,7 @@ export class SetupScreen {
         `<div class="name">${letters(SHORT[s.id], { fill: i ? '#8ccaff' : '#ff8676', drop: 7, outline: 11 })}</div><p>${line}</p>` +
         `<div class="stats">${bars.map(([n, v, k]) => `<div><em>${n}</em><i><u style="--v:${Math.min(1, v).toFixed(2)}"></u></i><strong>${k}</strong></div>`).join('')}</div>` +
         `<div class="trait"><em>Trait</em><span>${gift}</span></div>` +
+        this.squadHtml(i, squad, reach) +
         (special ? `<div class="special${own.length > 1 ? ' pick' : ''}"${own.length > 1 ? ` role="button" tabindex="0" title="Another special" aria-label="Special: ${special.name}. Pick another."` : ''}><span class="emblem" style="color:#${(special?.color ?? 0xffffff).toString(16).padStart(6, '0')}">${special ? art(special.id) : ''}</span><div><em>Special${own.length > 1 ? ` · ${own.indexOf(special) + 1}/${own.length}` : ''}</em><b>${special?.name ?? ''}</b><span>${special && special !== own[0] ? (SPECIAL_ABOUT[special.id] ?? '') : what}</span>${locked}</div></div>` : `<div class="special"><div><em>Special</em><span>${what}</span></div></div>`) +
         `<button class="lv"></button>` +
         `<div class="who" role="group" aria-label="${SIDES[i]}: who plays"></div>`;
@@ -312,6 +322,14 @@ export class SetupScreen {
         }
       });
       card.querySelector('.lv')?.addEventListener('click', () => this.hooks.onSpeciesPage(i));
+      // (a bug's class: a click gives it the next one; the line under them says what the one under the pointer is)
+      const about = card.querySelector('.cls-about') as HTMLElement;
+      for (const b of card.querySelectorAll<HTMLButtonElement>('.squad button')) {
+        const k = Number(b.dataset.k);
+        b.addEventListener('click', () => this.pickClass(i, k));
+        b.addEventListener('pointerenter', () => (about.innerHTML = this.classLine(classesOf(s.id).find((q) => q.id === squad[k]) ?? plainClass(s.id), reach)));
+        b.addEventListener('pointerleave', () => (about.innerHTML = this.squadLine(squad)));
+      }
       // (the bars grow again)
       card.classList.remove('fresh');
       void card.offsetWidth;
@@ -339,6 +357,58 @@ export class SetupScreen {
     );
   }
 
+  /** Side `i`'s bugs' classes, as many as it has bugs (missing or unknown ones: the plain class). */
+  private squad(i: number): string[] {
+    const c = this.choice;
+    const own = classesOf(c.species[i].id).map((q) => q.id);
+    const out: string[] = [];
+    // (a computer's squad nobody changed: a mix of its species' classes, as the match gives it)
+    const mix = c.members[i].length === 0 && c.players[i] !== 'human';
+    for (let k = 0; k < c.size; k++) out.push(mix ? own[(k + 1) % own.length] : own.includes(c.members[i][k]) ? c.members[i][k] : own[0]);
+    return out;
+  }
+
+  private squadHtml(i: number, squad: string[], reach: number): string {
+    const s = this.choice.species[i];
+    const list = classesOf(s.id);
+    const slots = squad
+      .map((id, k) => {
+        const q = list.find((x) => x.id === id) ?? list[0];
+        const special = classSpecial(q, reach);
+        return `<button data-k="${k}" class="${q === list[0] ? '' : 'on'}" title="${q.name}: another class" aria-label="Bug ${k + 1}: ${q.name}. Pick another class."><b>${q.name.charAt(0)}</b><span>${k + 1}</span>${special ? '<i></i>' : ''}</button>`;
+      })
+      .join('');
+    return `<div class="squad-box"><em>Squad</em><div class="squad" role="group" aria-label="${SIDES[i]}: each bug's class">${slots}</div><div class="cls-about">${this.squadLine(squad)}</div></div>`;
+  }
+
+  /** What a squad is, in a line: how many of each class. */
+  private squadLine(squad: string[]): string {
+    const n = new Map<string, number>();
+    for (const id of squad) n.set(id, (n.get(id) ?? 0) + 1);
+    return [...n].map(([id, k]) => `${k} ${CLASS_NAMES[id] ?? id}${k > 1 ? 's' : ''}`).join(' · ');
+  }
+
+  /** What a class is, in a line: what it changes, its own special. */
+  private classLine(q: ClassDef, reach: number): string {
+    const mods = q.modifiers
+      .map((m) => (m.add !== undefined ? `${m.add >= 0 ? '+' : '−'}${Math.abs(m.add)} ${ATTR_NAMES[m.attr] ?? m.attr}` : `${(m.mul ?? 1) >= 1 ? '+' : '−'}${Math.round(Math.abs((m.mul ?? 1) - 1) * 100)}% ${ATTR_NAMES[m.attr] ?? m.attr}`))
+      .join(', ');
+    const special = q.special ? (classSpecial(q, reach) ? ` · <b>${SPECIAL_NAMES[q.special] ?? q.special}</b>` : ` · ${SPECIAL_NAMES[q.special] ?? q.special} at level ${SPECIAL_AT[1]}`) : '';
+    return `<b>${q.name}</b> ${mods || q.about}${special}`;
+  }
+
+  /** The next class of its species for side `i`'s bug `k`. */
+  private pickClass(i: number, k: number): void {
+    const c = this.choice;
+    const list = classesOf(c.species[i].id);
+    const squad = this.squad(i);
+    const at = list.findIndex((q) => q.id === squad[k]);
+    squad[k] = list[(at + 1) % list.length].id;
+    c.members[i] = squad;
+    this.hooks.onPick(true);
+    this.refresh();
+  }
+
   /** The level side `i` has played its species to (no levels: every special is open). */
   private reach(i: number): number {
     return this.choice.equal ? Infinity : this.hooks.level(i);
@@ -358,6 +428,7 @@ export class SetupScreen {
     if (s === this.choice.species[i]) return;
     this.choice.species[i] = s;
     this.choice.specials[i] = '';
+    this.choice.members[i] = [];
     this.hooks.onPick(true);
     this.hooks.onSpecies(i);
     this.refresh();

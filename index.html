@@ -272,7 +272,7 @@
       @keyframes gone { from { opacity: 1; transform: translate(-50%, -50%) rotate(-2deg); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.5) rotate(-2deg); } }
       #setup .zone { position: absolute; top: 24vh; height: 56vh; width: 27vw; cursor: pointer; }
       #setup .zone.side0 { left: 21.5vw; } #setup .zone.side1 { right: 21.5vw; }
-      #setup .team-card { position: absolute; top: 19vh; bottom: 15.5vh; width: 17.4vw; min-width: 210px; box-sizing: border-box; padding: 5vh 2.6vw 2vh 1.8vw; display: flex; flex-direction: column; justify-content: flex-start; gap: 1.6vh; isolation: isolate; transition: transform 0.4s cubic-bezier(0.5, 0, 0.9, 0.5); }
+      #setup .team-card { position: absolute; top: 19vh; bottom: 15.5vh; width: 17.4vw; min-width: 210px; box-sizing: border-box; padding: 5vh 2.6vw 2vh 1.8vw; display: flex; flex-direction: column; justify-content: flex-start; gap: 1.1vh; isolation: isolate; transition: transform 0.4s cubic-bezier(0.5, 0, 0.9, 0.5); }
       #setup .team-card::before { content: ''; position: absolute; inset: 0 0 0 -8vw; z-index: -1; background: linear-gradient(180deg, var(--t1), rgba(9, 7, 7, 0.86) 62%); backdrop-filter: blur(7px); border-right: 4px solid var(--c); transform: skewX(-4deg); }
       #setup .team-card.side0 { left: 0; --c: var(--red); --t1: rgba(96, 18, 12, 0.82); animation: fromLeft 0.5s 0.5s both cubic-bezier(0.2, 1.1, 0.3, 1); }
       #setup .team-card.side1 { right: 0; --c: var(--blue); --t1: rgba(10, 40, 92, 0.82); text-align: right; padding: 5vh 1.8vw 2vh 2.6vw; animation: fromRight 0.5s 0.5s both cubic-bezier(0.2, 1.1, 0.3, 1); }
@@ -294,9 +294,16 @@
       #setup .fresh .stats u { animation: grow 0.7s both cubic-bezier(0.2, 1.4, 0.4, 1); }
       #setup .fresh .name { animation: swap 0.35s both cubic-bezier(0.2, 1.6, 0.4, 1); }
       @keyframes grow { from { transform: scaleX(0); } } @keyframes swap { from { transform: translateY(0.6em) scale(0.8); opacity: 0; } }
-      #setup .trait em, #setup .special em { color: var(--c); font-weight: 700; display: block; }
+      #setup .trait em, #setup .special em, #setup .squad-box em { color: var(--c); font-weight: 700; display: block; }
+      #setup .squad { display: flex; gap: 0.4em; margin: 0.3em 0 0.35em; } #setup .side1 .squad { justify-content: flex-end; }
+      #setup .squad button { position: relative; width: 2.7em; height: 2.7em; padding: 0; display: grid; place-items: center; background: rgba(255, 255, 255, 0.08); color: var(--dim); transform: skewX(-8deg); border-radius: 0; transition: transform 0.15s cubic-bezier(0.2, 2, 0.4, 1), background 0.15s; }
+      #setup .squad button b { font-size: 1.35em; transform: skewX(8deg); } #setup .squad button span { position: absolute; left: 0.25em; bottom: 0.05em; font-size: 0.7em; opacity: 0.7; transform: skewX(8deg); }
+      #setup .squad button i { position: absolute; right: 0.2em; top: 0.2em; width: 0.5em; height: 0.5em; background: var(--amber); transform: rotate(45deg); }
+      #setup .squad button:hover { transform: skewX(-8deg) translateY(-3px) scale(1.08); color: var(--ink); }
+      #setup .squad button.on { background: color-mix(in srgb, var(--c) 55%, #1b1410); color: var(--ink); }
+      #setup .cls-about { color: var(--dim); font-size: 0.85em; line-height: 1.2; min-height: 2.4em; } #setup .cls-about b { color: var(--ink); }
       #setup .special { display: flex; gap: 0.9em; align-items: center; } #setup .side1 .special { flex-direction: row-reverse; }
-      #setup .emblem { width: 4.4em; height: 5.6em; flex: none; background: #2a1c0e; border: 1px solid rgba(255, 181, 71, 0.6); border-radius: 5px; display: grid; place-items: center; animation: ready 2.6s infinite ease-in-out; transition: transform 0.25s cubic-bezier(0.2, 2, 0.4, 1); }
+      #setup .emblem { width: 3.6em; height: 4.5em; flex: none; background: #2a1c0e; border: 1px solid rgba(255, 181, 71, 0.6); border-radius: 5px; display: grid; place-items: center; animation: ready 2.6s infinite ease-in-out; transition: transform 0.25s cubic-bezier(0.2, 2, 0.4, 1); }
       #setup .special:hover .emblem { transform: rotate(-6deg) scale(1.15); }
       #setup .emblem svg { width: 82%; }
       #setup .special b { display: block; font-size: 1.3em; line-height: 1.15; } #setup .special div span { color: var(--dim); line-height: 1.25; display: block; } #setup .special .locked { display: flex; align-items: center; gap: 0.35em; margin-top: 0.35em; color: #8d8478; font-size: 0.85em; } #setup .special .locked svg { width: 1.05em; flex: none; fill: none; stroke: currentColor; stroke-width: 2.4; }
@@ -382,6 +389,7 @@
       #ending .play { width: 30vh; }
       #ending .ghost { font-size: 1.3em; padding: 0 1.4em; height: 10.6vh; background: rgba(9, 7, 7, 0.78); transform: skewX(-6deg); } #ending .ghost:hover { background: rgba(255, 255, 255, 0.2); }
       @media (max-height: 640px) { #setup .trait, #setup .team-card p { display: none; } }
+      @media (max-height: 820px) { #setup .team-card p, #setup .special div span:not(.locked) { display: none; } }
       @media (max-width: 1100px) { #setup .place { display: none; } #setup .bar { flex-wrap: wrap; height: auto; padding: 1vh; } }
       @media (prefers-reduced-motion: reduce) { #setup *, #ending * { animation-duration: 0.01s !important; animation-iteration-count: 1 !important; } }
     </style>

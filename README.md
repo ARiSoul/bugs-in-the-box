@@ -106,7 +106,7 @@ The game reads these from the address (the setup screen writes most of them itse
 | `?seed=1234` | the map's seed |
 | `?teams=ant,cockroach` | each team's species |
 | `?specials=titan-lift,wing-storm` | each team's special (empty: its species' first) |
-| `?classes=soldier.scout.worker,guard.drone` | each team's bugs' classes, in order (for testing, till the setup picks them; none: the plain class) |
+| `?classes=soldier.scout.worker,guard.drone` | each team's bugs' classes, in order (the setup card's squad row picks them too; none: the plain class) |
 | `?players=human,normal` | who plays each team: `human`, `easy`, `normal`, `hard` |
 | `?size=3&turn=30&wind=1` | bugs a team, seconds a turn, how strong the wind may be |
 | `?equal=1` | no levels in this match |

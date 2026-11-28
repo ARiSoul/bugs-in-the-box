@@ -20,6 +20,7 @@ import { AimView } from './render/aim';
 import { BugView } from './render/BugView';
 import { BowScene } from './render/gpu/bowScene';
 import { BroodScene } from './render/gpu/broodScene';
+import { classesOf, plainClass } from './game/classes';
 import { HoneyScene } from './render/gpu/honeyScene';
 import { FlockScene } from './render/gpu/flockScene';
 import { ColumnScene } from './render/gpu/columnScene';
@@ -102,13 +103,20 @@ function growthFor(side: number): Growth | undefined {
 }
 /** Each team's bugs' classes (none: the plain ones). */
 const members: (string[] | undefined)[] = [undefined, undefined];
+/** A side's classes: as picked; a computer whose squad nobody changed takes a mix of its species' classes. */
+function membersFor(side: number): string[] | undefined {
+  const m = members[side];
+  if (players[side] === 'human' || (m && m.length > 0)) return m;
+  const list = classesOf(picked[side].id).map((q) => q.id);
+  return Array.from({ length: rules.size }, (_, k) => list[(k + 1) % list.length]);
+}
 const teams = (): TeamSpec[] =>
   online
     ? // (online: the teams as the room has them, the same on both sides)
       online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, members: t.members, color: t.color, size: t.size, growth: t.growth }))
     : [
-  { growth: growthFor(0), name: `Red ${PLURAL[picked[0].id]}`, species: picked[0], special: specials[0] || undefined, members: members[0], color: 0xff6b5e, size: rules.size },
-  { growth: growthFor(1), name: `Blue ${PLURAL[picked[1].id]}`, species: picked[1], special: specials[1] || undefined, members: members[1], color: 0x5fb0ff, size: rules.size },
+  { growth: growthFor(0), name: `Red ${PLURAL[picked[0].id]}`, species: picked[0], special: specials[0] || undefined, members: membersFor(0), color: 0xff6b5e, size: rules.size },
+  { growth: growthFor(1), name: `Blue ${PLURAL[picked[1].id]}`, species: picked[1], special: specials[1] || undefined, members: membersFor(1), color: 0x5fb0ff, size: rules.size },
       ];
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
@@ -209,6 +217,7 @@ if (online) {
   s.teams.forEach((t, i) => {
     picked[i] = SPECIES.find((q) => q.id === t.species) ?? picked[i];
     specials[i] = t.special ?? '';
+    members[i] = t.members ? [...t.members] : undefined;
     players[i] = 'human';
   });
   rules.size = s.teams[0].size;
@@ -449,8 +458,11 @@ function newTeams(s: number, turns = 0): void {
   bugViews = match.units.map((u) => {
     const view = new BugView(u.bug.species);
     const face = dress(view, u.team);
+    // (its class: a little bigger or smaller, and named for it)
+    if (u.cls.look?.scale) view.root.scale.setScalar(u.cls.look.scale);
+    const plain = u.cls === plainClass(u.bug.species.id);
     // (the last level's name is of gold)
-    const label = new UnitLabel(u.name, (match.teams[u.team].growth?.level ?? 1) >= LEVELS ? 0xffd45a : match.teams[u.team].color);
+    const label = new UnitLabel(plain ? u.name : `${u.cls.name.toLowerCase()} ${u.name.split(' ').pop()}`, (match.teams[u.team].growth?.level ?? 1) >= LEVELS ? 0xffd45a : match.teams[u.team].color);
     stage.scene.add(view.root);
     stage.hud.add(label.sprite);
     return { view, face, wing: 0, hover: 0, blink: 1 + Math.random() * 4, label, height: u.bug.species.radius * 2.4 };
@@ -961,7 +973,7 @@ let bestHit = 0;
 const menuAt = new THREE.Vector3();
 const heroes = new Heroes(stage.menu);
 const flashEl = document.getElementById('flash') as HTMLElement;
-const choice: SetupChoice = { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal };
+const choice: SetupChoice = { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], members: [members[0] ?? [], members[1] ?? []], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal };
 const setup = new SetupScreen(choice, {
   level: (i) => levelFor(i, choice.species, choice.players),
   onSpeciesPage: (i) => speciesPage.open(choice.species[i].id),
@@ -998,7 +1010,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
       scenario: sc.id,
       size: mapSize(sc),
       seed: choice.seed,
-      teams: [0, 1].map((i) => ({ name: `${i ? 'Blue' : 'Red'} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, color: i ? 0x5fb0ff : 0xff6b5e, size: choice.size, growth: grown(i) })),
+      teams: [0, 1].map((i) => ({ name: `${i ? 'Blue' : 'Red'} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, color: i ? 0x5fb0ff : 0xff6b5e, size: choice.size, growth: grown(i) })),
       rules: { turnSeconds: choice.seconds, wind: choice.wind },
       tuning: { version: tuning.version, changed: { ...tuning.changed }, hash: tuning.hash },
       fresh: true,
@@ -1071,7 +1083,7 @@ function openSetup(): void {
     menus.meshed = workers === null;
     newMatch(seed);
   }
-  Object.assign(choice, { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal });
+  Object.assign(choice, { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], members: [members[0] ?? [], members[1] ?? []], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal });
   menus.setup = true;
   menus.starting = -1;
   menus.mapIn = -1;
@@ -1097,6 +1109,8 @@ function startMatch(): void {
   picked[1] = choice.species[1];
   specials[0] = choice.specials[0];
   specials[1] = choice.specials[1];
+  members[0] = choice.members[0];
+  members[1] = choice.members[1];
   players[0] = choice.players[0];
   players[1] = choice.players[1];
   rules.size = choice.size;
