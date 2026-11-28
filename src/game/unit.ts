@@ -1,6 +1,7 @@
 import type { Bug } from './bug';
 import { CRACKED, EXTRA_TIME, FUSE, HELD, OVERCLOCK, SHELL, SHELTERED, SPRINGS } from './conditions';
 import type { EffectDef, Effects } from './engine';
+import { plainClass, type ClassDef } from './classes';
 import { WEAPONS, type Weapon } from './weapons';
 
 /**
@@ -24,6 +25,8 @@ export class Unit {
     /** What it is under now (effects, with their stacks and time); their modifiers sit on `bug.stats`. */
     readonly effects: Effects,
     aim: number,
+    /** Its class within its species (see `classes.ts`; none given: its plain one). */
+    readonly cls: ClassDef = plainClass(bug.species.id),
   ) {
     this.aimH = aim;
     this.aimV = aim;

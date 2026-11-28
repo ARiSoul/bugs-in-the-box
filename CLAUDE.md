@@ -47,6 +47,7 @@ src/
     bug.ts              Bug: sphere physics against the field, fixed 60 Hz tick, discrete input
     field.ts            TerrainField (what gameplay may see) + surfaceDistance
     species.ts          species as data (physics numbers + body proportions)
+    classes.ts          classes as data: what a bug of a species may be in its team (modifiers, its own special, its look); a team's bugs each take one
     spawn.ts            dropNear: deterministic spawn search
     match.ts            Match: teams, turn flow (aim -> flight -> settle), wind, explosions, damage, events
     brain.ts            computer opponent: gives the match a player's input, tries shots with the game's own code (seeded, deterministic)

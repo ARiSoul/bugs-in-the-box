@@ -25,6 +25,8 @@ export interface MatchSetup {
     readonly name: string;
     readonly species: string;
     readonly special?: string;
+    /** Its bugs' classes, in order (none: the plain ones). */
+    readonly members?: readonly string[];
     readonly color: number;
     readonly size: number;
     readonly growth?: Growth;

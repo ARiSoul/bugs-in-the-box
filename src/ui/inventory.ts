@@ -215,13 +215,13 @@ export class Inventory {
     const id = u.bug.species.id;
     const level = match.teams[u.team].growth?.level ?? 1;
     const count = levelAt(level).slots;
-    const took = match.special(u.team) + (match.testing ? 1000 : 0);
+    const took = match.specialOf(u) + (match.testing ? 1000 : 0);
     if (id !== this.species || count !== this.count || took !== this.took) {
       this.species = id;
       this.took = took;
       this.count = count;
       const was = this.loadouts.get('loadout', id)?.slots;
-      const special = WEAPONS[match.special(u.team)]?.id;
+      const special = WEAPONS[match.specialOf(u)]?.id;
       const first = firstSlots(id, special);
       // (a special attack in the slots is the one its team took)
       const isSpecial = (s: string): boolean => {

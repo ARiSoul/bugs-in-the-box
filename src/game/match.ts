@@ -12,6 +12,7 @@ import { MARCHER, type BugSpecies } from './species';
 import { before, bridgePieces, laid, PIECE, SPAN, SPANS, toPiece, WALL_DEEP, wallPieces, type Site } from './build';
 import { Flock, layRings, type FlockInput, type Ring } from './flock';
 import { KEPT, type Tag } from './actions';
+import { classOf, classSpecial } from './classes';
 import { BURN_HURTS, HONEY_TURNS, HONEY_WIDE, reaction, SMOTHERED, tagsOf } from './reactions';
 import { LEVELS, levelAt, passive, type Growth, type Tally } from './progress';
 import { BOX, ITEM_KINDS, Items, type Item, type ItemKind } from './items';
@@ -159,6 +160,8 @@ export interface TeamSpec {
   readonly species: BugSpecies;
   /** Which of its species' special attacks it takes (a weapon id; none: the first). */
   readonly special?: string;
+  /** The class of each of its bugs, in order (class ids of its species; none, or one missing: its plain class). */
+  readonly members?: readonly string[];
   /** Render only. */
   readonly color: number;
   readonly size: number;
@@ -724,7 +727,14 @@ export class Match {
           started: (def, stacks) => this.triggers.emit('effectStart', { unit, effect: def.id, stacks }),
           ended: (def) => this.triggers.emit('effectEnd', { unit, effect: def.id }),
         });
-        const u = new Unit(unit, t, `${teams[t].species.id} ${i + 1}`, bug, effects, COS45);
+        // (its class: what it adds to its numbers)
+        const cls = classOf(teams[t].species.id, teams[t].members?.[i]);
+        for (const [k, m] of cls.modifiers.entries()) bug.stats.add({ ...m, id: `class:${cls.id}:${k}` });
+        if (cls.modifiers.length > 0) {
+          bug.health = bug.maxHealth;
+          bug.breath = Math.round(bug.stats.get('breath') * TICK_RATE);
+        }
+        const u = new Unit(unit, t, `${teams[t].species.id} ${i + 1}`, bug, effects, COS45, cls);
         u.shell = teams[t].species.shell === true;
         this.units.push(u);
         this.bugs.push(bug);
@@ -1046,7 +1056,7 @@ export class Match {
   /** Whether the unit has weapon `index` (a special attack may still have to load). */
   has(u: Unit, index: number): boolean {
     // (of its species' special attacks, only the one its team took; testing: all of them)
-    if (WEAPONS[index].sceneTicks > 0 && index !== this.special(u.team) && !(this.testing && WEAPONS[index].species === u.bug.species.id)) return false;
+    if (WEAPONS[index].sceneTicks > 0 && index !== this.specialOf(u) && !(this.testing && WEAPONS[index].species === u.bug.species.id)) return false;
     return hasWeapon(u.bug.species.id, WEAPONS[index]) || this.usesLeft(u.team, index) > 0;
   }
 
@@ -1058,6 +1068,14 @@ export class Match {
   testAll(): void {
     this.testing = true;
     for (let t = 0; t < this.teams.length; t++) this.pools[t].set(CHARGE_POOL, SKILL_FULL);
+  }
+
+  /** The special attack a unit has: its class's own, where it has one played to; else its team's (weapon index; -1: none). */
+  specialOf(u: Unit): number {
+    const t = this.teams[u.team];
+    const own = classSpecial(u.cls, t.growth ? t.growth.level : LEVELS);
+    const w = own ? WEAPONS.find((q) => q.id === own) : undefined;
+    return w ? weaponIndex(w) : this.special(u.team);
   }
 
   /** The special attack a team took into the match (its weapon index; -1: its species has none). */

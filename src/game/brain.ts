@@ -627,7 +627,7 @@ export class Brain {
     } else {
       const best = this.bestOf(this.plans);
       // (a gale loaded and taken, and nobody in its reach from here: it looks for a place that brings one in, once)
-      const sp = match.special(u.team);
+      const sp = match.specialOf(u);
       const galeIdle = sp >= 0 && this.specials && match.arsenal[sp].kind === 'gale' && match.canUse(u, sp) && !this.plans.some((p) => p.weapon === sp) && this.walks === 0;
       if ((!best || best.score < GOOD || galeIdle) && this.walks < WALKS && match.turnTicks > HURRY && u.web < 0) {
         this.seekSpots(match, u);
@@ -726,7 +726,7 @@ export class Brain {
     this.spots.push(s);
     const bugs = match.units.map((q) => (q === u ? s.bug : q.bug));
     // (a gale, loaded and taken, from there: it reaches only what is near)
-    const sp = match.special(u.team);
+    const sp = match.specialOf(u);
     const gale = sp >= 0 && this.specials && match.arsenal[sp].kind === 'gale' && match.canUse(u, sp) ? match.arsenal[sp] : null;
     if (gale)
       for (const e of enemies)

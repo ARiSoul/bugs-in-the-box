@@ -100,13 +100,15 @@ function growthFor(side: number): Growth | undefined {
   if (equal) return undefined;
   return players[side] === 'human' ? profile.growth(picked[side].id) : computerGrowth(picked[side].id, levelFor(side, picked, players));
 }
+/** Each team's bugs' classes (none: the plain ones). */
+const members: (string[] | undefined)[] = [undefined, undefined];
 const teams = (): TeamSpec[] =>
   online
     ? // (online: the teams as the room has them, the same on both sides)
-      online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, color: t.color, size: t.size, growth: t.growth }))
+      online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, members: t.members, color: t.color, size: t.size, growth: t.growth }))
     : [
-  { growth: growthFor(0), name: `Red ${PLURAL[picked[0].id]}`, species: picked[0], special: specials[0] || undefined, color: 0xff6b5e, size: rules.size },
-  { growth: growthFor(1), name: `Blue ${PLURAL[picked[1].id]}`, species: picked[1], special: specials[1] || undefined, color: 0x5fb0ff, size: rules.size },
+  { growth: growthFor(0), name: `Red ${PLURAL[picked[0].id]}`, species: picked[0], special: specials[0] || undefined, members: members[0], color: 0xff6b5e, size: rules.size },
+  { growth: growthFor(1), name: `Blue ${PLURAL[picked[1].id]}`, species: picked[1], special: specials[1] || undefined, members: members[1], color: 0x5fb0ff, size: rules.size },
       ];
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
@@ -118,6 +120,10 @@ const hooks = readHooks(params);
 });
 (params.get('specials') ?? '').split(',').forEach((id, i) => {
   if (i < 2) specials[i] = id;
+});
+// (for testing, till the setup picks them: each team's bugs' classes, in order: `?classes=soldier.scout.worker,hunter`)
+(params.get('classes') ?? '').split(',').forEach((list, i) => {
+  if (i < 2 && list) members[i] = list.split('.');
 });
 (params.get('players') ?? '').split(',').forEach((id, i) => {
   if (i < 2 && (id === 'human' || SKILLS.some((s) => s.id === id))) players[i] = id;
@@ -413,7 +419,7 @@ function newTeams(s: number, turns = 0): void {
     scenario: scenario.id,
     size: [terrain.cx, terrain.cy, terrain.cz],
     seed: s,
-    teams: sides.map((q) => ({ name: q.name, species: q.species.id, special: q.special, color: q.color, size: q.size, growth: q.growth })),
+    teams: sides.map((q) => ({ name: q.name, species: q.species.id, special: q.special, members: q.members, color: q.color, size: q.size, growth: q.growth })),
     rules: { turnSeconds: rules.seconds, wind: rules.wind, turned: turns },
     tuning: { version: tuning.version, changed: { ...tuning.changed }, hash: tuning.hash },
     fresh: made.seed === s && made.ground === start,

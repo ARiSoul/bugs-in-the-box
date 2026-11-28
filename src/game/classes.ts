@@ -1,0 +1,59 @@
+import type { Modifier } from './engine';
+import { specialsAt } from './weapons';
+
+/**
+ * Classes as data: what a bug of a species may be within its team (a worker, a soldier...). A team is of one species; each
+ * of its bugs is of a class of that species. A class changes the bug's attributes (modifiers on its `stats`, in the
+ * engine's fixed order) and may bring a special attack of its own; more (its own abilities, passives, its look) comes as
+ * the classes are filled in. A species' first class is its plain one: no modifiers, the team's special, as before classes.
+ */
+export interface ClassDef {
+  readonly id: string;
+  readonly species: string;
+  readonly name: string;
+  readonly about: string;
+  readonly modifiers: readonly Omit<Modifier, 'id'>[];
+  /** Its own special attack (a weapon id of its species'); none: the one its team took. */
+  readonly special?: string;
+  /** Render only: how big it is beside the plain one, and a colour for its marks (none: the species'). */
+  readonly look?: { readonly scale?: number; readonly accent?: number };
+}
+
+const c = (o: ClassDef): ClassDef => Object.freeze(o);
+
+export const CLASSES: readonly ClassDef[] = [
+  c({ id: 'worker', species: 'ant', name: 'Worker', about: 'The colony at large.', modifiers: [] }),
+  c({ id: 'soldier', species: 'ant', name: 'Soldier', about: 'Big jaws, a big head: harder to bring down, slower.', modifiers: [{ attr: 'health', mul: 1.15 }, { attr: 'speed', mul: 0.9 }], special: 'titan-lift', look: { scale: 1.12 } }),
+  c({ id: 'scout', species: 'ant', name: 'Scout', about: 'Light and quick, on long legs.', modifiers: [{ attr: 'speed', mul: 1.15 }, { attr: 'jump', mul: 1.1 }, { attr: 'health', mul: 0.9 }], special: 'ant-column', look: { scale: 0.92 } }),
+
+  c({ id: 'weaver', species: 'spider', name: 'Weaver', about: 'Spins and waits.', modifiers: [] }),
+  c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', mul: 0.9 }], special: 'web-bow', look: { scale: 1.05 } }),
+  c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], look: { scale: 0.9 } }),
+
+  c({ id: 'scuttler', species: 'cockroach', name: 'Scuttler', about: 'Everywhere at once.', modifiers: [] }),
+  c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', mul: 1.15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', look: { scale: 1.1 } }),
+  c({ id: 'flyer', species: 'cockroach', name: 'Flyer', about: 'Wings that beat a gale.', modifiers: [{ attr: 'jump', mul: 1.12 }, { attr: 'speed', mul: 1.08 }, { attr: 'health', mul: 0.92 }], special: 'wing-storm', look: { scale: 0.95 } }),
+
+  c({ id: 'forager', species: 'bee', name: 'Forager', about: 'Out in the field all day.', modifiers: [] }),
+  c({ id: 'guard', species: 'bee', name: 'Guard', about: 'Stands at the hive door: tougher, stings harder.', modifiers: [{ attr: 'health', mul: 1.1 }, { attr: 'damage', mul: 1.08 }, { attr: 'breath', mul: 0.85 }], special: 'honey-fall', look: { scale: 1.08 } }),
+  c({ id: 'drone', species: 'bee', name: 'Drone', about: 'Long in the air.', modifiers: [{ attr: 'breath', mul: 1.4 }, { attr: 'speed', mul: 1.05 }, { attr: 'health', mul: 0.92 }], special: 'queens-flight', look: { scale: 1.04 } }),
+];
+
+/** The classes of a species, its plain one first. */
+export const classesOf = (species: string): ClassDef[] => CLASSES.filter((q) => q.species === species);
+
+/** A species' plain class (the first). */
+export const plainClass = (species: string): ClassDef => {
+  const q = classesOf(species)[0];
+  if (!q) throw new Error(`no class for ${species}`);
+  return q;
+};
+
+/** The class `id` of `species`, or its plain one where there is none such. */
+export const classOf = (species: string, id?: string): ClassDef => CLASSES.find((q) => q.species === species && q.id === id) ?? plainClass(species);
+
+/** A class's own special, if it has one and it is played to at `level` (none: its team's). */
+export function classSpecial(q: ClassDef, level: number): string | undefined {
+  if (!q.special) return undefined;
+  return specialsAt(q.species, level).some((w) => w.id === q.special) ? q.special : undefined;
+}
