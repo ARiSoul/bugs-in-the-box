@@ -272,7 +272,7 @@
       @keyframes gone { from { opacity: 1; transform: translate(-50%, -50%) rotate(-2deg); } to { opacity: 0; transform: translate(-50%, -50%) scale(1.5) rotate(-2deg); } }
       #setup .zone { position: absolute; top: 24vh; height: 56vh; width: 27vw; cursor: pointer; }
       #setup .zone.side0 { left: 21.5vw; } #setup .zone.side1 { right: 21.5vw; }
-      #setup .team-card { position: absolute; top: 19vh; bottom: 15.5vh; width: 17.4vw; min-width: 210px; box-sizing: border-box; padding: 5vh 2.6vw 2vh 1.8vw; display: flex; flex-direction: column; justify-content: flex-start; gap: 1.1vh; isolation: isolate; transition: transform 0.4s cubic-bezier(0.5, 0, 0.9, 0.5); }
+      #setup .team-card { position: absolute; top: 19vh; bottom: 15.5vh; width: 17.4vw; min-width: 210px; box-sizing: border-box; padding: 5vh 2.6vw 2vh 1.8vw; display: flex; flex-direction: column; justify-content: flex-start; gap: 1.1vh; isolation: isolate; z-index: 3; transition: transform 0.4s cubic-bezier(0.5, 0, 0.9, 0.5); }
       #setup .team-card::before { content: ''; position: absolute; inset: 0 0 0 -8vw; z-index: -1; background: linear-gradient(180deg, var(--t1), rgba(9, 7, 7, 0.86) 62%); backdrop-filter: blur(7px); border-right: 4px solid var(--c); transform: skewX(-4deg); }
       #setup .team-card.side0 { left: 0; --c: var(--red); --t1: rgba(96, 18, 12, 0.82); animation: fromLeft 0.5s 0.5s both cubic-bezier(0.2, 1.1, 0.3, 1); }
       #setup .team-card.side1 { right: 0; --c: var(--blue); --t1: rgba(10, 40, 92, 0.82); text-align: right; padding: 5vh 1.8vw 2vh 2.6vw; animation: fromRight 0.5s 0.5s both cubic-bezier(0.2, 1.1, 0.3, 1); }
