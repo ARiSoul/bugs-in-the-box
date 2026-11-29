@@ -3,6 +3,7 @@ import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { BASKET_HIGH, BASKET_LOW, BASKET_THICK, WINDOW_HALF, WINDOW_HEAD, WINDOW_SILL } from '../../terrain/generators/speaker';
 import type { Feature, SceneLayout } from '../../terrain/generators/types';
 import type { Craters } from './craters';
+import { mergeStatic } from './mergeStatic';
 
 const UP = new THREE.Vector3(0, 1, 0);
 /** How far a stand-in sits outside the terrain it hides. */
@@ -136,6 +137,8 @@ export class SpeakerParts {
       else if (f.kind === 'room') this.addRoom(f);
       else if (f.kind === 'lamp') this.addLamp(f);
     }
+    // (fewer draws: what never moves, merged by material)
+    mergeStatic(this.group, this.pieces, (o) => (o as THREE.Light).isLight === true);
   }
 
   /** The woofer's back, built from the same numbers as the terrain (see the generator). */

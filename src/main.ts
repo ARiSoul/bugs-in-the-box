@@ -1522,7 +1522,7 @@ const pauseMenu = new PauseMenu(
   () => ({
     place: scenario.name,
     turn: match.turnNumber + 1,
-    teams: match.teams.map((q, i) => ({ name: q.name.replace('Cockroaches', 'Roaches'), color: i ? '#5fb4ff' : '#ff5a45', health: match.teamHealth(i), alive: match.teamAlive(i) })),
+    teams: match.teams.map((q, i) => ({ name: q.name.replace('Cockroaches', 'Roaches'), color: SIDES[i]?.css ?? '#ffb547', health: match.teamHealth(i), alive: match.teamAlive(i) })),
   }),
 );
 document.getElementById('hud')?.append(pauseMenu.button);

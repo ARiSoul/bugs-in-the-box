@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { abs, float, fract, length, mix, mx_noise_float, positionLocal, positionWorld, smoothstep, vec2, vec3 } from 'three/tsl';
 import type { Feature, SceneLayout } from '../../terrain/generators/types';
 import { Craters } from './craters';
+import { mergeStatic } from './mergeStatic';
 
 /**
  * The microwave's render-only parts: the turntable (glass plate, roller ring, drive coupler), which turns
@@ -49,6 +50,8 @@ export class MicrowaveParts {
       else if (f.kind === 'marble') this.addMarble(f);
       else if (f.kind === 'blower') this.addBlower(f);
     }
+    // (fewer draws: what never moves, merged by material)
+    mergeStatic(this.group, this.pieces, (o) => o === this.plate || o === this.ring);
   }
 
   /** The turntable's turn, in quarter turns (+x towards +z, as the gameplay grid turns). */

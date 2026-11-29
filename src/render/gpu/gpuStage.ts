@@ -82,6 +82,32 @@ export interface MenuLayer {
   flare: { value: number };
 }
 
+/**
+ * Hidden branches are not worth their matrices: three updates every object's world matrix each frame, seen or not
+ * (a bug of the next match, a menu fighter kept for later, a pool of effects). For the frame they are taken out of
+ * their parents' lists of children (the objects themselves untouched, still knowing their parent), from the top of
+ * the scene down `depth` levels; `unpark` puts each back where it was, as soon as the frame is drawn.
+ */
+const parked: { parent: THREE.Object3D; child: THREE.Object3D; at: number }[] = [];
+function park(root: THREE.Object3D, depth: number): void {
+  const list = root.children;
+  for (let i = 0; i < list.length; i++) {
+    const c = list[i];
+    if (!c.visible) {
+      parked.push({ parent: root, child: c, at: i });
+      list.splice(i--, 1);
+    } else if (depth > 1 && c.children.length > 0) park(c, depth - 1);
+  }
+}
+function unpark(): void {
+  // (back in the reverse order: each goes back to the index it had before those after it were taken)
+  for (let k = parked.length - 1; k >= 0; k--) {
+    const p = parked[k];
+    p.parent.children.splice(Math.min(p.at, p.parent.children.length), 0, p.child);
+  }
+  parked.length = 0;
+}
+
 /** Ray-march steps of the god rays (half resolution). */
 const RAY_STEPS = 16;
 
@@ -255,6 +281,22 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   let holding = false;
   /** The menus alone, over the dark: drawn while the world's shaders are compiled. */
   let menuOnly: THREE.RenderPipeline | null = null;
+  /**
+   * The shadows' pass's own material: three sets it on the scene while it draws the shadows, and keys its pipelines by
+   * it (a material like it compiles the same shader but not the same pipelines); so it is taken as three sets it.
+   */
+  let shadowPass: THREE.Material | null = null;
+  {
+    let over: THREE.Material | null = scene.overrideMaterial;
+    Object.defineProperty(scene, 'overrideMaterial', {
+      configurable: true,
+      get: () => over,
+      set: (m: THREE.Material | null) => {
+        if (m && (m as unknown as { isShadowPassMaterial?: boolean }).isShadowPassMaterial) shadowPass = m;
+        over = m;
+      },
+    });
+  }
   let plain: THREE.Node<'vec4'> | null = null;
   const menuScene = new THREE.Scene();
   menuScene.environment = scene.environment;
@@ -407,6 +449,34 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       holding = true;
       if (!pipeline) firstPipeline();
       await scenePass.compileAsync(renderer);
+      // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
+      // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
+      const lights: THREE.DirectionalLight[] = [];
+      scene.traverse((o) => {
+        const l = o as THREE.DirectionalLight;
+        if (l.isLight && l.castShadow && l.shadow?.map && shadowPass) lights.push(l);
+      });
+      for (const l of lights) {
+        const target = renderer.getRenderTarget();
+        const mrt = renderer.getMRT();
+        const over = scene.overrideMaterial;
+        const mask = l.shadow.camera.layers.mask;
+        if ((mask & 0xfffffffe) === 0) l.shadow.camera.layers.mask = camera.layers.mask;
+        scene.overrideMaterial = shadowPass;
+        renderer.setRenderTarget(l.shadow.map as THREE.RenderTarget);
+        renderer.setMRT(null);
+        const done = renderer.compileAsync(scene, l.shadow.camera);
+        scene.overrideMaterial = over;
+        renderer.setRenderTarget(target);
+        renderer.setMRT(mrt);
+        l.shadow.camera.layers.mask = mask;
+        try {
+          await done;
+        } finally {
+          renderer.setRenderTarget(target);
+          renderer.setMRT(mrt);
+        }
+      }
       holding = false;
     },
     render(seconds: number, dt: number) {
@@ -438,7 +508,14 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       carParts.update(seconds);
       dust?.update(dt);
       aimEye();
-      (pipeline ?? firstPipeline()).render();
+      // (hidden branches are set aside for the frame: three would still update every matrix in them)
+      park(scene, 3);
+      park(menuScene, 3);
+      try {
+        (pipeline ?? firstPipeline()).render();
+      } finally {
+        unpark();
+      }
     },
     menu: {
       scene: menuScene,

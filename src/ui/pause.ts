@@ -206,11 +206,13 @@ export class PauseMenu {
       return;
     }
     const total = i.teams.reduce((s, q) => s + q.health, 0) || 1;
+    // (two: face to face, with "vs" between; three or four: a grid, two to a row, left to right in play order)
+    const many = i.teams.length > 2;
     const sides = i.teams
-      .map((q, k) => `<span class="pause-side side${k % 2}" style="--c:${q.color}"><b>${escape(q.name)}</b><em>${q.health}</em><small>${q.alive} left</small></span>`)
-      .join('<span class="pause-vs">vs</span>');
+      .map((q, k) => `<span class="pause-side side${many ? 0 : k % 2}" style="--c:${q.color}"><b>${escape(q.name)}</b><em>${q.health}</em><small>${q.alive} left</small></span>`)
+      .join(many ? '' : '<span class="pause-vs">vs</span>');
     const bar = i.teams.map((q) => `<u style="--c:${q.color};flex:${q.health / total}"></u>`).join('');
-    this.about.innerHTML = `<p class="pause-where">${escape(i.place)} <span>·</span> turn ${i.turn}</p><div class="pause-sides">${sides}</div><div class="pause-bar">${bar}</div>`;
+    this.about.innerHTML = `<p class="pause-where">${escape(i.place)} <span>·</span> turn ${i.turn}</p><div class="pause-sides${many ? ' many' : ''}">${sides}</div><div class="pause-bar">${bar}</div>`;
   }
 
   private show(): void {

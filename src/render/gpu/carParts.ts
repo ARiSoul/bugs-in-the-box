@@ -12,6 +12,7 @@ import {
   SEAM, signTexture, skinTextures, stalkTexture, surround,
 } from './carTextures';
 import type { Craters } from './craters';
+import { mergeStatic } from './mergeStatic';
 
 type Mat = THREE.MeshStandardNodeMaterial;
 
@@ -123,6 +124,9 @@ export class CarParts {
     this.footwell();
     this.outside();
     this.sunBlinds();
+    // (fewer draws: what never moves, merged by material; the needles turn)
+    const turning = new Set(this.needles.map((n) => n.pivot));
+    mergeStatic(this.group, this.pieces, (o) => turning.has(o));
   }
 
   /** The flashing lamps, the needles' tremble (seconds of the render's clock). */

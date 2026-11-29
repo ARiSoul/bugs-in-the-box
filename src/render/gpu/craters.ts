@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, Loop, abs, bool, clamp, float, frontFacing, length, materialColor, materialRoughness, max, mix, mx_noise_float, normalWorld, positionWorld, select, smoothstep, uniform, uniformArray, vec3 } from 'three/tsl';
+import { Fn, If, Loop, abs, bool, clamp, float, frontFacing, length, materialColor, materialRoughness, max, mix, mx_noise_float, normalWorld, positionWorld, select, smoothstep, uniform, vec3, textureLoad, ivec2, int } from 'three/tsl';
 
 /** Make `key` of `material` always hold `make` of what is set to it (now and later). */
 function wrap(material: THREE.Material, key: 'colorNode' | 'roughnessNode', make: (inner: THREE.Node | null) => THREE.Node): void {
@@ -48,11 +48,24 @@ const WALL_OUT = 0.12;
  * them exactly where the terrain under them was carved, with the same round shape (and in their shadows).
  */
 export class Craters {
-  private readonly list = uniformArray(Array.from({ length: MAX_CRATERS }, () => new THREE.Vector4(0, -1000, 0, 0)), 'vec4');
-  /** Each crater's shape weights, four and four (all 0: a sphere). */
-  private readonly shapeA = uniformArray(Array.from({ length: MAX_CRATERS }, () => new THREE.Vector4(0, 0, 0, 0)), 'vec4');
-  private readonly shapeB = uniformArray(Array.from({ length: MAX_CRATERS }, () => new THREE.Vector4(0, 0, 0, 0)), 'vec4');
-  private readonly shapeC = uniformArray(Array.from({ length: MAX_CRATERS }, () => new THREE.Vector4(0, 0, 0, 0)), 'vec4');
+  /**
+   * The craters, a column each: row 0 its middle and radius, rows 1-3 its shape weights, four and four (all 0: a
+   * sphere). A texture, not uniform arrays: three sends a uniform array again for every object that reads it, every
+   * frame (64 objects × 4 KB × 4 arrays); a texture goes up only when a crater is added.
+   */
+  private readonly data = new Float32Array(MAX_CRATERS * 4 * 4);
+  private readonly table = new THREE.DataTexture(this.data, MAX_CRATERS, 4, THREE.RGBAFormat, THREE.FloatType);
+  /** Row `row` of crater `i` (0: middle and radius; 1-3: shape weights). */
+  private at(i: THREE.Node<'int'>, row: number): THREE.Node<'vec4'> {
+    return textureLoad(this.table, ivec2(i, int(row))) as unknown as THREE.Node<'vec4'>;
+  }
+  private put(i: number, row: number, x: number, y: number, z: number, w: number): void {
+    const o = (row * MAX_CRATERS + i) * 4;
+    this.data[o] = x;
+    this.data[o + 1] = y;
+    this.data[o + 2] = z;
+    this.data[o + 3] = w;
+  }
   private readonly w = new Float64Array(CRATER_WEIGHTS);
   private readonly count = uniform(0, 'int');
   /** What the map is made of inside (the scenario sets it): the broken stuff, and its thin layers (linear). */
@@ -61,7 +74,13 @@ export class Craters {
   private n = 0;
 
   /** `position`: where a fragment is tested (the world; a turning part passes its own frame). */
-  constructor(private readonly position: THREE.Node<'vec3'> = positionWorld as unknown as THREE.Node<'vec3'>) {}
+  constructor(private readonly position: THREE.Node<'vec3'> = positionWorld as unknown as THREE.Node<'vec3'>) {
+    this.table.magFilter = THREE.NearestFilter;
+    this.table.minFilter = THREE.NearestFilter;
+    this.table.generateMipmaps = false;
+    for (let i = 0; i < MAX_CRATERS; i++) this.put(i, 0, 0, -1000, 0, 0);
+    this.table.needsUpdate = true;
+  }
 
   /** A crater of `radius` at (x, y, z), as `Terrain.carve` makes it (`rough`: a blast's uneven one). */
   add(x: number, y: number, z: number, radius: number, rough = false): void {
@@ -69,19 +88,20 @@ export class Craters {
     const w = this.w;
     if (rough) craterShape(x, y, z, w);
     else w.fill(0);
-    (this.shapeA.array[this.n] as THREE.Vector4).set(w[0], w[1], w[2], w[3]);
-    (this.shapeB.array[this.n] as THREE.Vector4).set(w[4], w[5], w[6], w[7]);
-    (this.shapeC.array[this.n] as THREE.Vector4).set(w[8], w[9], w[10], w[11]);
-    (this.list.array[this.n++] as THREE.Vector4).set(x, y, z, radius);
+    this.put(this.n, 1, w[0], w[1], w[2], w[3]);
+    this.put(this.n, 2, w[4], w[5], w[6], w[7]);
+    this.put(this.n, 3, w[8], w[9], w[10], w[11]);
+    this.put(this.n++, 0, x, y, z, radius);
+    this.table.needsUpdate = true;
     this.count.value = this.n;
   }
 
   /** How far crater `i`'s wall is from `p` (negative: inside it), as `craterReach` shapes it. */
   private gap(i: THREE.Node<'int'>): THREE.Node<'float'> {
-    const c = this.list.element(i) as unknown as THREE.Node<'vec4'>;
-    const a = this.shapeA.element(i) as unknown as THREE.Node<'vec4'>;
-    const b = this.shapeB.element(i) as unknown as THREE.Node<'vec4'>;
-    const e = this.shapeC.element(i) as unknown as THREE.Node<'vec4'>;
+    const c = this.at(i, 0);
+    const a = this.at(i, 1);
+    const b = this.at(i, 2);
+    const e = this.at(i, 3);
     const v = this.position.sub(c.xyz);
     const d = length(v).toVar();
     const u = v.div(d.max(1e-6));
@@ -122,12 +142,9 @@ export class Craters {
 
   /** A new map: no craters. */
   clear(): void {
-    for (let i = 0; i < this.n; i++) {
-      (this.list.array[i] as THREE.Vector4).set(0, -1000, 0, 0);
-      (this.shapeA.array[i] as THREE.Vector4).set(0, 0, 0, 0);
-      (this.shapeB.array[i] as THREE.Vector4).set(0, 0, 0, 0);
-      (this.shapeC.array[i] as THREE.Vector4).set(0, 0, 0, 0);
-    }
+    this.data.fill(0);
+    for (let i = 0; i < MAX_CRATERS; i++) this.put(i, 0, 0, -1000, 0, 0);
+    this.table.needsUpdate = true;
     this.n = 0;
     this.count.value = 0;
   }
@@ -141,10 +158,10 @@ export class Craters {
     this.ashNode ??= Fn(() => {
       const most = float(0).toVar();
       Loop(this.count, ({ i }) => {
-        const c = this.list.element(i) as unknown as THREE.Node<'vec4'>;
+        const c = this.at(i as unknown as THREE.Node<'int'>, 0);
         const k = this.gap(i as unknown as THREE.Node<'int'>).div(c.w.max(0.01));
         // (only a blast leaves ash: a tunnel's spheres are plain, and its shape weights all 0)
-        const e = this.shapeC.element(i) as unknown as THREE.Node<'vec4'>;
+        const e = this.at(i as unknown as THREE.Node<'int'>, 3);
         const blast = smoothstep(0, 0.001, abs(e.x).add(abs(e.y)).add(abs(e.z)).add(abs(e.w)));
         const v = this.position.sub(c.xyz);
         // (streaks out from its middle)
@@ -187,7 +204,7 @@ export class Craters {
           keep.assign(false);
         });
         // (near a crater, the underside of a part seen from inside it through the hole is not drawn: what is under it shows)
-        const r = (this.list.element(i) as unknown as THREE.Node<'vec4'>).w;
+        const r = this.at(i as unknown as THREE.Node<'int'>, 0).w;
         If(frontFacing.not().and(normalWorld.y.lessThan(-0.5)).and(gap.lessThan(r.mul(0.8))), () => {
           keep.assign(false);
         });

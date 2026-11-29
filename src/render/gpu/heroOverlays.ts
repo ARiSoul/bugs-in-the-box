@@ -6,6 +6,7 @@ import { EARTH_COLOR, FOAM_SLEEVE_COLOR } from '../../terrain/generators/speaker
 import type { Feature, SceneLayout } from '../../terrain/generators/types';
 import { Glow, hueColor } from './glow';
 import type { Craters } from './craters';
+import { mergeStatic } from './mergeStatic';
 
 /** Pieces each tube is built from (shorter geometry, finer frustum culling). */
 const TUBE_PIECES = 10;
@@ -93,6 +94,8 @@ export class HeroOverlays {
       else if (f.kind === 'screw') this.addScrew(f);
       else if (f.kind === 'wire') this.addWire(f);
     }
+    // (fewer draws: what never moves, merged by material)
+    mergeStatic(this.group, this.pieces);
   }
 
   private addTube(f: Feature): void {

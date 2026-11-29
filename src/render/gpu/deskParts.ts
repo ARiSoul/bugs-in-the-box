@@ -4,6 +4,7 @@ import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeom
 import type { Feature, SceneLayout } from '../../terrain/generators/types';
 import { CAP_OUT, fullLayout, laptopLayout } from '../../terrain/generators/keyboards';
 import type { Craters } from './craters';
+import { mergeStatic } from './mergeStatic';
 
 /**
  * The desk scenario's render-only parts: screens with a picture (a capture of the game, a dark code editor,
@@ -76,6 +77,8 @@ export class DeskParts {
       else if (f.kind === 'bottle') this.addBottle(f);
       else if (f.kind === 'foil') this.addFoil(f);
     }
+    // (fewer draws: what never moves, merged by material)
+    mergeStatic(this.group, this.pieces);
   }
 
   /** Place a box-centred object: position, then the turn about the vertical (local +x to (cos, 0, sin)). */

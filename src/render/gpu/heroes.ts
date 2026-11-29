@@ -15,6 +15,8 @@ const PIECES = 130;
 const GESTURE = 1.35;
 const CHARGE_MEET = 0.6;
 const HANG = 0.12;
+/** With three or four, the spot they all face as they meet (a little behind the middle). */
+const MEET_Z = -1.1;
 const COLORS = [0xff5a45, 0x4da8ff, 0x4fd27e, 0xffbf33];
 /** How large each species stands (its legs' reach decides it). */
 const SIZE: Record<string, number> = { ant: 1.46, spider: 1.12, cockroach: 1.5, bee: 1.3 };
@@ -338,11 +340,19 @@ export class Heroes {
       // (a crouch back, then a run)
       const t = this.charging;
       const back = t < 0.26;
-      const to = back ? this.place(side) + s.home * 0.55 : s.home * 1.45;
+      // (two: at each other; more: into an arc round the middle, the inner ones further back, every one facing the middle)
+      const many = this.n > 2;
+      const inner = many && Math.abs(s.home) < 0.6;
+      const to = back ? this.place(side) + s.home * 0.55 : many ? (inner ? Math.sign(s.home || 1) * (this.n === 3 ? 0 : 1.15) : s.home * 2.5) : s.home * 1.45;
       const d = to - f.x;
       v = Math.min(back ? 2.6 : 16, Math.abs(d) * 14);
       f.x += Math.sign(d) * Math.min(Math.abs(d), v * dt);
       toYaw = (-s.home * Math.PI) / 2;
+      if (many && !back) {
+        const tz = inner ? -2.6 : 0.4;
+        f.z += (tz - f.z) * (1 - Math.exp(-dt * 9));
+        toYaw = Math.atan2(-f.x, MEET_Z - f.z);
+      }
     } else if (!f.leaving && f.landed) {
       const px = this.place(side);
       f.x += (px - f.x) * (1 - Math.exp(-dt * 5));
