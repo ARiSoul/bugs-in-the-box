@@ -16,7 +16,7 @@ import { classOf, classSpecial, hasPerk } from './classes';
 import { BURN_HURTS, HONEY_TURNS, HONEY_WIDE, reaction, SMOTHERED, tagsOf } from './reactions';
 import { LEVELS, levelAt, passive, type Growth, type Tally } from './progress';
 import { BOX, ITEM_KINDS, Items, type Item, type ItemKind } from './items';
-import { CATCHES, DUD, hasWeapon, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
+import { CATCHES, DUD, hasWeapon, POUNCE, TRIPWIRE, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
 
 /**
  * One match: teams of bugs taking turns on a destructible map. Pure and deterministic like Bug:
@@ -247,6 +247,17 @@ export type MatchEvent =
   | { type: 'mend'; unit: number; build: number; pieces: number; x: number; y: number; z: number }
   /** A scout marked an enemy by scent, for its team. */
   | { type: 'scent'; unit: number; target: number; team: number }
+  /** A tripwire strung (its id in `wires`), and one that held an enemy (then gone). */
+  | { type: 'wire'; unit: number; id: number }
+  | { type: 'wireSnap'; id: number; unit: number }
+  | { type: 'wireGone'; id: number }
+  /** A hunter leapt at an enemy; it landed on it (hit) or not. */
+  | { type: 'pounce'; unit: number; target: number }
+  | { type: 'pounceHit'; unit: number; target: number }
+  /** A thread shot to a spot: the bug pulls itself there. */
+  | { type: 'dragline'; unit: number; x: number; y: number; z: number }
+  /** Venom took this much from a unit as its turn started. */
+  | { type: 'venom'; unit: number; amount: number }
   /** A scent is gone: its blow was struck, or its time ran out. */
   | { type: 'scentGone'; target: number; team: number; struck: boolean }
   /** Tags met on a bug: what came of it, in a word (a web burnt off it, its shelter burnt, a swarm slowed...). */
@@ -458,6 +469,10 @@ const NONE: readonly Tag[] = [];
 const SWARMING: readonly Tag[] = ['swarm'];
 const GALE_TAGS: readonly Tag[] = ['air'];
 const GRIP_TAGS: readonly Tag[] = ['alive'];
+/** How fast a spider is drawn along its dragline (units/s). */
+const REEL_SPEED = 26;
+/** How far before a weaver's front its tripwire runs across. */
+const WIRE_AHEAD = 2.5;
 /** How long after a grip the camera stays on the bug thrown. */
 const GRIP_LINGER = Math.round(1.2 * TICK_RATE);
 /** How far round from straight before it a gripped enemy may be (the cosine). */
@@ -541,6 +556,15 @@ export class Match {
   readonly units: Unit[] = [];
   readonly projectiles: Projectile[] = [];
   readonly webs: Web[] = [];
+  /** Tripwires: whose, from where to where (on the surface), for how many more turns (of any team). */
+  readonly wires: { id: number; team: number; ax: number; ay: number; az: number; bx: number; by: number; bz: number; turns: number }[] = [];
+  private nextWireId = 0;
+  /** Units a hunter's venom is in: for how many more of their turns, and whose. */
+  readonly venoms: { unit: number; team: number; turns: number }[] = [];
+  /** A hunter in its leap (null: none). */
+  pouncing: { unit: number; target: number; ticks: number } | null = null;
+  /** A spider pulling itself along its dragline (null: none). */
+  reeling: { unit: number; x: number; y: number; z: number; ticks: number; went: number } | null = null;
   /** Enemies marked by scent: by which team, for how many more turns (of any team). */
   readonly scents: { unit: number; team: number; turns: number }[] = [];
   /** The ant column on its way, if any. */
@@ -842,6 +866,7 @@ export class Match {
         if (input.weapon >= 0 && WEAPONS[input.weapon]?.kind === 'burst' && this.has(unit, input.weapon) && !unit.cover) this.burst(unit);
       }
       if (this.gusts.length > 0) this.galeTick();
+      if (this.pouncing) this.pounceTick(this.pouncing);
       if (this.column) this.columnTick(this.column, unit, input);
       else if (this.brood) this.broodTick(this.brood, unit);
       else if (this.comb) this.combTick(this.comb, unit);
@@ -868,6 +893,8 @@ export class Match {
       this.spinTick();
     }
 
+    if (this.reeling) this.reelTick(this.reeling);
+    if (this.wires.length > 0 && this.phase === 'aim') this.trip(unit);
     this.holdInWebs(unit, move);
     if (unit.web >= 0 && move.jump) {
       bugInput.jump = false;
@@ -1034,6 +1061,18 @@ export class Match {
       this.scent(unit, w);
       return IDLE;
     }
+    if (fireDown && w.kind === 'wire') {
+      this.string(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'dragline') {
+      this.dragline(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'pounce' && !this.pounceTarget(unit, w)) {
+      this.events.push({ type: 'noRoom', unit: unit.id, why: unit.web >= 0 ? 'held: it cannot leap' : 'no enemy to leap at the way it faces' });
+      return IDLE;
+    }
     if (fireDown && w.kind === 'melee' && !this.gripTarget(unit, w)) {
       this.events.push({ type: 'noRoom', unit: unit.id, why: 'no enemy right before it' });
       return IDLE;
@@ -1041,7 +1080,7 @@ export class Match {
     if (fireDown && unit.bug.grounded) {
       if (w.kind === 'wall' || w.kind === 'bridge') this.build(unit, w);
       else if (w.kind === 'shelter') this.shelter(unit, w);
-      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || w.kind === 'melee' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
+      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || w.kind === 'melee' || w.kind === 'pounce' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
       else if (!marked(w)) {
         this.charging = true;
         this.power = 0;
@@ -1350,7 +1389,8 @@ export class Match {
     if (!on) return;
     const id = this.nextWebId++;
     const team = this.units[this.active].team;
-    this.webs.push({ id, ...on, radius: w.webRadius, turns: w.webTurns + (paste < 0 ? this.passive(team, 'strong-silk') : 0), strength: this.ticks(RULE.webTear), grand, paste, team });
+    const wide = paste < 0 && hasPerk(this.units[this.active].cls, 'wide-webs') ? this.tuning.get(RULE.wideWebs) : 1;
+    this.webs.push({ id, ...on, radius: w.webRadius * wide, turns: w.webTurns + (paste < 0 ? this.passive(team, 'strong-silk') : 0), strength: this.ticks(RULE.webTear), grand, paste, team });
     this.events.push({ type: 'web', id });
   }
 
@@ -1940,7 +1980,7 @@ export class Match {
     } else if (w.kind === 'melee') {
       this.grip(unit, w);
       this.lingerTicks = GRIP_LINGER;
-    }
+    } else if (w.kind === 'pounce') this.lingerTicks = this.leap(unit, w) + GRIP_LINGER;
     else this.projectiles.push(this.makeProjectile(unit, w, this.power));
     this.phase = 'flight';
     this.retreatTicks = w.sceneTicks > 0 ? 0 : this.ticks(RULE.retreat);
@@ -2193,6 +2233,244 @@ export class Match {
     this.scents.push({ unit: q.id, team: u.team, turns: this.tuning.get(RULE.scentTurns) * this.teams.length + 1 });
     this.events.push({ type: 'scent', unit: u.id, target: q.id, team: u.team });
     if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** How near the way `u` faces (on the level; its aim's height does not count) a spot `dx, dz` away is: the cosine (-2: right on it). */
+  private facing(u: Unit, dx: number, dz: number): number {
+    const b = u.bug;
+    this.aimDirection(u, aimed);
+    let ax = aimed[0];
+    let az = aimed[2];
+    let al = Math.sqrt(ax * ax + az * az);
+    if (al < 0.2) {
+      ax = b.hx;
+      az = b.hz;
+      al = Math.sqrt(ax * ax + az * az) || 1;
+    }
+    const l = Math.sqrt(dx * dx + dz * dz);
+    if (l < 1e-6) return -2;
+    return (dx * ax + dz * az) / (al * l);
+  }
+
+  /**
+   * Where a tripwire of `u`'s would run: across the way it faces, a little before it, on the ground, as wide as its reach
+   * where there is ground and nothing in the way (each side on its own) (null: no ground before it).
+   */
+  wireAt(u: Unit, w: Weapon): [number, number, number, number, number, number] | null {
+    const b = u.bug;
+    let hx = b.hx;
+    let hz = b.hz;
+    const hl = Math.sqrt(hx * hx + hz * hz);
+    if (hl < 0.2) return null;
+    hx /= hl;
+    hz /= hl;
+    const r = b.species.radius;
+    const ahead = r + WIRE_AHEAD;
+    if (this.field.raycast(b.x, b.y, b.z, hx, 0, hz, ahead) >= 0) return null;
+    const c = this.toSurface(b.x + hx * ahead - b.nx * r, b.y - b.ny * r, b.z + hz * ahead - b.nz * r);
+    if (!c) return null;
+    // (each side: as far as there is ground at about the same height, and nothing stands between)
+    const out: number[] = [];
+    for (const s of [1, -1]) {
+      const sx = -hz * s;
+      const sz = hx * s;
+      const room = this.field.raycast(c.x + c.nx * 0.6, c.y + c.ny * 0.6, c.z + c.nz * 0.6, sx, 0, sz, w.reach / 2);
+      let end: Mark | null = null;
+      for (let len = room >= 0 ? room - 0.4 : w.reach / 2; len >= 1.5 && !end; len -= 1) {
+        const e = this.toSurface(c.x + sx * len, c.y, c.z + sz * len);
+        if (e && Math.abs(e.y - c.y) < 1.5) end = e;
+      }
+      if (!end) return null;
+      out.push(end.x, end.y, end.z);
+    }
+    return [out[0], out[1], out[2], out[3], out[4], out[5]];
+  }
+
+  /** A weaver strings a tripwire along the ground before it. The turn goes on. */
+  private string(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const at = this.spentThisTurn(a) || !u.bug.grounded ? null : this.wireAt(u, w);
+    if (!at) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : 'no ground before it to string it on' });
+      return;
+    }
+    this.use(u, a);
+    const id = this.nextWireId++;
+    this.wires.push({ id, team: u.team, ax: at[0], ay: at[1], az: at[2], bx: at[3], by: at[4], bz: at[5], turns: 3 * this.teams.length + 1 });
+    this.events.push({ type: 'wire', unit: u.id, id });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** The bug whose turn it is walks over a tripwire of another team's: it is held there (a web of the wire's team), and the wire is gone. */
+  private trip(u: Unit): void {
+    const b = u.bug;
+    if (!b.alive || u.web >= 0) return;
+    for (let k = 0; k < this.wires.length; k++) {
+      const q = this.wires[k];
+      if (q.team === u.team) continue;
+      // (how near the bug's middle is to the thread: the nearest point of it)
+      const ex = q.bx - q.ax;
+      const ey = q.by - q.ay;
+      const ez = q.bz - q.az;
+      const ll = ex * ex + ey * ey + ez * ez || 1;
+      let s = ((b.x - q.ax) * ex + (b.y - q.ay) * ey + (b.z - q.az) * ez) / ll;
+      s = s < 0 ? 0 : s > 1 ? 1 : s;
+      const dx = b.x - (q.ax + ex * s);
+      const dy = b.y - (q.ay + ey * s);
+      const dz = b.z - (q.az + ez * s);
+      const r = b.species.radius + 0.5;
+      if (dx * dx + dy * dy + dz * dz > r * r) continue;
+      this.wires.splice(k, 1);
+      this.events.push({ type: 'wireSnap', id: q.id, unit: u.id });
+      this.openWeb(b.x, b.y, b.z, TRIPWIRE, false, q.team);
+      b.vx = b.vz = 0;
+      return;
+    }
+  }
+
+  /** The enemy a pounce of `u`'s would leap at: the one nearest the way it faces, within its reach and cone, with nothing between (null: none). */
+  pounceTarget(u: Unit, w: Weapon): Unit | null {
+    const b = u.bug;
+    if (u.web >= 0 || !b.grounded) return null;
+    let best: Unit | null = null;
+    let bc = w.cone ?? 1;
+    for (const q of this.units) {
+      if (q.team === u.team || !q.bug.alive || q.cover) continue;
+      const dx = q.bug.x - b.x;
+      const dy = q.bug.y - b.y;
+      const dz = q.bug.z - b.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d > w.reach + b.species.radius + q.bug.species.radius || d < 1e-3) continue;
+      const c = this.facing(u, dx, dz);
+      if (c < bc && c !== -2) continue;
+      const clear = d - q.bug.species.radius - b.species.radius;
+      if (clear > 0 && this.field.raycast(b.x, b.y + 0.3, b.z, dx / d, dy / d, dz / d, clear) >= 0) continue;
+      bc = c === -2 ? 1 : c;
+      best = q;
+    }
+    return best;
+  }
+
+  /** A hunter leaps at the enemy before it: thrown so as to come down right beside it. The ticks it takes. */
+  private leap(u: Unit, w: Weapon): number {
+    const q = this.pounceTarget(u, w);
+    if (!q) return 0;
+    const b = u.bug;
+    let dx = q.bug.x - b.x;
+    let dz = q.bug.z - b.z;
+    const l = Math.sqrt(dx * dx + dz * dz) || 1;
+    dx /= l;
+    dz /= l;
+    const near = b.species.radius + q.bug.species.radius + 1.2;
+    const tx = q.bug.x - dx * near;
+    const ty = q.bug.y + 0.3;
+    const tz = q.bug.z - dz * near;
+    // (a short, quick arc: the farther, the longer)
+    const flight = Math.max(0.35, Math.min(0.6, l / 24));
+    const g = this.physics.gravity;
+    b.grounded = false;
+    b.thread = false;
+    b.vx = (tx - b.x) / flight;
+    b.vy = (ty - b.y) / flight + 0.5 * g * flight;
+    b.vz = (tz - b.z) / flight;
+    this.soft.add(u.id);
+    const ticks = Math.round(flight * TICK_RATE) + 8;
+    this.pouncing = { unit: u.id, target: q.id, ticks };
+    this.events.push({ type: 'pounce', unit: u.id, target: q.id });
+    return ticks;
+  }
+
+  /** The hunter comes down: on the enemy it leapt at (beside it), it bites. */
+  private pounceTick(p: { unit: number; target: number; ticks: number }): void {
+    const u = this.units[p.unit];
+    const b = u.bug;
+    p.ticks--;
+    if (p.ticks > 0 && !(b.grounded && b.airTicks === 0 && p.ticks < 30)) return;
+    this.pouncing = null;
+    const q = this.units[p.target];
+    if (!b.alive || !q.bug.alive) return;
+    const dx = q.bug.x - b.x;
+    const dy = q.bug.y - b.y;
+    const dz = q.bug.z - b.z;
+    const r = b.species.radius + q.bug.species.radius + 2;
+    if (dx * dx + dy * dy + dz * dz > r * r) return;
+    this.events.push({ type: 'pounceHit', unit: u.id, target: q.id });
+    this.struck(q, Math.round(POUNCE.damage * this.hard), GRIP_TAGS);
+  }
+
+  /** Where a dragline of `u`'s would hold: what its aim points at, within its reach (null: nothing). */
+  draglineAt(u: Unit, w: Weapon): [number, number, number] | null {
+    const b = u.bug;
+    const [dx, dy, dz] = this.aimDirection(u, aimed);
+    const t = this.field.raycast(b.x, b.y, b.z, dx, dy, dz, w.reach);
+    if (t < b.species.radius + 1.5) return null;
+    return [b.x + dx * t, b.y + dy * t, b.z + dz * t];
+  }
+
+  /** A jumper shoots its dragline and pulls itself to where it holds. The turn goes on. */
+  private dragline(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const at = this.spentThisTurn(a) || u.web >= 0 || !u.bug.alive ? null : this.draglineAt(u, w);
+    if (!at) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : u.web >= 0 ? 'held: it cannot go' : `nothing to hold on to the way it aims (up to ${w.reach})` });
+      return;
+    }
+    this.use(u, a);
+    const b = u.bug;
+    const d = Math.sqrt((at[0] - b.x) * (at[0] - b.x) + (at[1] - b.y) * (at[1] - b.y) + (at[2] - b.z) * (at[2] - b.z));
+    this.reeling = { unit: u.id, x: at[0], y: at[1], z: at[2], ticks: Math.ceil((d / REEL_SPEED) * TICK_RATE) + 20, went: 0 };
+    b.grounded = false;
+    this.soft.add(u.id);
+    this.events.push({ type: 'dragline', unit: u.id, x: at[0], y: at[1], z: at[2] });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** A tick of a dragline: the spider is drawn along it, its thread held at the far end, until it gets there (or is stopped). */
+  private reelTick(r: { unit: number; x: number; y: number; z: number; ticks: number; went: number }): void {
+    const b = this.units[r.unit].bug;
+    const dx = r.x - b.x;
+    const dy = r.y - b.y;
+    const dz = r.z - b.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    // (it goes till it takes hold of what it is drawn to, or of anything on the way)
+    r.went++;
+    if (!b.alive || --r.ticks <= 0 || d < 0.3 || (b.grounded && r.went > 5)) {
+      this.reeling = null;
+      // (there: it holds on, on its thread)
+      if (b.alive && !b.grounded) {
+        b.vx = b.vy = b.vz = 0;
+        b.thread = true;
+        b.tx = r.x;
+        b.ty = r.y;
+        b.tz = r.z;
+      }
+      return;
+    }
+    b.grounded = false;
+    b.thread = true;
+    b.tx = r.x;
+    b.ty = r.y;
+    b.tz = r.z;
+    // (a little more than its speed: hanging on a thread slows it sideways)
+    const v = REEL_SPEED / d;
+    b.vx = dx * v * 1.12;
+    b.vy = dy * v + this.physics.gravity * DT;
+    b.vz = dz * v * 1.12;
+  }
+
+  /** Venom in a unit whose turn starts: it loses some (never its last point). */
+  private venomBite(u: Unit): void {
+    const k = this.venoms.findIndex((v) => v.unit === u.id);
+    if (k < 0) return;
+    const v = this.venoms[k];
+    if (--v.turns <= 0) this.venoms.splice(k, 1);
+    const b = u.bug;
+    const amount = Math.min(this.tuning.get(RULE.venom), b.health - 1);
+    if (!b.alive || amount <= 0) return;
+    b.health -= amount;
+    this.tally[v.team].damage += amount;
+    this.events.push({ type: 'venom', unit: u.id, amount });
+    this.events.push({ type: 'damage', unit: u.id, amount });
   }
 
   /** Whether a soldier of `u`'s team (not `u`) stands near enough to guard it. */
@@ -2538,6 +2816,14 @@ export class Match {
           this.scents.splice(q, 1);
           this.events.push({ type: 'scentGone', target: s.unit, team: s.team, struck: false });
         }
+        for (let q = this.wires.length - 1; q >= 0; q--) {
+          if (--this.wires[q].turns > 0) continue;
+          this.events.push({ type: 'wireGone', id: this.wires[q].id });
+          this.wires.splice(q, 1);
+        }
+        this.reeling = null;
+        this.pouncing = null;
+        this.venomBite(u);
         this.retreatTicks = 0;
         this.charging = false;
         this.power = 0;
@@ -3248,7 +3534,7 @@ export class Match {
       // (a swarm's hit does not throw as hard as it hurts)
       // (it sits tight in its shelter)
       if (u.cover) continue;
-      const speed = this.tuning.get(RULE.knockback) * f * (Math.min(60, w.damage) / 45);
+      const speed = this.tuning.get(RULE.knockback) * f * (Math.min(60, w.damage) / 45) * (hasPerk(u.cls, 'clinging') ? this.tuning.get(RULE.clinging) : 1);
       b.push(kx * speed, ky * speed, kz * speed);
     }
     if (w.arcs > 0) this.arc(x, y, z, w);
@@ -3508,6 +3794,13 @@ export class Match {
     } else b.health = b.health > amount ? b.health - amount : 0;
     if (amount <= 0) return this.hurtOwnTurn(u);
     this.lookTicks = LOOK_DAMAGE_TICKS;
+    // (a hunter's blow: venom in it, for its next turns)
+    const hunter = this.units[this.active];
+    if (hasPerk(hunter.cls, 'venom') && hunter.team !== u.team && b.health > 0) {
+      const k = this.venoms.findIndex((v) => v.unit === u.id);
+      if (k >= 0) this.venoms.splice(k, 1);
+      this.venoms.push({ unit: u.id, team: hunter.team, turns: this.tuning.get(RULE.venomTurns) });
+    }
     this.events.push({ type: 'damage', unit: u.id, amount });
     const by = this.units[this.active].team;
     this.triggers.emit('damage', { unit: u.id, amount, team: by });

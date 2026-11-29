@@ -63,6 +63,11 @@ export const RULE = {
   scentBonus: TUNING.define({ id: 'classes.scent', group: 'Classes', label: 'Scent Trail: blow', unit: '× damage', min: 1, max: 2, step: 0.05, value: 1.25, help: 'What the next blow of its team on a marked enemy takes, times.' }),
   scentTurns: TUNING.define({ id: 'classes.scentTurns', group: 'Classes', label: 'Scent Trail: turns', unit: 'turns of its team', min: 1, max: 5, step: 1, value: 2, help: 'How many of its own turns a team sees the enemy it marked.' }),
 
+  wideWebs: TUNING.define({ id: 'classes.wideWebs', group: 'Classes', label: 'Weaver: webs', unit: '× radius', min: 1, max: 2, step: 0.05, value: 1.25, help: 'How much wider the webs of a weaver spider are.' }),
+  venom: TUNING.define({ id: 'classes.venom', group: 'Classes', label: 'Hunter: venom', unit: 'health', min: 0, max: 20, step: 1, value: 4, help: 'What an enemy a hunter spider hurt loses as each of its next turns starts (never its last point).' }),
+  venomTurns: TUNING.define({ id: 'classes.venomTurns', group: 'Classes', label: 'Hunter: venom turns', unit: 'turns', min: 1, max: 5, step: 1, value: 2, help: 'For how many of its turns.' }),
+  clinging: TUNING.define({ id: 'classes.clinging', group: 'Classes', label: 'Jumper: blasts', unit: '× throw', min: 0, max: 1, step: 0.05, value: 0.5, help: 'How far a blast throws a jumper spider.' }),
+
   skillTurn: TUNING.define({ id: 'specials.turn', group: 'Specials', label: 'Load a turn', unit: 'of 1000', min: 0, max: 1000, step: 10, value: 200, help: 'What the special of a team loads when its turn comes.' }),
   skillDone: TUNING.define({ id: 'specials.done', group: 'Specials', label: 'Load by damage done', unit: '× damage', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What hurting an enemy loads (by the blow, before its toughness).' }),
   skillTaken: TUNING.define({ id: 'specials.taken', group: 'Specials', label: 'Load by damage taken', unit: '× damage', min: 0, max: 10, step: 0.1, value: 1.8, help: 'What being hurt loads.' }),

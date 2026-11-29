@@ -3,7 +3,6 @@ import * as THREE from 'three';
 /** How long the trail from a scout to the enemy it marked lasts (ms), and its specks. */
 const TRAIL_LIFE = 1400;
 const TRAIL_SPECKS = 40;
-const AMBER = new THREE.Color(0xffc94a);
 
 interface Mark {
   readonly unit: number;
@@ -38,10 +37,19 @@ export class ScentMarks {
   private readonly ringGeo = new THREE.TorusGeometry(1.35, 0.07, 6, 40).rotateX(Math.PI / 2);
   private readonly beamGeo = new THREE.CylinderGeometry(0.05, 0.05, 1, 6, 1, true).translate(0, 0.5, 0);
 
-  constructor(private readonly scene: THREE.Scene) {
+  private readonly color: THREE.Color;
+
+  /** `color`: its marks' (a scent's amber, by default); `size`: its gem's; `beam`: a shaft of light down to the bug. */
+  constructor(
+    private readonly scene: THREE.Scene,
+    color = 0xffc94a,
+    private readonly size = 1,
+    private readonly beam = true,
+  ) {
+    this.color = new THREE.Color(color);
     this.specks = new THREE.InstancedMesh(
       new THREE.IcosahedronGeometry(0.2, 0),
-      new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }),
+      new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.9, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }),
       TRAIL_SPECKS * 4,
     );
     this.specks.count = 0;
@@ -53,15 +61,26 @@ export class ScentMarks {
   /** Unit `unit` is marked (from `from`, the scout). */
   add(unit: number, from: THREE.Vector3, to: THREE.Vector3, now: number): void {
     this.remove(unit);
-    const gem = new THREE.Mesh(this.gemGeo, new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
-    const ring = new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
-    const beam = new THREE.Mesh(this.beamGeo, new THREE.MeshBasicMaterial({ color: AMBER, transparent: true, opacity: 0.35, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }));
+    const gem = new THREE.Mesh(this.gemGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false }));
+    const ring = new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false }));
+    const beam = new THREE.Mesh(this.beamGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.35, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending }));
     gem.renderOrder = ring.renderOrder = beam.renderOrder = 21;
     const group = new THREE.Group();
     group.add(beam, gem, ring);
     this.scene.add(group);
+    beam.visible = this.beam;
     this.marks.push({ unit, group, gem, ring, beam, t0: now });
-    this.trails.push({ from: from.clone(), to: to.clone(), t0: now });
+    if (from.distanceToSquared(to) > 1) this.trails.push({ from: from.clone(), to: to.clone(), t0: now });
+  }
+
+  /** Whether unit `unit` has a mark. */
+  has(unit: number): boolean {
+    return this.marks.some((m) => m.unit === unit);
+  }
+
+  /** The units marked now. */
+  units(): number[] {
+    return this.marks.map((m) => m.unit);
   }
 
   /** Its mark is gone (struck, or out of time). */
@@ -96,9 +115,10 @@ export class ScentMarks {
       m.group.position.copy(where);
       // (from afar, no smaller than from 16 units; over its name)
       const far = Math.max(1, where.distanceTo(eye) / 16);
-      const high = 4.4 + far * 0.9;
+      // (a scent's gem over its name; a small drop, as venom's, just over the bug)
+      const high = this.beam ? 4.4 + far * 0.9 : 2.2;
       m.gem.position.set(0, high + Math.sin(t * 3) * 0.15 * far + drop * drop * 4, 0);
-      m.gem.scale.setScalar(far);
+      m.gem.scale.setScalar(far * this.size);
       m.gem.rotation.y = t * 2.2;
       m.beam.position.set(0, 0.3, 0);
       m.beam.scale.set(far, high - 0.3, far);

@@ -355,7 +355,13 @@ export class Hud {
           ? `<b>${sw.name}</b> ${match.mendTarget(u, sw) ? 'fire: your wall or bridge near it grows back whole' : 'no wall or bridge of yours to mend near it'}${left} · the turn goes on`
           : sw.kind === 'scent'
             ? ((q) => (q ? `<b>${sw.name}</b> fire: mark ${q.name}; you see it through walls for two of your turns, and your next blow on it hurts a quarter more` : `<b>${sw.name}</b> turn to face an enemy (no further than ${sw.reach})`))(match.scentTarget(u, sw)) + `${left} · the turn goes on`
-            : '';
+            : sw.kind === 'wire'
+              ? `<b>${sw.name}</b> ${match.wireAt(u, sw) ? 'fire: a thread across the ground just before it; the first enemy that walks over it is held' : 'no ground before it to string it on'}${left} · the turn goes on`
+              : sw.kind === 'pounce'
+                ? ((q) => (q ? `<b>${sw.name}</b> fire: it leaps onto ${q.name} and bites` : `<b>${sw.name}</b> turn to face an enemy, no further than ${sw.reach}, nothing between`))(match.pounceTarget(u, sw))
+                : sw.kind === 'dragline'
+                  ? ((p) => (p ? `<b>${sw.name}</b> fire: it pulls itself to where it aims (${Math.round(Math.hypot(p[0] - u.bug.x, p[1] - u.bug.y, p[2] - u.bug.z))} units) and holds on` : `<b>${sw.name}</b> aim at a wall or ceiling, no further than ${sw.reach}`))(match.draglineAt(u, sw)) + `${left} · the turn goes on`
+                  : '';
     let aim = computer
       ? ''
       : gale

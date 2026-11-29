@@ -276,6 +276,29 @@ export class GameSounds {
         engine.play('lob', { at, rate: 0.8, level: 0.8 });
         break;
       }
+      case 'wire':
+        engine.play('thread', { at: match.units[e.unit].bug, rate: 1.3, level: 1.1 });
+        break;
+      case 'wireSnap':
+        engine.play('thread', { at: match.units[e.unit].bug, rate: 0.6, level: 1.3 });
+        engine.play('webOpen', { at: match.units[e.unit].bug, rate: 1.2, level: 0.8 });
+        break;
+      case 'pounce':
+        engine.play('lob', { at: match.units[e.unit].bug, rate: 1.5, level: 0.9 });
+        break;
+      case 'pounceHit': {
+        const at = match.units[e.target].bug;
+        engine.play('bite', { at, rate: 0.8, level: 1.3 });
+        engine.play('impact', { at, rate: 1.1, level: 0.8 });
+        break;
+      }
+      case 'dragline':
+        engine.play('thread', { at: match.units[e.unit].bug, rate: 1.6, level: 1.2 });
+        engine.play('spit', { at: match.units[e.unit].bug, rate: 1.4, level: 0.6 });
+        break;
+      case 'venom':
+        engine.play('spit', { at: match.units[e.unit].bug, rate: 0.55, level: 0.7 });
+        break;
       case 'mend':
         // (soil and splinters packed back in)
         engine.play('burrow', { at: e, rate: 1.2, level: 0.9 });

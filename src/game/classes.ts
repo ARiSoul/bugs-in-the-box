@@ -28,9 +28,12 @@ export interface ClassDef {
  * - `free-works`: what it builds does not count in its team's works (each build's own uses still do);
  * - `pocket`: its team carries one more item (one, however many of it there are);
  * - `guard`: its allies near it take less from blasts (RULE.guard, within RULE.guardReach);
- * - `spare-burst`: its team has one more Burst.
+ * - `spare-burst`: its team has one more Burst;
+ * - `wide-webs`: its webs are wider (RULE.wideWebs);
+ * - `venom`: an enemy it hurts loses health as its next turns start (RULE.venom, RULE.venomTurns; never the last point);
+ * - `clinging`: blasts throw it less far (RULE.clinging).
  */
-export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst';
+export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst' | 'wide-webs' | 'venom' | 'clinging';
 
 /** What a perk does, in a line (the setup, the HUD). */
 export const PERK_TEXT: Readonly<Record<Perk, string>> = {
@@ -38,6 +41,9 @@ export const PERK_TEXT: Readonly<Record<Perk, string>> = {
   pocket: 'carries one more item',
   guard: 'allies near it take 15% less from blasts',
   'spare-burst': 'one more Burst',
+  'wide-webs': 'its webs are a quarter wider',
+  venom: 'who it hurts loses 4 as its next 2 turns start',
+  clinging: 'blasts throw it half as far',
 };
 
 const c = (o: ClassDef): ClassDef => Object.freeze(o);
@@ -47,9 +53,9 @@ export const CLASSES: readonly ClassDef[] = [
   c({ id: 'soldier', species: 'ant', name: 'Soldier', about: 'Big jaws, a big head: harder to bring down, slower.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.9 }], special: 'titan-lift', skill: 'grip', perks: ['guard'], look: { scale: 1.12 } }),
   c({ id: 'scout', species: 'ant', name: 'Scout', about: 'Light and quick, on long legs.', modifiers: [{ attr: 'speed', mul: 1.15 }, { attr: 'jump', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'ant-column', skill: 'scent-trail', perks: ['spare-burst'], look: { scale: 0.92 } }),
 
-  c({ id: 'weaver', species: 'spider', name: 'Weaver', about: 'Spins and waits.', modifiers: [] }),
-  c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'web-bow', look: { scale: 1.05 } }),
-  c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], look: { scale: 0.9 } }),
+  c({ id: 'weaver', species: 'spider', name: 'Weaver', about: 'Spins and waits.', modifiers: [], skill: 'tripwire', perks: ['wide-webs'] }),
+  c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'web-bow', skill: 'pounce', perks: ['venom'], look: { scale: 1.05 } }),
+  c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], skill: 'dragline', perks: ['clinging'], look: { scale: 0.9 } }),
 
   c({ id: 'scuttler', species: 'cockroach', name: 'Scuttler', about: 'Everywhere at once.', modifiers: [] }),
   c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', look: { scale: 1.1 } }),

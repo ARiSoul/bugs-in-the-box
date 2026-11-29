@@ -42,7 +42,13 @@ export type WeaponKind =
   /** Its team's wall or bridge near it is mended: what was blown or burnt away grows back, its fire goes out; the turn goes on. */
   | 'mend'
   /** The enemy nearest its aim is marked by scent: its team sees it through walls a while, and its next blow on it hurts more; the turn goes on. */
-  | 'scent';
+  | 'scent'
+  /** A thread strung across the ground just before the bug: the first enemy that walks over it in its own turn is held there. The turn goes on. */
+  | 'wire'
+  /** The bug leaps onto an enemy before it and bites it. Ends the turn. */
+  | 'pounce'
+  /** A thread shot at what the aim points to: the bug pulls itself there, and holds on. The turn goes on. */
+  | 'dragline';
 
 export interface Weapon {
   readonly id: string;
@@ -374,7 +380,16 @@ export const SCAFFOLD: Weapon = { ...BASE, id: 'scaffold', name: 'Scaffold', kin
 /** The scout ant's skill: the enemy nearest its aim is marked by scent. Twice a match for each scout, once a turn; the turn goes on. */
 export const SCENT_TRAIL: Weapon = { ...BASE, id: 'scent-trail', name: 'Scent Trail', kind: 'scent', species: 'ant', cls: 'scout', found: true, start: 2, alone: true, reach: 60, cone: 0.9, color: 0xffc94a };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL];
+/** The weaver spider's skill: a tripwire across the way it faces, a little before it (up to `reach` wide); the enemy that walks over it is held (a web of `webRadius`, `webTurns`). */
+export const TRIPWIRE: Weapon = { ...BASE, id: 'tripwire', name: 'Tripwire', kind: 'wire', species: 'spider', cls: 'weaver', found: true, start: 2, alone: true, reach: 12, webRadius: 2.2, webTurns: 1, color: 0xf2f2ee };
+
+/** The hunter spider's skill: it leaps onto an enemy before it (within `reach`, in its `cone`, nothing between) and bites. */
+export const POUNCE: Weapon = { ...BASE, id: 'pounce', name: 'Pounce', kind: 'pounce', species: 'spider', cls: 'hunter', damage: 22, reach: 12, cone: 0.9, color: 0x9a3cff };
+
+/** The jumper spider's skill: a thread to the wall or ceiling its aim points to (within `reach`); it pulls itself there. */
+export const DRAGLINE: Weapon = { ...BASE, id: 'dragline', name: 'Dragline', kind: 'dragline', species: 'spider', cls: 'jumper', found: true, start: 3, alone: true, reach: 25, color: 0xe2e6ea };
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

@@ -18,6 +18,8 @@ const LOOK = 2.4;
 const OPEN = 0.35;
 const GO = 0.5;
 const THREAD = 0.04;
+/** How long a dragline is drawn (ms). */
+const DRAG_SHOWN = 2200;
 /** Strands from a held bug to its web. */
 const HOLD = 6;
 
@@ -193,6 +195,43 @@ export class WebViews {
     }
     // threads, and what holds the bugs that are stuck
     this.used = 0;
+    // (draglines: from the spider to where it holds, while it goes and a little after)
+    for (let k = this.drags.length - 1; k >= 0; k--) {
+      const d = this.drags[k];
+      const b = match.units[d.unit]?.bug;
+      if (!b || !b.alive || now - d.t0 > DRAG_SHOWN) {
+        this.drags.splice(k, 1);
+        continue;
+      }
+      const bug = at(d.unit, this.b);
+      // (it shoots out first, then holds)
+      const out = Math.min(1, (now - d.t0) / 120);
+      this.top.set(bug.x + (d.x - bug.x) * out, bug.y + (d.y - bug.y) * out, bug.z + (d.z - bug.z) * out);
+      this.line(this.a.copy(bug), this.top, THREAD * 3);
+      // (a dab of silk where it holds)
+      if (out >= 1) for (const [ox, oz] of [[0.35, 0], [-0.35, 0], [0, 0.35], [0, -0.35]]) this.line(this.a.set(d.x, d.y, d.z), this.top.set(d.x + ox * 1.6, d.y + 0.05, d.z + oz * 1.6), THREAD * 4);
+    }
+    // (tripwires: a taut double thread a little over the ground, sagging a touch, with a knot at each end)
+    for (const q of match.wires) {
+      const sag = 0.08;
+      for (const lift of [0.28, 0.42]) {
+        let px = q.ax;
+        let py = q.ay + lift;
+        let pz = q.az;
+        for (let k = 1; k <= 6; k++) {
+          const f = k / 6;
+          const nx = q.ax + (q.bx - q.ax) * f;
+          const ny = q.ay + (q.by - q.ay) * f + lift - Math.sin(f * Math.PI) * sag;
+          const nz = q.az + (q.bz - q.az) * f;
+          this.line(this.a.set(px, py, pz), this.top.set(nx, ny, nz), THREAD * 2.2);
+          px = nx;
+          py = ny;
+          pz = nz;
+        }
+      }
+      this.line(this.a.set(q.ax, q.ay - 0.05, q.az), this.top.set(q.ax, q.ay + 1.2, q.az), THREAD * 5);
+      this.line(this.a.set(q.bx, q.by - 0.05, q.bz), this.top.set(q.bx, q.by + 1.2, q.bz), THREAD * 5);
+    }
     for (const u of match.units) {
       const b = u.bug;
       if (!b.alive) continue;
@@ -277,6 +316,13 @@ export class WebViews {
     }
     for (let i = this.used; i < this.strands.length; i++) this.strands[i].visible = false;
   }
+
+  /** A dragline shot by unit `unit` to (x, y, z), at `now` (ms): drawn for a while. */
+  drag(unit: number, x: number, y: number, z: number, now: number): void {
+    this.drags.push({ unit, x, y, z, t0: now });
+  }
+
+  private readonly drags: { unit: number; x: number; y: number; z: number; t0: number }[] = [];
 
   /** From the bug up to where its thread hangs; over the edge it went off, if that is in the way. */
   private thread(x: number, y: number, z: number, bug: THREE.Vector3, ground: DrawnGround): void {
