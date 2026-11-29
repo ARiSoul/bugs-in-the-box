@@ -30,6 +30,8 @@ const SUN_OFFSET = new THREE.Vector3(-60, 150, 36);
 const RAYS = 0.5;
 /** A layer for one thing drawn alone. */
 const BIT_LAYER = 30;
+/** Frames after a warm-up in which a missing pipeline is made in the background (about two seconds). */
+const SOFT_FRAMES = 120;
 /** Bloom strength (the same at every hue). */
 const BLOOM = 0.3;
 /** Uniforms a special attack's scene drives: the world dims, the edges close in, a flash, a blur towards the edges. */
@@ -131,6 +133,19 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   });
   await renderer.init();
   const baseContext = renderer.contextNode;
+  // (for a while after a map's shaders are compiled, any pipeline still missing is made in the background, and what
+  // needs it shows a few frames later: the shadow passes of the parts craters cut are keyed apart from the warm-up's,
+  // and made at once they held the first frame of a new map up to two seconds)
+  let softFrames = 0;
+  const softPromises: Promise<unknown>[] = [];
+  {
+    const pipelines = (renderer as unknown as { _pipelines: { updateForRender(o: unknown): void; getForRender(o: unknown, p: Promise<unknown>[] | null): unknown } })._pipelines;
+    const own = pipelines.updateForRender.bind(pipelines);
+    pipelines.updateForRender = (o: unknown): void => {
+      if (softFrames > 0) pipelines.getForRender(o, softPromises);
+      else own(o);
+    };
+  }
   // (for the debug tools: its caches of shaders and pipelines, counted in reviews)
   (globalThis as { __renderer?: unknown }).__renderer = renderer;
   const isGPU = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
@@ -462,22 +477,26 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
         const over = scene.overrideMaterial;
         const mask = l.shadow.camera.layers.mask;
         if ((mask & 0xfffffffe) === 0) l.shadow.camera.layers.mask = camera.layers.mask;
+        // (the shadow's material stays on the scene till it is all compiled: three may go through the objects only after
+        // a wait of its own, and each one's shadow takes its own nodes from it then; the world is not drawn meanwhile)
+        // (its camera as the next shadow pass will have it: its frame is only brought up to date as it draws)
+        l.updateMatrixWorld(true);
+        l.target.updateMatrixWorld(true);
+        l.shadow.updateMatrices(l);
         scene.overrideMaterial = shadowPass;
         renderer.setRenderTarget(l.shadow.map as THREE.RenderTarget);
         renderer.setMRT(null);
-        const done = renderer.compileAsync(scene, l.shadow.camera);
-        scene.overrideMaterial = over;
-        renderer.setRenderTarget(target);
-        renderer.setMRT(mrt);
-        l.shadow.camera.layers.mask = mask;
         try {
-          await done;
+          await renderer.compileAsync(scene, l.shadow.camera);
         } finally {
+          scene.overrideMaterial = over;
           renderer.setRenderTarget(target);
           renderer.setMRT(mrt);
+          l.shadow.camera.layers.mask = mask;
         }
       }
       holding = false;
+      softFrames = SOFT_FRAMES;
     },
     render(seconds: number, dt: number) {
       if (holding) {
@@ -508,6 +527,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       carParts.update(seconds);
       dust?.update(dt);
       aimEye();
+      if (softFrames > 0) {
+        softFrames--;
+        softPromises.length = 0;
+      }
       // (hidden branches are set aside for the frame: three would still update every matrix in them)
       park(scene, 3);
       park(menuScene, 3);
