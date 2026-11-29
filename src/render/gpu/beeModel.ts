@@ -777,7 +777,7 @@ export function dressBee(view: BugView, side: number): Face {
   }
   const knot = add(neck, shape(ellipsoid(0.1, 0.085, 0.085, 28, 20), (p) => p.multiplyScalar(1 + 0.08 * Math.sin(p.x * 30 + p.y * 22))), P.scarf, v3(0.3, -0.34, 0.16));
   knot.rotation.z = 0.5;
-  const tails: { m: THREE.Mesh; base: Float32Array; long: number; k: number }[] = [];
+  const tails: { m: THREE.Mesh; base: Float32Array; long: number; k: number; tick?: number }[] = [];
   for (const [k, long] of [[0, 0.85], [1, 0.66]]) {
     const g = new THREE.BoxGeometry(0.2, long, 0.02, 12, 28, 1);
     const pos = g.getAttribute('position');
@@ -786,6 +786,8 @@ export function dressBee(view: BugView, side: number): Face {
       const end = Math.max(0, (t - 0.78) / 0.22);
       pos.setXYZ(i, pos.getX(i) * (0.4 + 0.75 * t) * (1 - end), -t * long, pos.getZ(i) + 0.03 * Math.sin((pos.getX(i) / 0.2) * 9) * t * (1 - end));
     }
+    // (its normals once, for its still shape: the wave leaves them)
+    g.computeVertexNormals();
     const m = add(neck, g, P.scarf, v3(0.32, -0.37, 0.14));
     m.rotation.set(0.55 + k * 0.25, 0.5, 0.75 + k * 0.4);
     tails.push({ m, base: (pos.array as Float32Array).slice(), long, k });
@@ -876,16 +878,21 @@ export function dressBee(view: BugView, side: number): Face {
         w.hinge.rotation.x = open * beat * 0.45 * Math.cos(phase) - 0.14 * (1 - open);
       }
       const gust = 0.35 + open * 0.65;
+      // (the scarf's tails wave at thirty a second, which reads the same; their normals are the still ones: the wave is
+      // a small one, and working them out again every frame for every bee was a tenth of a four-team match's frame)
+      const tick = Math.floor(seconds * 30);
       for (const t of tails) {
+        t.m.rotation.x = 0.55 + t.k * 0.25 + open * 0.5;
+        if (t.tick === tick) continue;
+        t.tick = tick;
         const pos = t.m.geometry.getAttribute('position') as THREE.BufferAttribute;
+        const a = pos.array as Float32Array;
         for (let i = 0; i < pos.count; i++) {
           const u = -t.base[i * 3 + 1] / t.long;
-          pos.setZ(i, t.base[i * 3 + 2] + Math.sin(u * 6 - seconds * (3 + 5 * open) + t.k * 1.6) * 0.11 * u * gust);
-          pos.setX(i, t.base[i * 3] + Math.sin(u * 4 - seconds * 2.4 + t.k) * 0.05 * u * gust);
+          a[i * 3 + 2] = t.base[i * 3 + 2] + Math.sin(u * 6 - seconds * (3 + 5 * open) + t.k * 1.6) * 0.11 * u * gust;
+          a[i * 3] = t.base[i * 3] + Math.sin(u * 4 - seconds * 2.4 + t.k) * 0.05 * u * gust;
         }
         pos.needsUpdate = true;
-        t.m.geometry.computeVertexNormals();
-        t.m.rotation.x = 0.55 + t.k * 0.25 + open * 0.5;
       }
       feelers.forEach((g, i) => {
         g.rotation.y = Math.sin(seconds * 1.9 + i * 2.2) * 0.12;

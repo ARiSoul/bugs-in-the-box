@@ -171,6 +171,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   sun.color.setHex(0xffb878);
   sun.intensity = 3.9;
   sun.shadow.radius = 5;
+  // (its shadow map is drawn every second frame: its box is fixed to the map, so a shadow is at most one frame behind,
+  // and the pass was the dearest part of a frame with many bugs)
+  sun.shadow.autoUpdate = false;
+  let shadowTurn = 0;
   scene.add(sun, sunTarget);
 
   const glow = new Glow();
@@ -527,6 +531,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       carParts.update(seconds);
       dust?.update(dt);
       aimEye();
+      // (every frame while a new map's pipelines come in)
+      sun.shadow.needsUpdate = (shadowTurn++ & 1) === 0 || softFrames > 0;
       if (softFrames > 0) {
         softFrames--;
         softPromises.length = 0;

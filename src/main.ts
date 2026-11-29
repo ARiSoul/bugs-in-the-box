@@ -45,7 +45,7 @@ import { FloatingTexts, UnitLabel } from './render/labels';
 import { ProjectileViews } from './render/projectiles';
 import { BurrowViews } from './render/burrows';
 import { BUILT, COLLIDER, MATERIAL_RGB } from './terrain/materials';
-import { dress, type Face } from './render/gpu/heroDress';
+import { castLess, dress, type Face } from './render/gpu/heroDress';
 import { ITEM_LOOKS } from './render/gpu/itemLooks';
 import { ItemViews } from './render/gpu/itemViews';
 import { Heroes } from './render/gpu/heroes';
@@ -474,6 +474,7 @@ function newTeams(s: number, turns = 0): void {
   bugViews = match.units.map((u) => {
     const view = new BugView(u.bug.species);
     const face = dress(view, u.team);
+    castLess(view);
     // (its class: a little bigger or smaller, and named for it)
     if (u.cls.look?.scale) view.root.scale.setScalar(u.cls.look.scale);
     const plain = u.cls === plainClass(u.bug.species.id);

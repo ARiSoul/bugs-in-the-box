@@ -165,3 +165,32 @@ export function dress(view: BugView, side: number): Face {
     },
   };
 }
+
+const shadowSize = new THREE.Vector3();
+const shadowRoot = new THREE.Matrix4();
+const shadowFrame = new THREE.Matrix4();
+
+/**
+ * In a match the shadow map is a whole map wide, so a bug's small parts (eyes, hairs, claws, joints) fall under a
+ * texel of it, yet each was one more draw in the shadow pass, every frame. They stop casting: only the parts that are
+ * at least `least` of the bug's radius across do. Returns how many still cast.
+ */
+export function castLess(view: BugView, least = 0.35): number {
+  const root = view.root;
+  root.updateMatrixWorld(true);
+  shadowRoot.copy(root.matrixWorld).invert();
+  const r = view.species.radius;
+  let left = 0;
+  root.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh || !m.castShadow) return;
+    if (!m.geometry.boundingSphere) m.geometry.computeBoundingSphere();
+    shadowFrame.multiplyMatrices(shadowRoot, m.matrixWorld);
+    shadowSize.setFromMatrixScale(shadowFrame);
+    // (a long thin part, a leg, is as big as its length: its shadow reads)
+    const across = (m.geometry.boundingSphere?.radius ?? 0) * Math.max(shadowSize.x, shadowSize.y, shadowSize.z);
+    if (across < least * r) m.castShadow = false;
+    else left++;
+  });
+  return left;
+}
