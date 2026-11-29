@@ -350,11 +350,11 @@ export class Hud {
     const left = sw.start !== undefined ? ` · ${match.usesLeft(u.team, match.weapon)} left` : '';
     const skill =
       sw.kind === 'melee'
-        ? ((g) => (g ? `<b>${sw.name}</b> fire: it bites ${g.name} and throws it over its back` : `<b>${sw.name}</b> nobody right before it: walk up to an enemy, face it`))(match.gripTarget(u, sw))
+        ? ((g) => (g ? `<b>${sw.name}</b> fire: it bites ${g.name} and throws it over its back` : `<b>${sw.name}</b> nobody right before it: walk right up to an enemy and face it`))(match.gripTarget(u, sw))
         : sw.kind === 'mend'
           ? `<b>${sw.name}</b> ${match.mendTarget(u, sw) ? 'fire: your wall or bridge near it grows back whole' : 'no wall or bridge of yours to mend near it'}${left} · the turn goes on`
           : sw.kind === 'scent'
-            ? ((q) => (q ? `<b>${sw.name}</b> fire: mark ${q.name}; you see it through walls for two of your turns, and your next blow on it hurts a quarter more` : `<b>${sw.name}</b> aim at an enemy no further than ${sw.reach}`))(match.scentTarget(u, sw)) + `${left} · the turn goes on`
+            ? ((q) => (q ? `<b>${sw.name}</b> fire: mark ${q.name}; you see it through walls for two of your turns, and your next blow on it hurts a quarter more` : `<b>${sw.name}</b> turn to face an enemy (no further than ${sw.reach})`))(match.scentTarget(u, sw)) + `${left} · the turn goes on`
             : '';
     let aim = computer
       ? ''

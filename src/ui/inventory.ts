@@ -239,11 +239,13 @@ export class Inventory {
           if (at >= 0) this.slots[at] = w.id;
         }
       // (a class's skill: its own in a slot, the first free, else the last that is not a special or Burst; other classes' out)
-      const own = u.cls.skill ?? '';
-      this.slots = this.slots.map((s) => (s !== own && WEAPONS.some((w) => w.id === s && w.cls !== undefined) ? '' : s));
-      if (own && !this.slots.includes(own)) {
+      // (testing: every class's skill of its species)
+      const mine = match.testing ? WEAPONS.filter((w) => w.cls !== undefined && w.species === id).map((w) => w.id) : u.cls.skill ? [u.cls.skill] : [];
+      this.slots = this.slots.map((s) => (!mine.includes(s) && WEAPONS.some((w) => w.id === s && w.cls !== undefined) ? '' : s));
+      for (const own of mine) {
+        if (this.slots.includes(own)) continue;
         const free = this.slots.indexOf('');
-        const at = free >= 0 ? free : lastOf(this.slots, (s) => !isSpecial(s) && s !== 'burst');
+        const at = free >= 0 ? free : lastOf(this.slots, (s) => !isSpecial(s) && s !== 'burst' && !mine.includes(s));
         if (at >= 0) this.slots[at] = own;
       }
       this.chosen = '';

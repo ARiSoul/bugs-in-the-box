@@ -621,6 +621,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       case 'noRoom':
         // (a burrow where the ground is too thin, or hard: it says so)
+        if (e.why) {
+          texts.spawn(e.why, 0xff8a6a, at.set(match.units[e.unit].bug.x, match.units[e.unit].bug.y + 3, match.units[e.unit].bug.z), 1.6, 0.6);
+          break;
+        }
         texts.spawn(match.currentWeapon.kind === 'burrow' && match.burrowPath(match.units[e.unit], 0, burrowWay).length < 12 ? 'cannot dig here' : match.built ? 'once a turn' : 'no room', 0xff8a6a, at.set(match.units[e.unit].bug.x, match.units[e.unit].bug.y + 3, match.units[e.unit].bug.z));
         break;
       case 'bared':

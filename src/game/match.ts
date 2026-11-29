@@ -272,7 +272,8 @@ export type MatchEvent =
   | { type: 'boxGone'; id: number; x: number; y: number; z: number }
   | { type: 'fuse'; unit: number }
   | { type: 'built'; build: number; unit: number; weapon: string; pieces: readonly number[] }
-  | { type: 'noRoom'; unit: number }
+  /** What it tried cannot be done here; `why`: what is missing, in a few words (none: no room). */
+  | { type: 'noRoom'; unit: number; why?: string }
   | { type: 'hide'; unit: number; weapon: string }
   | { type: 'bared'; unit: number; broken: boolean }
   | { type: 'caught'; x: number; y: number; z: number }
@@ -1034,7 +1035,7 @@ export class Match {
       return IDLE;
     }
     if (fireDown && w.kind === 'melee' && !this.gripTarget(unit, w)) {
-      this.events.push({ type: 'noRoom', unit: unit.id });
+      this.events.push({ type: 'noRoom', unit: unit.id, why: 'no enemy right before it' });
       return IDLE;
     }
     if (fireDown && unit.bug.grounded) {
@@ -1093,7 +1094,7 @@ export class Match {
     if (WEAPONS[index].sceneTicks > 0 && index !== this.specialOf(u) && !(this.testing && WEAPONS[index].species === u.bug.species.id)) return false;
     // (a class's skill: only its own bugs')
     const cls = WEAPONS[index].cls;
-    if (cls !== undefined && (u.cls.id !== cls || u.bug.species.id !== WEAPONS[index].species)) return false;
+    if (cls !== undefined && (u.bug.species.id !== WEAPONS[index].species || (u.cls.id !== cls && !this.testing))) return false;
     return hasWeapon(u.bug.species.id, WEAPONS[index]) || this.usesLeft(u.team, index, u) > 0;
   }
 
@@ -2111,7 +2112,7 @@ export class Match {
     const a = abilityAt(weaponIndex(w));
     const s = this.spentThisTurn(a) || !u.bug.alive ? null : this.mendTarget(u, w);
     if (!s) {
-      this.events.push({ type: 'noRoom', unit: u.id });
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : 'no broken wall or bridge of yours near' });
       return;
     }
     this.use(u, a);
@@ -2136,10 +2137,24 @@ export class Match {
     if (this.phase === 'aim') this.weapon = this.keptBy(u);
   }
 
-  /** The enemy a scent of `u`'s would mark: the one nearest its aim, within its reach and cone; walls do not stop it (none: null). */
+  /**
+   * The enemy a scent of `u`'s would mark: the one nearest the way it faces, within its reach and cone; walls do not stop
+   * it, nor how high it aims (a scent is smelt along the ground: the angle on the level only) (none: null).
+   */
   scentTarget(u: Unit, w: Weapon): Unit | null {
     const b = u.bug;
-    const [ax, ay, az] = this.aimDirection(u, aimed);
+    this.aimDirection(u, aimed);
+    let ax = aimed[0];
+    let az = aimed[2];
+    let al = Math.sqrt(ax * ax + az * az);
+    // (aimed straight up or down: the way its body faces)
+    if (al < 0.2) {
+      ax = b.hx;
+      az = b.hz;
+      al = Math.sqrt(ax * ax + az * az) || 1;
+    }
+    ax /= al;
+    az /= al;
     let best: Unit | null = null;
     let bc = w.cone ?? 1;
     for (const q of this.units) {
@@ -2148,8 +2163,9 @@ export class Match {
       const dy = q.bug.y - b.y;
       const dz = q.bug.z - b.z;
       const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
-      if (d < 1e-6 || d > w.reach) continue;
-      const c = (dx * ax + dy * ay + dz * az) / d;
+      const l = Math.sqrt(dx * dx + dz * dz);
+      if (l < 1e-6 || d > w.reach) continue;
+      const c = (dx * ax + dz * az) / l;
       if (c >= bc) {
         bc = c;
         best = q;
@@ -2168,7 +2184,7 @@ export class Match {
     const a = abilityAt(weaponIndex(w));
     const q = this.spentThisTurn(a) || !u.bug.alive ? null : this.scentTarget(u, w);
     if (!q) {
-      this.events.push({ type: 'noRoom', unit: u.id });
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : 'no enemy the way it faces' });
       return;
     }
     this.use(u, a);

@@ -166,10 +166,27 @@ describe('Ant classes', () => {
     expect(m.scented(0, enemy(m).id)).toBe(true);
     pass(m);
     expect(m.scented(0, enemy(m).id)).toBe(false);
+    // (turned away from it: nobody; and it says why)
     const off = setup(['scout']);
-    ants(off)[0].aimH = 0.6;
-    ants(off)[0].aimV = 0.8;
-    expect(use(off, SCENT_TRAIL).some((q) => q.type === 'noRoom')).toBe(true);
+    run(off, 30, { faceX: -1 });
+    const no = use(off, SCENT_TRAIL).find((q) => q.type === 'noRoom');
+    expect(no && no.type === 'noRoom' && no.why).toBe('no enemy the way it faces');
+  });
+
+  it('Scent Trail: as a turn starts (its aim 45° up), the enemy it faces on the level is marked', () => {
+    const m = setup(['scout']);
+    // (the aim as every turn starts: not touched)
+    expect(ants(m)[0].aimV).toBeGreaterThan(0.6);
+    expect(use(m, SCENT_TRAIL).some((q) => q.type === 'scent')).toBe(true);
+  });
+
+  it('testing: a bug of any class of its species has every class skill', () => {
+    const m = setup(['worker'], 20 + ANT.radius * 2 + 1.5);
+    m.testAll();
+    const [worker] = ants(m);
+    for (const w of [GRIP, SCAFFOLD, SCENT_TRAIL]) expect(m.has(worker, at(w)), w.id).toBe(true);
+    expect(use(m, SCENT_TRAIL).some((q) => q.type === 'scent')).toBe(true);
+    expect(use(m, GRIP).some((q) => q.type === 'grip')).toBe(true);
   });
 
   it('Guard: a bug with a soldier of its own beside it takes 15% less from a blast; not the soldier itself', () => {

@@ -366,13 +366,13 @@ export const HONEY_FALL: Weapon = {
 };
 
 /** The soldier ant's skill: it grabs an enemy right before it in its jaws, bites, and throws it over its back. Ends the turn. */
-export const GRIP: Weapon = { ...BASE, id: 'grip', name: 'Grip', kind: 'melee', species: 'ant', cls: 'soldier', damage: 20, reach: 1.6, push: 9, color: 0xc0583a };
+export const GRIP: Weapon = { ...BASE, id: 'grip', name: 'Grip', kind: 'melee', species: 'ant', cls: 'soldier', damage: 20, reach: 2.4, push: 9, color: 0xc0583a };
 
 /** The worker ant's skill: a wall or bridge of its team's near it is mended. Twice a match for each worker, once a turn; the turn goes on. */
 export const SCAFFOLD: Weapon = { ...BASE, id: 'scaffold', name: 'Scaffold', kind: 'mend', species: 'ant', cls: 'worker', found: true, start: 2, alone: true, reach: 10, color: 0xd9a85c };
 
 /** The scout ant's skill: the enemy nearest its aim is marked by scent. Twice a match for each scout, once a turn; the turn goes on. */
-export const SCENT_TRAIL: Weapon = { ...BASE, id: 'scent-trail', name: 'Scent Trail', kind: 'scent', species: 'ant', cls: 'scout', found: true, start: 2, alone: true, reach: 60, cone: 0.94, color: 0xffc94a };
+export const SCENT_TRAIL: Weapon = { ...BASE, id: 'scent-trail', name: 'Scent Trail', kind: 'scent', species: 'ant', cls: 'scout', found: true, start: 2, alone: true, reach: 60, cone: 0.9, color: 0xffc94a };
 
 export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL];
 
