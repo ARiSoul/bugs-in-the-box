@@ -12,6 +12,7 @@ import { ARMS, BUGS } from './emblems';
 import type { Inventory } from './inventory';
 import { letters } from './lettering';
 import { SkillCard } from './skillCard';
+import { SIDES } from '../game/sides';
 
 const el = <T extends HTMLElement>(id: string): T => {
   const e = document.getElementById(id);
@@ -28,7 +29,7 @@ const make = (cls: string, html = ''): HTMLElement => {
 
 const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`;
 /** The teams' colours in the lettering. */
-const TEAM = ['#ff7a68', '#8ccaff'];
+const TEAM = SIDES.map((s) => s.css);
 /** What each box does, in a few words. */
 const WHAT: Record<ItemKind, string> = { battery: 'the special loads', patch: 'patched up', fuse: 'the next blow hurts half', overclock: 'the next shot hits harder', spring: 'jumps high for a while', paste: 'a trap to lay', crystal: '15 seconds more', magnet: 'come here!', scrap: 'a found weapon, twice', dud: 'that one was a dud' };
 /** Seconds from which the clock is urgent. */
@@ -145,8 +146,12 @@ export class Hud {
   /** Build the duel and the hand for a new match. */
   setupMatch(match: Match, weapons: readonly Weapon[], onWeapon: (index: number) => void): void {
     for (const t of this.teams) t.root.remove();
+    // (sides 0 and 2 to the left of the clock, 1 and 3 to the right; with more than two, narrower, the later ones further out)
+    this.root.classList.toggle('many', match.teams.length > 2);
     this.teams = match.teams.map((t, i) => {
-      const root = make(`duel side${i}`);
+      const root = make(`duel side${i % 2}${i >= 2 ? ' outer' : ''}`);
+      root.style.setProperty('--team', SIDES[i]?.css ?? '#ffb547');
+      root.style.setProperty('--team-off', `color-mix(in srgb, ${SIDES[i]?.css ?? '#ffb547'} 58%, #2a2420)`);
       const bar = make('health', '<s></s><u></u>');
       const total = make('total');
       const row = make('row3');

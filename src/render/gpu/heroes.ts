@@ -15,7 +15,7 @@ const PIECES = 130;
 const GESTURE = 1.35;
 const CHARGE_MEET = 0.6;
 const HANG = 0.12;
-const COLORS = [0xff5a45, 0x4da8ff];
+const COLORS = [0xff5a45, 0x4da8ff, 0x4fd27e, 0xffbf33];
 /** How large each species stands (its legs' reach decides it). */
 const SIZE: Record<string, number> = { ant: 1.46, spider: 1.12, cockroach: 1.5, bee: 1.3 };
 
@@ -54,10 +54,14 @@ interface Side {
  */
 export class Heroes {
   readonly stage = new HeroStage(LEVEL);
+  /** Up to four sides; `n` of them in this menu (their homes spread across, -1 the far left, 1 the far right). */
   private readonly sides: Side[] = [
     { home: -1, fighter: null, old: [] },
     { home: 1, fighter: null, old: [] },
+    { home: 0, fighter: null, old: [] },
+    { home: 0, fighter: null, old: [] },
   ];
+  private n = 2;
   /** Every fighter that was made, kept: showing one again costs nothing. */
   private readonly made = new Map<string, { view: BugView; face: Face; stand: THREE.Group }>();
   private readonly key = new THREE.SpotLight(0xfff2e2, 640, 60, 0.75, 0.7);
@@ -115,6 +119,24 @@ export class Heroes {
     scene.add(this.pieces);
   }
 
+  /** How many sides the menu has (2 to 4): their places spread evenly across, left to right in side order. */
+  count(n: number): void {
+    this.n = Math.max(2, Math.min(this.sides.length, n));
+    for (let i = 0; i < this.sides.length; i++) {
+      const s = this.sides[i];
+      s.home = this.n === 2 ? (i === 0 ? -1 : 1) : (i - (this.n - 1) / 2) / ((this.n - 1) / 2);
+      if (i >= this.n && s.fighter) {
+        this.drop(s.fighter);
+        s.fighter = null;
+      }
+    }
+  }
+
+  /** Whether a side has its fighter. */
+  has(side: number): boolean {
+    return this.sides[side]?.fighter != null;
+  }
+
   /** The fighter of a side from now on: the one there leaps out, the new one drops in. */
   set(side: number, species: BugSpecies, delay = 0): void {
     const s = this.sides[side];
@@ -132,7 +154,7 @@ export class Heroes {
     stand.visible = true;
     s.fighter = { bug, view, face, stand, x: this.place(side), z: this.depth(side), y: 9 + delay * 30, vy: -6, yaw: -s.home * 0.95, landed: false, gesture: -1, next: this.time + 2 + side * 1.9, blink: 2 + Math.random() * 3, squash: 0, leaving: false };
     // (the rival takes a look at it)
-    const rival = this.sides[1 - side].fighter;
+    const rival = this.sides[(side + 1) % this.n].fighter;
     if (rival) rival.next = Math.min(rival.next, this.time + 0.95);
   }
 
@@ -156,9 +178,9 @@ export class Heroes {
   /** Make every fighter now, all in view, so their shaders can be made ahead (`MenuLayer.warm`); then `rest`. */
   warm(species: readonly BugSpecies[], map: string): void {
     for (const s of species)
-      for (const i of [0, 1]) {
+      for (let i = 0; i < this.sides.length; i++) {
         this.make(i, s).stand.visible = true;
-        this.make(i, s).stand.position.set(i * 4 - 2, 0, 0);
+        this.make(i, s).stand.position.set(i * 3 - 4.5, 0, 0);
       }
     this.stage.setMap(map);
     this.pieces.visible = true;
@@ -221,12 +243,14 @@ export class Heroes {
       w.z = this.depth(winner);
       w.y = 11;
     }
-    const l = this.sides[1 - winner].fighter;
-    if (l) {
-      l.x = this.place(1 - winner);
-      l.z = this.depth(1 - winner);
+    // (every other one on its back, behind)
+    for (let k = 0; k < this.n; k++) {
+      const l = k === winner ? null : this.sides[k].fighter;
+      if (!l) continue;
+      l.x = this.place(k);
+      l.z = this.depth(k);
       l.y = 0;
-      l.yaw = this.sides[1 - winner].home * -2.2;
+      l.yaw = (this.sides[k].home || 0.4) * -2.2;
       l.landed = true;
       l.bug.health = 0;
     }
@@ -237,8 +261,10 @@ export class Heroes {
     const half = Math.tan((cam.fov * Math.PI) / 360) * BACK * cam.aspect;
     const home = this.sides[side].home;
     if (this.winner === side) return 0;
-    if (this.winner >= 0) return home * half * 0.74;
-    return home * (Math.min(2.95, half * 0.41) + (this.sides[side].fighter?.bug.species.shell ? 0.3 : 0));
+    if (this.winner >= 0) return (this.n === 2 ? home : home || 0.3) * half * 0.74;
+    // (more of them: further out, so they stand apart)
+    const out = this.n === 2 ? Math.min(2.95, half * 0.41) : Math.min(4.6, half * 0.62);
+    return home * (out + (this.sides[side].fighter?.bug.species.shell ? 0.3 : 0));
   }
 
   private depth(side: number): number {
@@ -286,7 +312,7 @@ export class Heroes {
       p.value += ((lost ? 0.12 : this.ready || this.charging >= 0 ? 2.4 : 1) * dark - p.value) * (1 - Math.exp(-dtReal * 8));
     });
     this.sides.forEach((s, i) => {
-      if (s.fighter) this.move(s, s.fighter, dt, i);
+      if (s.fighter && i < this.n) this.move(s, s.fighter, dt, i);
       for (let k = s.old.length - 1; k >= 0; k--) {
         const f = s.old[k];
         this.move(s, f, dt, i);
@@ -303,7 +329,7 @@ export class Heroes {
     const b = f.bug;
     const r = b.species.radius;
     const won = this.winner === side;
-    const size = ((SIZE[b.species.id] ?? 1.3) * (won ? 1.3 : this.winner >= 0 ? 0.78 : 1)) / r;
+    const size = ((SIZE[b.species.id] ?? 1.3) * (won ? 1.3 : this.winner >= 0 ? 0.78 : 1) * (this.n === 2 || won ? 1 : this.n === 3 ? 0.84 : 0.74)) / r;
     const rush = this.charging >= 0 && !f.leaving;
     let v = 0;
     let toYaw = -s.home * 0.98 + this.look.x * 0.14 + Math.sin(this.time * 0.5 + side * 2) * 0.06;
@@ -332,7 +358,7 @@ export class Heroes {
         if (!f.landed) {
           f.landed = true;
           this.shake = Math.max(this.shake, 0.4);
-          this.stage.ring(f.x, f.z, COLORS[side]);
+          this.stage.ring(f.x, f.z, COLORS[side] ?? COLORS[0]);
           this.pieces.visible = this.raining > 0;
           this.onLand(side);
         }
@@ -400,7 +426,7 @@ export class Heroes {
       if (kind === 'ant' && was < 0.42 && f.gesture >= 0.42) f.vy = 6.5;
       if (kind === 'spider' && Math.floor(was * 8) !== Math.floor(f.gesture * 8) && f.gesture < 0.9) {
         f.squash = 0.35;
-        this.stage.ring(f.x, f.z, COLORS[side], 0.8);
+        this.stage.ring(f.x, f.z, COLORS[side] ?? COLORS[0], 0.8);
       }
       if (f.bug.species.shell && was < 0.35 && f.gesture >= 0.35) this.gloom = 1;
       if (f.gesture > GESTURE) {

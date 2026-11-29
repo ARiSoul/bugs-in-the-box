@@ -207,7 +207,7 @@ export class PauseMenu {
     }
     const total = i.teams.reduce((s, q) => s + q.health, 0) || 1;
     const sides = i.teams
-      .map((q, k) => `<span class="pause-side side${k}" style="--c:${q.color}"><b>${escape(q.name)}</b><em>${q.health}</em><small>${q.alive} left</small></span>`)
+      .map((q, k) => `<span class="pause-side side${k % 2}" style="--c:${q.color}"><b>${escape(q.name)}</b><em>${q.health}</em><small>${q.alive} left</small></span>`)
       .join('<span class="pause-vs">vs</span>');
     const bar = i.teams.map((q) => `<u style="--c:${q.color};flex:${q.health / total}"></u>`).join('');
     this.about.innerHTML = `<p class="pause-where">${escape(i.place)} <span>·</span> turn ${i.turn}</p><div class="pause-sides">${sides}</div><div class="pause-bar">${bar}</div>`;

@@ -104,7 +104,7 @@ The game reads these from the address (the setup screen writes most of them itse
 | `?play=1` | skip the setup screen, straight into a match |
 | `?scenario=desk` | the map: `pc-case`, `speaker`, `fridge`, `microwave`, `desk`, `car` |
 | `?seed=1234` | the map's seed |
-| `?teams=ant,cockroach` | each team's species |
+| `?teams=ant,cockroach` | each team's species; two to four named, as many teams (`?teams=ant,spider,cockroach,bee`), every one on its own |
 | `?specials=titan-lift,wing-storm` | each team's special (empty: its species' first) |
 | `?classes=soldier.scout.worker,guard.drone` | each team's bugs' classes, in order (the setup card's squad row picks them too; none: the plain class) |
 | `?players=human,normal` | who plays each team: `human`, `easy`, `normal`, `hard` |

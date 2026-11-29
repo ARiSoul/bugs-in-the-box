@@ -8,16 +8,19 @@ import { letters } from './lettering';
 import { BUGS } from './emblems';
 import { Marchers } from './marchers';
 import { art } from './skillCard';
+import { MAX_TEAMS, SIDES as TEAM_SIDES } from '../game/sides';
 
 /** What a match is set up with. */
 export interface SetupChoice {
   scenario: string;
-  species: [BugSpecies, BugSpecies];
+  /** How many teams (2 to MAX_TEAMS); the lists below hold MAX_TEAMS, the first `teams` of them play. */
+  teams: number;
+  species: BugSpecies[];
   /** Which of its species' special attacks each side takes (a weapon id; '': the first). */
-  specials: [string, string];
+  specials: string[];
   /** Each side's bugs' classes, in order (class ids; missing ones: the plain class). */
-  members: [string[], string[]];
-  players: [string, string];
+  members: string[][];
+  players: string[];
   size: number;
   seconds: number;
   wind: number;
@@ -33,6 +36,8 @@ export interface SetupHooks {
   /** Another map, or another seed for it. */
   onMap(): void;
   onSpecies(side: number): void;
+  /** How many teams now (2 to MAX_TEAMS). */
+  onTeams?(n: number): void;
   onPlay(): void;
   /** Play online (make a room, or join one). */
   onOnline?(): void;
@@ -50,7 +55,9 @@ export interface SetupHooks {
 const PLURAL: Record<string, string> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Cockroaches', bee: 'Bees' };
 /** Short enough to stand large. */
 const SHORT: Record<string, string> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Roaches', bee: 'Bees' };
-const SIDES = ['Red', 'Blue'];
+const SIDES = TEAM_SIDES.map((s) => s.name);
+/** The dark tint behind each side's card. */
+const TINTS = ['rgba(96, 18, 12, 0.82)', 'rgba(10, 40, 92, 0.82)', 'rgba(10, 64, 30, 0.82)', 'rgba(84, 58, 8, 0.82)'];
 const PLAYERS: [string, string][] = [['human', 'You'], ['easy', 'Easy'], ['normal', 'Normal'], ['hard', 'Hard']];
 const SECONDS = [15, 30, 45, 60];
 const WINDS: [number, string][] = [[0, 'Off'], [0.5, 'Breeze'], [1, 'Windy'], [1.6, 'Gale']];
@@ -115,6 +122,7 @@ export class SetupScreen {
   readonly root = make('div');
   private readonly cards: HTMLElement[] = [];
   private readonly devices: HTMLButtonElement[] = [];
+  private readonly zones: HTMLElement[] = [];
   private readonly place = make('div', 'place');
   private readonly rules = make('div', 'rules');
   private readonly marchers = new Marchers();
@@ -132,7 +140,7 @@ export class SetupScreen {
     const title = make('h1', 'logo', logo());
     title.setAttribute('aria-label', 'Bugs in the Box');
     this.root.append(title, make('div', 'versus', letters('VS', { fill: '#ffb547' })), this.called);
-    for (const i of [0, 1]) this.root.append(this.zone(i), this.side(i));
+    for (let i = 0; i < MAX_TEAMS; i++) this.root.append(this.zone(i), this.side(i));
     const bar = make('div', 'bar');
     const shelf = make('div', 'shelf');
     for (const s of SCENARIOS) {
@@ -151,8 +159,8 @@ export class SetupScreen {
         this.marchers.hurry = on;
         hooks.onReady(on);
       });
-    const online = make('button', 'online', '<b>Online</b><span>a room for two</span>');
-    online.title = 'make a room for two players, or join one with its code';
+    const online = make('button', 'online', '<b>Online</b><span>a room for every team</span>');
+    online.title = 'make a room with a seat for each team (as many as the setup has), or join one with its code';
     online.addEventListener('click', () => hooks.onOnline?.());
     bar.append(this.marchers.canvas, shelf, this.place, this.rules, online, this.play);
     this.root.append(bar);
@@ -205,8 +213,18 @@ export class SetupScreen {
       this.devices[i].setAttribute('aria-pressed', String(s.id === c.scenario));
     });
     this.placeName(c.scenario);
-    for (const i of [0, 1]) this.fill(i);
+    // (three or four teams: smaller cards, two on each side; the ones not in this match away)
+    this.root.classList.toggle('many', c.teams > 2);
+    for (let i = 0; i < MAX_TEAMS; i++) {
+      this.cards[i].hidden = i >= c.teams;
+      this.zones[i].hidden = i >= c.teams;
+      if (i < c.teams) this.fill(i);
+    }
     this.rules.replaceChildren(
+      this.stepper('Teams', String(c.teams), (d) => {
+        c.teams = 2 + ((c.teams - 2 + d + (MAX_TEAMS - 1)) % (MAX_TEAMS - 1));
+        this.hooks.onTeams?.(c.teams);
+      }),
       this.stepper('Bugs each', String(c.size), (d) => (c.size = 1 + ((c.size - 1 + d + 5) % 5))),
       this.stepper('Turn', `${c.seconds} s`, (d) => (c.seconds = this.turn(SECONDS, c.seconds, d))),
       this.stepper('Wind', WINDS.find((w) => w[0] === c.wind)?.[1] ?? 'Windy', (d) => (c.wind = this.turn(WINDS.map((w) => w[0]), c.wind, d))),
@@ -272,14 +290,17 @@ export class SetupScreen {
 
   /** Where a side's fighter is drawn: it shows off when the pointer comes, or at a click. */
   private zone(i: number): HTMLElement {
-    const z = make('div', `zone side${i}`);
+    const z = make('div', `zone side${i % 2}${i >= 2 ? ' lower' : ''}`);
+    this.zones.push(z);
     z.addEventListener('pointerenter', () => this.hooks.onHover(i));
     z.addEventListener('click', () => this.hooks.onHover(i));
     return z;
   }
 
   private side(i: number): HTMLElement {
-    const card = make('div', `team-card side${i}`);
+    const card = make('div', `team-card side${i % 2}${i >= 2 ? ' lower' : ''}`);
+    card.style.setProperty('--c', TEAM_SIDES[i].css);
+    card.style.setProperty('--t1', TINTS[i]);
     this.cards.push(card);
     return card;
   }
@@ -304,7 +325,7 @@ export class SetupScreen {
       const bars: [string, number, number][] = [['Toughness', s.toughness / 125, s.toughness], ['Speed', s.walkSpeed / 7, s.walkSpeed], ['Jump', s.jumpSpeed / 10.5, s.jumpSpeed]];
       card.innerHTML =
         `<div class="chips" role="group" aria-label="${SIDES[i]}: species">${SPECIES.map((q, k) => `<button data-k="${k}" class="${q === s ? 'on' : ''}" title="${PLURAL[q.id]}" aria-label="${PLURAL[q.id]}" aria-pressed="${q === s}"><svg viewBox="0 0 100 60" aria-hidden="true">${BUGS[q.id]}</svg></button>`).join('')}</div>` +
-        `<div class="name">${letters(SHORT[s.id], { fill: i ? '#8ccaff' : '#ff8676', drop: 7, outline: 11 })}</div><p>${line}</p>` +
+        `<div class="name">${letters(SHORT[s.id], { fill: TEAM_SIDES[i].light, drop: 7, outline: 11 })}</div><p>${line}</p>` +
         `<div class="stats">${bars.map(([n, v, k]) => `<div><em>${n}</em><i><u style="--v:${Math.min(1, v).toFixed(2)}"></u></i><strong>${k}</strong></div>`).join('')}</div>` +
         `<div class="trait"><em>Trait</em><span>${gift}</span></div>` +
         this.squadHtml(i, squad, reach) +
@@ -348,7 +369,7 @@ export class SetupScreen {
         b.addEventListener('click', () => {
           c.players[i] = id;
           // (two players at one PC: without levels, unless they want them)
-          if (!this.equalPicked) c.equal = c.players[0] === 'human' && c.players[1] === 'human';
+          if (!this.equalPicked) c.equal = c.players.slice(0, c.teams).every((p) => p === 'human');
           this.hooks.onPick(false);
           this.refresh();
         });
@@ -524,7 +545,7 @@ export class EndScreen {
         const up = g.after.level > g.before.level;
         const from = up ? 0 : (g.before.next ? g.before.into / g.before.next : 1) * 100;
         const to = (g.after.next ? g.after.into / g.after.next : 1) * 100;
-        return `<div class="gain side${g.side}"><h3><svg viewBox="0 0 100 60">${BUGS[g.species]}</svg>+${g.xp} xp</h3>${g.lines.map((l, i) => `<p style="--i:${i}"><span>${l.label}</span><small>${l.detail}</small><b>+${l.xp}</b></p>`).join('')}${g.note ? `<p style="--i:${g.lines.length}"><span>${g.note}</span></p>` : ''}<div class="xpbar"><u style="--from:${from.toFixed(1)}%;--to:${to.toFixed(1)}%"></u></div><small>level ${g.after.level}${g.after.next ? ` · ${g.after.into} / ${g.after.next}` : ''}</small>${up ? `<div class="up">Level ${g.after.level}! ${brings(g.after.level).join(' · ')}</div>` : ''}</div>`;
+        return `<div class="gain side${g.side % 2}${g.side >= 2 ? ' lower' : ''}" style="--c:${TEAM_SIDES[g.side]?.css ?? '#ffb547'}"><h3><svg viewBox="0 0 100 60">${BUGS[g.species]}</svg>+${g.xp} xp</h3>${g.lines.map((l, i) => `<p style="--i:${i}"><span>${l.label}</span><small>${l.detail}</small><b>+${l.xp}</b></p>`).join('')}${g.note ? `<p style="--i:${g.lines.length}"><span>${g.note}</span></p>` : ''}<div class="xpbar"><u style="--from:${from.toFixed(1)}%;--to:${to.toFixed(1)}%"></u></div><small>level ${g.after.level}${g.after.next ? ` · ${g.after.into} / ${g.after.next}` : ''}</small>${up ? `<div class="up">Level ${g.after.level}! ${brings(g.after.level).join(' · ')}</div>` : ''}</div>`;
       })
       .join('');
     this.head.innerHTML = letters(title, { fill: color, each: 'slam1' });

@@ -1,5 +1,6 @@
 import type { Growth } from '../game/progress';
 import type { InputChange, MatchSetup } from '../sim/record';
+import { MAX_TEAMS } from '../game/sides';
 
 /**
  * What clients and the room server say to each other (JSON over a WebSocket). A match goes over the wire as its setup
@@ -37,7 +38,7 @@ export interface Hold {
 export type ToClient =
   /** The room is made, or joined: this client's seat (its team), and the token to come back with. */
   | { readonly t: 'seat'; readonly code: string; readonly seat: number; readonly token: string }
-  /** Both seats are taken: the match, as both play it, and every input so far (for one that comes back). */
+  /** Every seat is taken: the match, as every seat plays it, and every input so far (for one that comes back). */
   | { readonly t: 'start'; readonly setup: MatchSetup; readonly inputs: readonly InputChange[]; readonly known: number }
   | Inputs
   /** The other holds the match on its turn: why, and how long it still may (null: it goes on). */
@@ -81,7 +82,10 @@ export function readToServer(raw: string): ToServer | null {
   const name = typeof m.name === 'string' ? m.name.slice(0, 24) : '';
   switch (m.t) {
     case 'create':
-      return isObj(m.setup) && m.protocol === PROTOCOL ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup } : null;
+      // (two to MAX_TEAMS teams: a seat each)
+      return isObj(m.setup) && m.protocol === PROTOCOL && Array.isArray(m.setup.teams) && m.setup.teams.length >= 2 && m.setup.teams.length <= MAX_TEAMS
+        ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup }
+        : null;
     case 'join':
       return isCode(m.code) && m.protocol === PROTOCOL
         ? { t: 'join', protocol: PROTOCOL, code: m.code, name, token: typeof m.token === 'string' ? m.token : undefined, growths: isObj(m.growths) ? (m.growths as unknown as Record<string, Growth>) : undefined }

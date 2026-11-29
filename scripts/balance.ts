@@ -26,6 +26,13 @@ const membersOf = (id: string): string[] | undefined => {
   }
   return CLASSES.split(',').find((s) => s.startsWith(`${id}:`))?.slice(id.length + 1).split('.');
 };
+/**
+ * Who plays whom: every pair of species, both ways round; or, with `FFA=1`, the four species in one match, every one on
+ * its own, in four orders (then a species wins 25% at par).
+ */
+const FFA = process.env.FFA === '1';
+const lineups = (): (typeof SPECIES)[number][][] =>
+  FFA ? [0, 1, 2, 3].map((k) => SPECIES.map((_, i) => SPECIES[(i + k) % SPECIES.length])) : SPECIES.flatMap((a) => SPECIES.filter((b) => b !== a).map((b) => [a, b]));
 /** Levels of the two sides: `LEVELS=10,1 npm run balance`. */
 const LEVELS = (process.env.LEVELS ?? '1,1').split(',').map(Number);
 
@@ -54,20 +61,17 @@ for (const sc of SCENARIOS) {
   if (only && sc.id !== only) continue;
   const terrain = new Terrain(...((sc.mapSize ?? [5, 3, 5]) as [number, number, number]));
   for (let seed = 1; seed <= seeds; seed++)
-    for (const a of SPECIES)
-      for (const b of SPECIES) {
-        if (a === b) continue;
+    for (const lineup of lineups()) {
+      {
+        const [a, b] = lineup;
         sc.generate(terrain, seed);
         const m = new Match(
           terrain,
-          [
-            { name: 'a', species: a, special: specialOf(a.id), members: membersOf(a.id), color: 0, size: 3, growth: computerGrowth(a.id, LEVELS[0]) },
-            { name: 'b', species: b, special: specialOf(b.id), members: membersOf(b.id), color: 0, size: 3, growth: computerGrowth(b.id, LEVELS[1]) },
-          ],
+          lineup.map((s, i) => ({ name: 'abcd'[i], species: s, special: specialOf(s.id), members: membersOf(s.id), color: 0, size: 3, growth: computerGrowth(s.id, LEVELS[Math.min(i, LEVELS.length - 1)]) })),
           seed * 31,
           { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },
         );
-        const brains = [new Brain(skill, seed * 2), new Brain(skill, seed * 2 + 1)];
+        const brains = lineup.map((_, i) => new Brain(skill, seed * 2 + i));
         let shot = '';
         let hit = false;
         for (let n = 0; n < 60 * 60 * 20 && m.phase !== 'over'; n++) {
@@ -103,13 +107,12 @@ for (const sc of SCENARIOS) {
         }
         matches++;
         if (m.phase !== 'over' || m.winner < 0) continue;
-        const win = m.winner === 0 ? a : b;
-        const lose = m.winner === 0 ? b : a;
+        const win = lineup[m.winner];
         first[m.winner === 0 ? 0 : 1]++;
-        (wins[`${win.id} over ${lose.id}`] ??= [0, 0])[0]++;
-        (species[win.id] ??= [0, 0])[0]++;
-        (species[lose.id] ??= [0, 0])[1]++;
+        if (lineup.length === 2) (wins[`${win.id} over ${(m.winner === 0 ? b : a).id}`] ??= [0, 0])[0]++;
+        for (const s of lineup) (species[s.id] ??= [0, 0])[s === win ? 0 : 1]++;
       }
+    }
 }
 const pct = (x: number, n: number): string => `${((100 * x) / Math.max(1, n)).toFixed(0)}%`;
 console.log(`${matches} matches, ${(ticks / 3600 / matches).toFixed(1)} min, ${(turns / matches).toFixed(1)} turns each, first team wins ${pct(first[0], first[0] + first[1])}, fell ${(fell / matches).toFixed(2)} a match`);

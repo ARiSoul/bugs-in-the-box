@@ -41,7 +41,7 @@ const rnd = (i: number): number => {
   return s - Math.floor(s);
 };
 
-const TEAM = [new THREE.Vector3(0.75, 0.03, 0.02), new THREE.Vector3(0.03, 0.16, 0.8)];
+const TEAM = [new THREE.Vector3(0.75, 0.03, 0.02), new THREE.Vector3(0.03, 0.16, 0.8), new THREE.Vector3(0.03, 0.55, 0.12), new THREE.Vector3(0.85, 0.52, 0.02)];
 
 interface One {
   at: THREE.Vector3;

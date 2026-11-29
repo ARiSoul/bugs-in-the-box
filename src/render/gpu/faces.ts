@@ -5,6 +5,21 @@ import type { BugView } from '../BugView';
 import { coat, ellipsoid, FEMUR, FOOT, fur, hairs, shape, ss, tube } from './beeModel';
 import { candied, own, ownColor } from './heroDress';
 
+/**
+ * A colour of a team's: red's for side 0, blue's for side 1; sides 2 and 3 (green, gold) take red's lightness and
+ * saturation at their own hue, so every red mark has its like.
+ */
+const SIDE_HUE = [0, 0, 0.38, 0.12];
+const sidedColor = new THREE.Color();
+const sidedHsl = { h: 0, s: 0, l: 0 };
+function sided(side: number, red: number, blue: number): number {
+  if (side === 0) return red;
+  if (side === 1) return blue;
+  sidedColor.setHex(red).getHSL(sidedHsl);
+  return sidedColor.setHSL(SIDE_HUE[side] ?? 0, Math.min(1, sidedHsl.s * 1.05), sidedHsl.l * (side === 3 ? 1.15 : 1)).getHex();
+}
+
+
 type F = THREE.Node<'float'>;
 type V3 = THREE.Node<'vec3'>;
 const f = (n: unknown): F => n as F;
@@ -20,6 +35,11 @@ export const HUE = [
   { shell: 0xa01810, deep: 0x480806, light: 0xc83a20, iris: 0xa32c12, limb: 0x2a0806, pale: 0xffdfb0, edge: 0xffb27a, blush: 0xf0606e },
   { shell: 0x0e44ac, deep: 0x081c50, light: 0x2c80f0, iris: 0x1a55b4, limb: 0x081430, pale: 0xa8ccf4, edge: 0x9ad4ff, blush: 0xff8fae },
 ];
+// (green and gold: red's, at their hues; the blush stays a blush)
+for (const s of [2, 3]) {
+  const red = HUE[0];
+  HUE.push({ shell: sided(s, red.shell, 0), deep: sided(s, red.deep, 0), light: sided(s, red.light, 0), iris: sided(s, red.iris, 0), limb: sided(s, red.limb, 0), pale: sided(s, red.pale, 0), edge: sided(s, red.edge, 0), blush: red.blush });
+}
 
 export interface FaceParts {
   blink(shut: number): void;
@@ -326,7 +346,7 @@ function faceLook(id: string, side: number): (p: THREE.Vector3, out: THREE.Color
     const half = (roach ? 0.12 : 0.08) + 0.38 * Math.max(0, top - p.y);
     const face = ss(half + 0.13, half - 0.08, Math.abs(p.x)) * ss(0.12, 0.28, p.z) * ss(top + 0.07, top - 0.13, p.y);
     out.lerp(pale, 0.95 * face);
-    out.lerp(blush, (side ? 0.5 : 0.7) * ss(0.11, 0.02, Math.hypot(Math.abs(p.x) - (roach ? 0.27 : 0.235), (p.y + (roach ? 0.14 : 0.17)) * 1.1)) * ss(0.05, 0.18, p.z));
+    out.lerp(blush, (side === 1 ? 0.5 : 0.7) * ss(0.11, 0.02, Math.hypot(Math.abs(p.x) - (roach ? 0.27 : 0.235), (p.y + (roach ? 0.14 : 0.17)) * 1.1)) * ss(0.05, 0.18, p.z));
   };
 }
 
@@ -385,7 +405,7 @@ export function makeFace(view: BugView, side: number): FaceParts {
   };
   const look = faceLook(id, side);
   const dark = plain(`dark${side}`, rgb(T.limb).multiplyScalar(0.5), 0.35, 0.5);
-  const mouth = plain(`mouth${side}`, side ? 0x10132e : 0x2e0808, 0.6);
+  const mouth = plain(`mouth${side}`, sided(side, 0x2e0808, 0x10132e), 0.6);
   const tongue = plain('tongue', 0xf0706c, 0.45);
   add(g, H.geometry, painted(side, 0));
 
@@ -440,7 +460,7 @@ export function makeFace(view: BugView, side: number): FaceParts {
       });
       add(socket, geo, eyeMaterial(side, id !== 'spider'), undefined, false);
       // (a thin dark rim it sits in)
-      add(socket, geo, plain(`rim${side}`, side ? 0x0a1230 : 0x2a0c08, 0.8), v3(0, 0, -e.r[2] * 0.12), false).scale.set(1.035, 1.03, 1.0);
+      add(socket, geo, plain(`rim${side}`, sided(side, 0x2a0c08, 0x0a1230), 0.8), v3(0, 0, -e.r[2] * 0.12), false).scale.set(1.035, 1.03, 1.0);
       if (!e.main) continue;
       // (shut: a lid over it all, a line curved up as when one laughs)
       const lid = new THREE.Group();
@@ -671,7 +691,7 @@ export function antBody(view: BugView, side: number): THREE.InstancedMesh[] {
   part('back', abdomen, () => along((t) => 0.54 * Math.sin(Math.PI * Math.min(1, 0.05 + t * 0.95)) ** 0.68 * (0.975 + 0.04 * frac(t * 5) ** 2), 1.32), v3(0, 0.07, -0.22), 17000, (p, c) => {
     tone(p.y, c);
     const t = frac((-p.z / 1.32) * 5);
-    c.lerp(rgb(side ? 0x040c26 : 0x1c0403), 0.85 * ss(0.78, 0.93, t) * ss(-0.3, 0.1, p.y) * (p.z < -1.2 ? 0 : 1));
+    c.lerp(rgb(sided(side, 0x1c0403, 0x040c26)), 0.85 * ss(0.78, 0.93, t) * ss(-0.3, 0.1, p.y) * (p.z < -1.2 ? 0 : 1));
   });
   return out;
 }
@@ -705,7 +725,7 @@ export function roachBack(view: BugView, side: number): () => void {
     q.fog = false;
     const dull = own((b) => b.fade);
     const t = f(fract(positionGeometry.z.div(-1.72).mul(7)));
-    const c = c3(mix(tint(side ? 0x14285a : 0x4a2208), tint(side ? 0x060e24 : 0x200803), f(smoothstep(0.5, 0.85, t))));
+    const c = c3(mix(tint(sided(side, 0x4a2208, 0x14285a)), tint(sided(side, 0x200803, 0x060e24)), f(smoothstep(0.5, 0.85, t))));
     q.colorNode = mix(c, ownColor((b) => b.fadeColor), dull.mul(0.7));
     q.normalNode = bumpMap(t, float(0.03));
     return q;
@@ -733,9 +753,9 @@ export function roachBack(view: BugView, side: number): () => void {
           const y = high * Math.sqrt(Math.max(0, 1 - a * a)) - 0.03 * ss(0.9, 1, v) * Math.sin(Math.PI * u) + rib - 0.008 * ss(0.045, 0.0, v) * Math.min(1, (1 - u) * 8) + (s > 0 ? 0.004 : 0) * ss(0.12, 0, v) * Math.min(1, (1 - u) * 8);
           pos.push(s * x, y, 0.2 - u * LONG);
           // (deep in the middle, nearly black along its edge and tail; fine dark veins)
-          c.copy(rgb(side ? 0x0a2a78 : 0x660b07));
-          c.lerp(rgb(side ? 0x040a22 : 0x1e0303), 0.95 * Math.max(ss(0.66, 0.97, v), ss(0.72, 1, u)));
-          c.lerp(rgb(side ? 0x040a22 : 0x1e0303), 0.5 * ss(0.8, 1, Math.cos(v * Math.PI * 2 * 6.5 + Math.PI)) + 0.8 * ss(0.035, 0.012, v));
+          c.copy(rgb(sided(side, 0x660b07, 0x0a2a78)));
+          c.lerp(rgb(sided(side, 0x1e0303, 0x040a22)), 0.95 * Math.max(ss(0.66, 0.97, v), ss(0.72, 1, u)));
+          c.lerp(rgb(sided(side, 0x1e0303, 0x040a22)), 0.5 * ss(0.8, 1, Math.cos(v * Math.PI * 2 * 6.5 + Math.PI)) + 0.8 * ss(0.035, 0.012, v));
           col.push(c.r, c.g, c.b);
           if (i < nu && k < nv) {
             const q = i * (nv + 1) + k;
@@ -803,11 +823,11 @@ export function roachBack(view: BugView, side: number): () => void {
       const x = pos.getX(i) / 0.6;
       const z = pos.getZ(i) / 0.46;
       const d = Math.hypot(x, z);
-      c.copy(rgb(side ? 0x0a2a78 : 0x700d08));
-      c.lerp(rgb(side ? 0xa8c4ec : 0xe8c08c), ss(0.8, 0.92, d));
+      c.copy(rgb(sided(side, 0x700d08, 0x0a2a78)));
+      c.lerp(rgb(sided(side, 0xe8c08c, 0xa8c4ec)), ss(0.8, 0.92, d));
       // (one soft dark mask, notched in front)
       const mask = Math.hypot(x * 0.95, (z + 0.1) * 1.35 - 0.22 * Math.exp(-((x / 0.16) ** 2)) * ss(-0.1, 0.4, z) * -1);
-      c.lerp(rgb(side ? 0x060c20 : 0x1c0604), 0.9 * ss(0.56, 0.42, mask));
+      c.lerp(rgb(sided(side, 0x1c0604, 0x060c20)), 0.9 * ss(0.56, 0.42, mask));
       arr.set([c.r, c.g, c.b], i * 3);
     }
     g.setAttribute('paint', new THREE.Float32BufferAttribute(arr, 3));
@@ -846,7 +866,7 @@ export function spiderBody(view: BugView, side: number): THREE.InstancedMesh[] {
           const t = p.z / s.z;
           const row = Math.abs(((((t + 1) * 2.2) % 1) + 1) % 1 - 0.5) * 2;
           const mark = ss(0.4, 0.14, Math.abs(p.x / s.x) + row * 0.2) * ss(0.3, 0.6, p.y / s.y) * ss(0.45, 0.75, 1 - row * 0.5);
-          c.lerp(rgb(side ? 0xd8e8ff : 0xffdca0), mark);
+          c.lerp(rgb(sided(side, 0xffdca0, 0xd8e8ff)), mark);
           c.lerp(rgb(T.deep), 0.45 * ss(0.75, 1, row) * ss(0.1, 0.5, p.y / s.y));
         },
         comb: (_p, _n, o) => o.set(0, -0.25, -1),

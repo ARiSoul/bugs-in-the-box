@@ -23,6 +23,8 @@ export interface Face {
 const PAINT = [
   { shell: 0xa8140c, deep: 0x3a0608, edge: 0xffa070, limb: 0x2a0c0c },
   { shell: 0x1f6fd0, deep: 0x06163c, edge: 0x7fd4ff, limb: 0x0c1830 },
+  { shell: 0x1e9a48, deep: 0x05280f, edge: 0x9cf0b0, limb: 0x0b2412 },
+  { shell: 0xd8960c, deep: 0x3a2404, edge: 0xffe08a, limb: 0x2c1c06 },
 ];
 
 interface Coat {

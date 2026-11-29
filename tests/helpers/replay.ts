@@ -12,18 +12,21 @@ import { groundDigest, matchDigest as digest } from '../../src/sim/digest';
  * game as it was (moving rules into the engine, say) must leave every digest as it was, tick for tick.
  */
 
-/** A match to replay: the map, its seed, the two sides' species and levels, how long. */
+/** A match to replay: the map, its seed, each side's species and level (two to four sides), how long. */
 export interface ReplayCase {
   readonly id: string;
   readonly scenario: string;
   readonly seed: number;
-  readonly species: readonly [string, string];
-  readonly levels: readonly [number, number];
+  readonly species: readonly string[];
+  readonly levels: readonly number[];
   readonly ticks: number;
   /** A smaller map than the scenario's own (cx, cy, cz chunks), to keep the test quick. */
   readonly size?: readonly [number, number, number];
   /** Which special each side takes (none: its first). */
-  readonly specials?: readonly [string | undefined, string | undefined];
+  readonly specials?: readonly (string | undefined)[];
+  /** Each side's bugs' classes (none: the plain ones), and how many bugs a side has (none: 3). */
+  readonly members?: readonly (readonly string[] | undefined)[];
+  readonly bugs?: number;
 }
 
 /** Ticks between two digests. */
@@ -37,6 +40,17 @@ export const CASES: readonly ReplayCase[] = [
   { id: 'microwave-spider-cockroach', scenario: 'microwave', seed: 2, species: ['spider', 'cockroach'], levels: [6, 6], ticks: 14400 },
   { id: 'car-ant-bee', scenario: 'car', seed: 9, species: ['ant', 'bee'], levels: [3, 9], ticks: 14400 },
   { id: 'desk-bee-honey-spider', scenario: 'desk', seed: 4, species: ['bee', 'spider'], levels: [5, 5], ticks: 14400, specials: ['honey-fall', undefined] },
+  // (four teams, every one on its own, with classes)
+  {
+    id: 'pc-four-classes',
+    scenario: 'pc-case',
+    seed: 6,
+    species: ['ant', 'spider', 'cockroach', 'bee'],
+    levels: [3, 3, 3, 3],
+    ticks: 14400,
+    bugs: 2,
+    members: [['soldier', 'scout'], ['hunter', 'jumper'], ['shield', 'flyer'], ['guard', 'drone']],
+  },
 ];
 
 /** Play a case; its digests (one every `EVERY` ticks, the ground's last). */
@@ -52,15 +66,12 @@ export function replay(c: ReplayCase): string[] {
   });
   const m = new Match(
     terrain,
-    [
-      { name: 'a', species: species[0], color: 0, size: 3, growth: computerGrowth(species[0].id, c.levels[0]), special: c.specials?.[0] },
-      { name: 'b', species: species[1], color: 0, size: 3, growth: computerGrowth(species[1].id, c.levels[1]), special: c.specials?.[1] },
-    ],
+    species.map((s, i) => ({ name: 'abcd'[i], species: s, color: 0, size: c.bugs ?? 3, growth: computerGrowth(s.id, c.levels[i]), special: c.specials?.[i], members: c.members?.[i] })),
     c.seed * 31,
     { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },
   );
   const skill = SKILLS.find((s) => s.id === 'normal') ?? SKILLS[1];
-  const brains = [new Brain(skill, c.seed * 2), new Brain(skill, c.seed * 2 + 1)];
+  const brains = species.map((_, i) => new Brain(skill, c.seed * 2 + i));
   const out: string[] = [];
   let events = '';
   for (let n = 1; n <= c.ticks && m.phase !== 'over'; n++) {

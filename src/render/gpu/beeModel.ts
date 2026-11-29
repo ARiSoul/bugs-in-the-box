@@ -23,6 +23,8 @@ const rgb = (c: number): THREE.Color => new THREE.Color(c);
 const TEAM = [
   { band: 0x1e130e, scarf: 0x9c0e08, edge: 0xffb27a, eye: 0x8a2214, wing: 0xffc9b4, fuzz: 0xe0402c },
   { band: 0x15151c, scarf: 0x2374e0, edge: 0x8fd6ff, eye: 0x164a9c, wing: 0xb8dcff, fuzz: 0x3a86ee },
+  { band: 0x121a14, scarf: 0x1f9a48, edge: 0x9cf0b0, eye: 0x166a30, wing: 0xc4f0d0, fuzz: 0x3ac46a },
+  { band: 0x1c160c, scarf: 0xd8960c, edge: 0xffe08a, eye: 0x8a5a08, wing: 0xffeab0, fuzz: 0xf0b020 },
 ];
 const GOLD = rgb(0xffc822);
 const DEEP = rgb(0xe0970c);

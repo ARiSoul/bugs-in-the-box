@@ -11,7 +11,7 @@ import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
 import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
-import { ANT, SPECIES, SPIDER, type BugSpecies } from './game/species';
+import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
 import { openData, type Collections } from './data';
@@ -66,15 +66,19 @@ import { isCode, type HoldWhy, type Inputs } from './net/protocol';
 import { OnlineBox, OnlineStatus, waitingBox } from './ui/online';
 import { keptOf, readKept, TuningPage } from './ui/tuning';
 import { RULE, TUNING } from './game/tuning';
+import { MAX_TEAMS, SIDES } from './game/sides';
 
-/** The two teams, each of one species (chosen in the menu, kept in the address as `?teams=ant,spider`). */
+/**
+ * The teams, from two to MAX_TEAMS, each of one species (chosen in the menu, kept in the address as
+ * `?teams=ant,spider,bee`: as many as are named). Every team is on its own.
+ */
 const PLURAL: Record<string, string> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Cockroaches', bee: 'Bees' };
-const picked: BugSpecies[] = [ANT, SPIDER];
+const picked: BugSpecies[] = [ANT, SPIDER, COCKROACH, BEE];
 /** Which special attack each team takes (`?specials=titan-lift,`; empty: its species' first). */
-const specials: [string, string] = ['', ''];
+const specials: string[] = ['', '', '', ''];
 /** Who plays each team: a player here ('human'), or the computer (a skill's id); `?players=human,normal`. */
-const players = ['human', 'normal'];
-let brains: (Brain | null)[] = [null, null];
+const players = ['human', 'normal', 'normal', 'normal'];
+let brains: (Brain | null)[] = [null, null, null, null];
 /** The computer whose turn it is, if any. */
 const brain = (): Brain | null => brains[match.activeUnit.team];
 /**
@@ -85,17 +89,19 @@ const notMine = (): boolean => brain() !== null || watching();
 /** Online, and the turn is the other player's. */
 const watching = (): boolean => online !== null && match.activeUnit.team !== online.seat;
 /** The rules: bugs per team, seconds per turn, how strong the wind is (`?size=3&turn=30&wind=1`). */
-const rules = { size: 3, seconds: 30, wind: 1 };
+const rules = { size: 3, seconds: 30, wind: 1, teams: 2 };
 /** No levels in this match (`?equal=1`). */
 let equal = false;
 /** The player's data: on this device first (IndexedDB), ready to sync with a server later (see `src/data`). */
 const data = await openData();
 keepKeysIn(data.settings);
 const profile = new Profile(data.cache);
-/** A side's level: the player's own with its species; the computer's is as high as its rival's. */
-function levelFor(side: number, species: readonly BugSpecies[], who: readonly string[]): number {
+/** A side's level: the player's own with its species; the computer's is as high as the highest player's in the match. */
+function levelFor(side: number, species: readonly BugSpecies[], who: readonly string[], count = rules.teams): number {
   if (who[side] === 'human') return profile.level(species[side].id).level;
-  return who[1 - side] === 'human' ? profile.level(species[1 - side].id).level : 1;
+  let most = 1;
+  for (let i = 0; i < count; i++) if (who[i] === 'human') most = Math.max(most, profile.level(species[i].id).level);
+  return most;
 }
 /** What a side brings to the match (none with no levels: then every special is open, and no passive). */
 function growthFor(side: number): Growth | undefined {
@@ -103,7 +109,7 @@ function growthFor(side: number): Growth | undefined {
   return players[side] === 'human' ? profile.growth(picked[side].id) : computerGrowth(picked[side].id, levelFor(side, picked, players));
 }
 /** Each team's bugs' classes (none: the plain ones). */
-const members: (string[] | undefined)[] = [undefined, undefined];
+const members: (string[] | undefined)[] = [undefined, undefined, undefined, undefined];
 /** A side's classes: as picked; a computer whose squad nobody changed takes a mix of its species' classes. */
 function membersFor(side: number): string[] | undefined {
   const m = members[side];
@@ -115,27 +121,28 @@ const teams = (): TeamSpec[] =>
   online
     ? // (online: the teams as the room has them, the same on both sides)
       online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, members: t.members, color: t.color, size: t.size, growth: t.growth }))
-    : [
-  { growth: growthFor(0), name: `Red ${PLURAL[picked[0].id]}`, species: picked[0], special: specials[0] || undefined, members: membersFor(0), color: 0xff6b5e, size: rules.size },
-  { growth: growthFor(1), name: `Blue ${PLURAL[picked[1].id]}`, species: picked[1], special: specials[1] || undefined, members: membersFor(1), color: 0x5fb0ff, size: rules.size },
-      ];
+    : Array.from({ length: rules.teams }, (_, i) => ({ growth: growthFor(i), name: `${SIDES[i].name} ${PLURAL[picked[i].id]}`, species: picked[i], special: specials[i] || undefined, members: membersFor(i), color: SIDES[i].color, size: rules.size }));
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const params = new URLSearchParams(location.search);
 const hooks = readHooks(params);
-(params.get('teams') ?? '').split(',').forEach((id, i) => {
-  const s = SPECIES.find((q) => q.id === id);
-  if (s && i < 2) picked[i] = s;
-});
+{
+  const named = (params.get('teams') ?? '').split(',').filter((id) => id !== '');
+  named.forEach((id, i) => {
+    const s = SPECIES.find((q) => q.id === id);
+    if (s && i < MAX_TEAMS) picked[i] = s;
+  });
+  if (named.length >= 2) rules.teams = Math.min(MAX_TEAMS, named.length);
+}
 (params.get('specials') ?? '').split(',').forEach((id, i) => {
-  if (i < 2) specials[i] = id;
+  if (i < MAX_TEAMS) specials[i] = id;
 });
 // (for testing, till the setup picks them: each team's bugs' classes, in order: `?classes=soldier.scout.worker,hunter`)
 (params.get('classes') ?? '').split(',').forEach((list, i) => {
-  if (i < 2 && list) members[i] = list.split('.');
+  if (i < MAX_TEAMS && list) members[i] = list.split('.');
 });
 (params.get('players') ?? '').split(',').forEach((id, i) => {
-  if (i < 2 && (id === 'human' || SKILLS.some((s) => s.id === id))) players[i] = id;
+  if (i < MAX_TEAMS && (id === 'human' || SKILLS.some((s) => s.id === id))) players[i] = id;
 });
 const ruleOf = (name: string, least: number, most: number, otherwise: number): number => {
   const v = params.get(name);
@@ -478,7 +485,7 @@ function newTeams(s: number, turns = 0): void {
   });
   bestHit = 0;
   minimap.touch();
-  reading.match = [0, 1].map(() => match.tuning.get(RULE.readMatch));
+  reading.match = match.teams.map(() => match.tuning.get(RULE.readMatch));
   reading.key = '';
   pauseReserve.left = match.tuning.get(RULE.pauseMatch);
   webViews.clear();
@@ -1082,9 +1089,9 @@ let bestHit = 0;
 const menuAt = new THREE.Vector3();
 const heroes = new Heroes(stage.menu);
 const flashEl = document.getElementById('flash') as HTMLElement;
-const choice: SetupChoice = { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], members: [members[0] ?? [], members[1] ?? []], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal };
+const choice: SetupChoice = { scenario: scenario.id, teams: rules.teams, species: [...picked], specials: [...specials], members: members.map((m) => m ?? []), players: [...players], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal };
 const setup = new SetupScreen(choice, {
-  level: (i) => levelFor(i, choice.species, choice.players),
+  level: (i) => levelFor(i, choice.species, choice.players, choice.teams),
   onSpeciesPage: (i) => speciesPage.open(choice.species[i].id),
   onMap: () => {
     menus.mapIn = 0.42;
@@ -1093,6 +1100,11 @@ const setup = new SetupScreen(choice, {
   },
   onSpecies: (i) => {
     heroes.set(i, choice.species[i]);
+  },
+  onTeams: (n) => {
+    heroes.count(n);
+    // (the new sides' fighters drop in; the others move apart)
+    for (let i = 0; i < n; i++) if (!heroes.has(i)) heroes.set(i, choice.species[i], 0.1);
   },
   onPlay: () => {
     menus.starting = 0;
@@ -1119,7 +1131,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
       scenario: sc.id,
       size: mapSize(sc),
       seed: choice.seed,
-      teams: [0, 1].map((i) => ({ name: `${i ? 'Blue' : 'Red'} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, color: i ? 0x5fb0ff : 0xff6b5e, size: choice.size, growth: grown(i) })),
+      teams: Array.from({ length: choice.teams }, (_, i) => ({ name: `${SIDES[i].name} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, color: SIDES[i].color, size: choice.size, growth: grown(i) })),
       rules: { turnSeconds: choice.seconds, wind: choice.wind },
       tuning: { version: tuning.version, changed: { ...tuning.changed }, hash: tuning.hash },
       fresh: true,
@@ -1192,7 +1204,7 @@ function openSetup(): void {
     menus.meshed = workers === null;
     newMatch(seed);
   }
-  Object.assign(choice, { scenario: scenario.id, species: [picked[0], picked[1]], specials: [specials[0], specials[1]], members: [members[0] ?? [], members[1] ?? []], players: [players[0], players[1]], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal });
+  Object.assign(choice, { scenario: scenario.id, teams: rules.teams, species: [...picked], specials: [...specials], members: members.map((m) => m ?? []), players: [...players], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal });
   menus.setup = true;
   menus.starting = -1;
   menus.mapIn = -1;
@@ -1209,24 +1221,24 @@ function openSetup(): void {
   menus.time = 0;
   heroes.stage.setMap(scenario.id);
   heroes.clear();
-  for (const i of [0, 1]) heroes.set(i, picked[i], 0.25 + i * 0.22);
+  heroes.count(rules.teams);
+  for (let i = 0; i < rules.teams; i++) heroes.set(i, picked[i], 0.25 + i * 0.22);
   setup.show();
 }
 /** The choice becomes the match. */
 function startMatch(): void {
-  picked[0] = choice.species[0];
-  picked[1] = choice.species[1];
-  specials[0] = choice.specials[0];
-  specials[1] = choice.specials[1];
-  members[0] = choice.members[0];
-  members[1] = choice.members[1];
-  players[0] = choice.players[0];
-  players[1] = choice.players[1];
+  for (let i = 0; i < MAX_TEAMS; i++) {
+    picked[i] = choice.species[i];
+    specials[i] = choice.specials[i];
+    members[i] = choice.members[i];
+    players[i] = choice.players[i];
+  }
+  rules.teams = choice.teams;
   rules.size = choice.size;
   rules.seconds = choice.seconds;
   rules.wind = choice.wind;
   equal = choice.equal;
-  params.set('teams', picked.map((q) => q.id).join());
+  params.set('teams', picked.slice(0, rules.teams).map((q) => q.id).join());
   if (specials.some((s) => s)) params.set('specials', specials.join());
   else params.delete('specials');
   params.set('players', players.join());
@@ -1285,11 +1297,12 @@ function openEnding(): void {
   document.body.classList.add('menu');
   stage.hud.visible = false;
   stage.menu.open.value = 1.4;
-  stage.menu.seam.value = match.winner < 0 ? 0 : match.winner ? -0.75 : 0.75;
+  stage.menu.seam.value = match.winner < 0 ? 0 : match.winner % 2 ? -0.75 : 0.75;
   stage.menu.show(true);
   heroes.stage.setMap(scenario.id);
   heroes.clear();
-  for (const i of [0, 1]) heroes.set(i, picked[i]);
+  heroes.count(match.teams.length);
+  for (let i = 0; i < match.teams.length; i++) heroes.set(i, picked[i]);
   if (match.winner >= 0) heroes.celebrate(match.winner);
 }
 function showEnding(): void {
@@ -1297,16 +1310,19 @@ function showEnding(): void {
   const left = w >= 0 ? match.teamAlive(w) : 0;
   const numbers: [number, string][] = [[left, left === 1 ? 'survivor' : 'survivors'], [match.turnNumber, match.turnNumber === 1 ? 'turn' : 'turns'], [bestHit, 'best hit']];
   // ---- what it was worth
-  const gains = [0, 1]
+  const gains = match.teams
+    .map((_, i) => i)
     .filter((i) => players[i] === 'human')
     .map((side) => {
-      const versus = players[1 - side];
+      // (who it played against: another player, if there was one; else the strongest computer)
+      const others = match.teams.map((_, i) => players[i]).filter((_, i) => i !== side);
+      const versus = others.includes('human') ? 'human' : others.reduce((a, b) => ((VERSUS[b] ?? 1) > (VERSUS[a] ?? 1) ? b : a), others[0] ?? 'normal');
       const got = worth(match.tally[side], w === side, versus);
       const { before, after } = profile.gain(picked[side].id, got.xp, equal ? null : match.bag[side]);
       const k = VERSUS[versus] ?? 1;
       return { side, species: picked[side].id, xp: got.xp, lines: got.lines, note: k < 1 ? `against the computer: ×${k}` : '', before, after };
     });
-  if (w >= 0) ending.show(`${match.teams[w].name.replace('Cockroaches', 'Roaches')} win`, w ? '#8ccaff' : '#ff7a68', numbers, gains);
+  if (w >= 0) ending.show(`${match.teams[w].name.replace('Cockroaches', 'Roaches')} win`, SIDES[w]?.css ?? '#ffb547', numbers, gains);
   else ending.show('Nobody left', '#ffb547', numbers, gains);
 }
 heroes.onLand = () => sound.play('land');
@@ -1900,13 +1916,14 @@ function playOnline(): void {
   const b = l.batch();
   if (b) o.client.send(b);
   for (; o.sentChecks < l.digests.length; o.sentChecks++) o.client.send({ t: 'check', tick: (o.sentChecks + 1) * EVERY, digest: l.digests[o.sentChecks] });
-  const other = 1 - o.seat;
-  const them = o.names[other] || 'the other player';
+  // (the other player whose turn it is; or, on its own turn, any other)
+  const other = l.own ? (o.seat === 0 ? 1 : 0) : match.activeUnit.team;
+  const them = o.names[other] || `the ${SIDES[other]?.name ?? 'other'} player`;
   const hold = o.held && !l.own ? `${them} ${o.held.why === 'reading' ? 'is reading' : 'paused'} · ${Math.max(0, Math.ceil((o.held.until - performance.now()) / 1000))} s left` : '';
   const mine = l.own && pauseMenu.open ? (pauseReserve.left > 0 ? ` · paused: ${Math.ceil(pauseReserve.left)} s left` : ' · no pause left: your turn goes on') : '';
   const turn = l.own ? `your turn${mine}` : !o.here[other] ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
   const off = o.desync >= 0 ? ` · out of step since tick ${o.desync}` : tuning.hash !== o.setup.tuning.hash ? ' · another version of the game' : '';
-  onlineStatus.show(`Room ${o.code} · ${o.names[0] || 'Red'} vs ${o.names[1] || 'Blue'} · ${turn}${off}`, off !== '' || !o.here[other]);
+  onlineStatus.show(`Room ${o.code} · ${o.setup.teams.map((_, i) => o.names[i] || SIDES[i].name).join(' vs ')} · ${turn}${off}`, off !== '' || !o.here[other]);
 }
 /** Time per frame for indexing the drawn ground of a new map (ms). */
 const INDEX_MS = 3;

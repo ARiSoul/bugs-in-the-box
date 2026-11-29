@@ -81,6 +81,9 @@ interface BugState {
 }
 
 /** What the match sounds like: reads the match and its events, never changes them. */
+/** Each side's turn and ready chimes, a step apart (a whole tone, a major third, a fifth). */
+const SIDE_PITCH = [1, 1.122, 1.26, 1.498];
+
 export class GameSounds {
   private bugs: BugState[] = [];
   private readonly flying = new Map<number, [number, number, number, boolean]>();
@@ -156,7 +159,7 @@ export class GameSounds {
     const { engine } = this;
     switch (e.type) {
       case 'turn':
-        engine.play('turn', { rate: match.units[e.unit].team === 0 ? 1 : 1.122 });
+        engine.play('turn', { rate: SIDE_PITCH[match.units[e.unit].team] ?? 1 });
         break;
       case 'fire': {
         const at = match.units[e.unit].bug;
@@ -352,7 +355,7 @@ export class GameSounds {
         engine.play('cracks', { at: e, scene: true });
         break;
       case 'skill':
-        engine.play('skillReady', { rate: e.team === 0 ? 1 : 1.122 });
+        engine.play('skillReady', { rate: SIDE_PITCH[e.team] ?? 1 });
         break;
       case 'ring':
         engine.play('ring', { at: e, scene: true, rate: 2 ** ([0, 2, 4, 7, 9][(match.flock?.taken ?? 1) - 1] / 12) });

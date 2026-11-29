@@ -18,13 +18,13 @@ interface Seat {
 }
 
 /**
- * A room: two seats, a match set up by who made it, and the match itself, simulated here too. The server takes each
+ * A room: a seat for each team (two to four), a match set up by who made it, and the match itself, simulated here too. The server takes each
  * batch of inputs only from the seat whose turn those ticks are, steps its own match with it, and passes it on; it
- * compares the clients' checkpoints with its own, and tells both when one went another way. One that comes back (with
+ * compares the clients' checkpoints with its own, and tells every seat when one went another way. One that comes back (with
  * its token) gets every input so far.
  */
 export class Room {
-  readonly seats: (Seat | null)[] = [null, null];
+  readonly seats: (Seat | null)[];
   lock: Lockstep | null = null;
   /** Checkpoints a client sent before the server got there: by tick, by seat. */
   private readonly early = new Map<number, Map<number, string>>();
@@ -36,7 +36,9 @@ export class Room {
   constructor(
     readonly code: string,
     private setup: MatchSetup,
-  ) {}
+  ) {
+    this.seats = setup.teams.map(() => null);
+  }
 
   get started(): boolean {
     return this.lock !== null;
@@ -82,14 +84,14 @@ export class Room {
     else if (m.t === 'hold') {
       const l = this.lock;
       if (l && m.why !== null && l.source !== seat) return peer?.send({ t: 'refused', why: 'not this seat\'s turn to hold' });
-      this.seats[1 - seat]?.peer?.send({ t: 'held', seat, why: m.why, left: m.left });
+      this.others(seat, { t: 'held', seat, why: m.why, left: m.left });
     }
     else if (m.t === 'leave') this.gone(peer as Peer);
   }
 
   private start(): void {
-    // (the second team plays with the growth its player brought with its species, unless the match has no levels)
-    const teams = this.setup.teams.map((t, i) => (i === 1 && t.growth !== undefined ? { ...t, growth: this.seats[1]?.growths?.[t.species] ?? { level: 1, passives: [], items: {} } } : t));
+    // (every team but the first plays with the growth its player brought with its species, unless the match has no levels)
+    const teams = this.setup.teams.map((t, i) => (i >= 1 && t.growth !== undefined ? { ...t, growth: this.seats[i]?.growths?.[t.species] ?? { level: 1, passives: [], items: {} } } : t));
     this.setup = { ...this.setup, teams };
     const { match } = setUp(this.setup);
     this.lock = new Lockstep(match, -1);
@@ -107,7 +109,7 @@ export class Room {
     if (!l) return peer?.send({ t: 'refused', why: 'the match has not started' });
     const { taken, why } = l.feed(seat, b);
     if (why) peer?.send({ t: 'refused', why });
-    if (taken) this.seats[1 - seat]?.peer?.send(taken);
+    if (taken) this.others(seat, taken);
     // (checkpoints that came before the server got there)
     for (const [tick, by] of this.early)
       if (tick <= l.tick) {
@@ -129,6 +131,11 @@ export class Room {
     if (ours === digest) return;
     if (this.desync < 0) this.desync = tick;
     for (const s of this.seats) s?.peer?.send({ t: 'desync', tick, seat });
+  }
+
+  /** To every seat but `seat`. */
+  private others(seat: number, m: ToClient): void {
+    for (const [k, s] of this.seats.entries()) if (k !== seat) s?.peer?.send(m);
   }
 
   private presence(): void {

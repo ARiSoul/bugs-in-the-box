@@ -180,6 +180,54 @@ describe('a room', () => {
   });
 });
 
+describe('a room of four', () => {
+  it('a seat each; the match starts with the fourth; all play the same as the server', () => {
+    const lobby = new Lobby();
+    const four: MatchSetup = {
+      ...SETUP,
+      teams: [
+        { name: 'Red', species: 'ant', color: 0, size: 1, growth: computerGrowth('ant', 1) },
+        { name: 'Blue', species: 'bee', color: 0, size: 1, growth: computerGrowth('bee', 1) },
+        { name: 'Green', species: 'spider', color: 0, size: 1, growth: computerGrowth('spider', 1) },
+        { name: 'Gold', species: 'cockroach', color: 0, size: 1, growth: computerGrowth('cockroach', 1) },
+      ],
+    };
+    const cs = ['Ana', 'Rui', 'Eva', 'Teo'].map((n) => new Client(lobby, n));
+    cs[0].say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: four });
+    cs[0].read();
+    for (const c of cs.slice(1)) {
+      expect(lobby.rooms.get(cs[0].code)?.started).toBe(false);
+      c.say({ t: 'join', protocol: PROTOCOL, code: cs[0].code, name: c.name, growths: { spider: computerGrowth('spider', 4) } });
+    }
+    for (const c of cs) c.read();
+    expect(cs.map((c) => c.seat)).toEqual([0, 1, 2, 3]);
+    const r = lobby.rooms.get(cs[0].code);
+    expect(r?.started).toBe(true);
+    // (each joiner's team plays with what its player brought)
+    expect(r?.lock?.match.teams[2].growth?.level).toBe(4);
+    // (a fifth is turned away)
+    const late = new Client(lobby, 'Ze');
+    late.say({ t: 'join', protocol: PROTOCOL, code: cs[0].code, name: 'Ze' });
+    expect(late.inbox.some((m) => m.t === 'error')).toBe(true);
+    for (let n = 0; n < 2400 * 4 && cs.some((c) => (c.lock?.tick ?? 0) < 2400); n++) {
+      for (const c of cs) c.read();
+      for (const c of cs) c.play(Math.max(0, Math.min(8, 2400 - (c.lock?.tick ?? 0))));
+    }
+    for (const c of cs) c.read();
+    const server = r?.lock as Lockstep;
+    for (const c of cs) {
+      expect(c.lock?.tick).toBe(2400);
+      expect(c.lock?.digests).toEqual(server.digests.slice(0, 40));
+      expect([c.desync, c.refused]).toEqual([-1, []]);
+    }
+    // (more than two teams had turns)
+    expect(cs[0].lock?.match.turnNumber).toBeGreaterThan(4);
+    // (a room is made for two to four teams only)
+    expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [...four.teams, four.teams[0]] } }))).toBe(null);
+    expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [four.teams[0]] } }))).toBe(null);
+  });
+});
+
 describe('holding the match', () => {
   it('a hold is read only as one: reading, paused, or none, with a time left', () => {
     expect(readToServer(JSON.stringify({ t: 'hold', why: 'reading', left: 12.5 }))).toEqual({ t: 'hold', why: 'reading', left: 12.5 });
