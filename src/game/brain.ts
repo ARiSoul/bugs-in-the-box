@@ -5,7 +5,7 @@ import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -282,7 +282,7 @@ export class Brain {
     WEAPONS.forEach((w, index) => {
       if (!match.canUse(u, index) || (w.sceneTicks > 0 && !this.specials)) return;
       // (not a shot: what builds, hides or digs is thought of on its own; a burrow, as a way somewhere)
-      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline') return;
+      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'dead' || w.kind === 'ward' || w.kind === 'glide') return;
       if (marked(w)) {
         for (const e of enemies) this.queue.push(() => this.tryMark(match, u, w, index, e));
       } else if (w.kind === 'flock') {
@@ -304,7 +304,8 @@ export class Brain {
   private enemies(match: Match, u: Unit): Unit[] {
     const b = u.bug;
     const d = (q: Unit): number => (q.bug.x - b.x) * (q.bug.x - b.x) + (q.bug.y - b.y) * (q.bug.y - b.y) + (q.bug.z - b.z) * (q.bug.z - b.z);
-    return match.units.filter((q) => q.team !== u.team && q.bug.alive && q.bug.health > 0).sort((p, q) => d(p) - d(q) || p.id - q.id);
+    // (one playing dead is passed by)
+    return match.units.filter((q) => q.team !== u.team && q.bug.alive && q.bug.health > 0 && !match.playingDead(q)).sort((p, q) => d(p) - d(q) || p.id - q.id);
   }
 
   /** The arc that takes time `part` (of what it may take) to the target: aim and charge it, and see where it goes. */
@@ -658,6 +659,41 @@ export class Brain {
     }
   }
 
+  /** Whether a glide this way would land it alive, nearer `e`: the match's own glide, played out on a copy (the wind as it is now). */
+  private glidesSafe(match: Match, u: Unit, w: Weapon, dx: number, dz: number, e: Unit): boolean {
+    const g = new Bug(u.bug.species);
+    g.copy(u.bug);
+    g.grounded = false;
+    g.vx = dx * w.maxSpeed;
+    g.vy = GLIDE_RISE;
+    g.vz = dz * w.maxSpeed;
+    step.move = step.turn = step.faceX = step.faceZ = 0;
+    step.jump = step.run = false;
+    const wx = match.windX;
+    const wz = match.windZ;
+    const ticks = Math.round((w.reach / w.maxSpeed) * 60);
+    for (let n = 0; n < ticks + 240 && g.alive; n++) {
+      if (n < ticks) {
+        g.vx = dx * w.maxSpeed + wx * w.windFactor;
+        g.vz = dz * w.maxSpeed + wz * w.windFactor;
+        g.vy += match.physics.gravity * (1 / 60) * (1 - GLIDE_PULL);
+        if (g.vy < -GLIDE_SINK) g.vy = -GLIDE_SINK;
+      }
+      g.step(match.field, step);
+      if (g.grounded && n > 3) break;
+    }
+    if (!g.alive || !g.grounded || g.ny < 0.3) return false;
+    const before = (e.bug.x - u.bug.x) * (e.bug.x - u.bug.x) + (e.bug.z - u.bug.z) * (e.bug.z - u.bug.z);
+    const after = (e.bug.x - g.x) * (e.bug.x - g.x) + (e.bug.z - g.z) * (e.bug.z - g.z);
+    return after < before - 100;
+  }
+
+  /** Whether it should play dead: it can, it is weak, and it has nothing good to shoot. */
+  private weakDead(match: Match, u: Unit, best: number): boolean {
+    const dead = WEAPONS.findIndex((w) => w.kind === 'dead');
+    return dead >= 0 && match.canUse(u, dead) && u.bug.grounded && u.web < 0 && u.bug.health < u.bug.maxHealth * 0.4 && best < GOOD;
+  }
+
   /** Before the shot: its class's skill, where it pays (a wall to mend; an enemy to mark). Once a turn. */
   private preSkill(match: Match, u: Unit): boolean {
     if (this.skilled) return false;
@@ -677,6 +713,23 @@ export class Brain {
           p.weapon = index;
           p.fx = dx / l;
           p.fz = dz / l;
+        }
+      }
+      // (a shield: it guards the ally nearest it, if there is one)
+      if (w.kind === 'ward' && match.wardOf(u, w)) p.weapon = index;
+      // (far from every enemy: a glide towards the nearest, where it would land on its feet, not off the map)
+      if (w.kind === 'glide' && b.grounded) {
+        const e = this.enemies(match, u)[0];
+        const dx = e ? e.bug.x - b.x : 0;
+        const dz = e ? e.bug.z - b.z : 0;
+        const l = Math.sqrt(dx * dx + dz * dz);
+        const q: Plan = { ...p };
+        if (e && l > 40 && toAim(b, (dx / l) * 0.95, 0.3, (dz / l) * 0.95, q) && this.glidesSafe(match, u, w, dx / l, dz / l, e)) {
+          p.weapon = index;
+          p.fx = q.fx;
+          p.fz = q.fz;
+          p.aimH = q.aimH;
+          p.aimV = q.aimV;
         }
       }
       // (far from every enemy: a dragline up and towards the nearest, if it holds somewhere nearer it)
@@ -771,6 +824,11 @@ export class Brain {
       // (a gale loaded and taken, and nobody in its reach from here: it looks for a place that brings one in, once)
       const sp = match.specialOf(u);
       const galeIdle = sp >= 0 && this.specials && match.arsenal[sp].kind === 'gale' && match.canUse(u, sp) && !this.plans.some((p) => p.weapon === sp) && this.walks === 0;
+      // (weak, nothing good from here: it plays dead where it is, if it can, rather than go looking)
+      if (this.weakDead(match, u, best ? best.score : 0)) {
+        this.choose(match, u);
+        return;
+      }
       if ((!best || best.score < GOOD || galeIdle) && this.walks < WALKS && match.turnTicks > HURRY && u.web < 0) {
         this.seekSpots(match, u);
         return;
@@ -795,6 +853,12 @@ export class Brain {
     }
     this.state = 'aim';
     this.timer = HOLD_TICKS;
+    // (weak, and nothing good to shoot: it plays dead, if it can)
+    if (this.weakDead(match, u, best ? best.score : 0)) {
+      this.plan = { weapon: WEAPONS.findIndex((w) => w.kind === 'dead'), fx: u.bug.fx, fz: u.bug.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: 0, target: -1, mark: null };
+      this.tuned = true;
+      return;
+    }
     const cover = this.shelter(match, u, best ? best.score : 0);
     if (cover) {
       this.plan = cover;
@@ -1201,12 +1265,13 @@ export class Brain {
     if (!this.tuned) {
       this.tuned = true;
       this.timer = 8;
-      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'melee' && w.kind !== 'pounce') this.tune(match, u, w, p);
+      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'melee' && w.kind !== 'pounce' && w.kind !== 'dead') this.tune(match, u, w, p);
       return;
     }
     o.fire = true;
     // (what goes on with the turn: from where it is, then)
-    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline') this.state = 'flown';
+    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide') this.state = 'flown';
+    else if (w.kind === 'dead') this.state = 'done';
     else if (w.kind === 'flock') this.state = 'done';
     else if (w.kind === 'shelter') {
       // (no room for it here: a shot, then)

@@ -31,9 +31,12 @@ export interface ClassDef {
  * - `spare-burst`: its team has one more Burst;
  * - `wide-webs`: its webs are wider (RULE.wideWebs);
  * - `venom`: an enemy it hurts loses health as its next turns start (RULE.venom, RULE.venomTurns; never the last point);
- * - `clinging`: blasts throw it less far (RULE.clinging).
+ * - `clinging`: blasts throw it less far (RULE.clinging);
+ * - `scavenger`: a box it opens heals it too (RULE.scavenger);
+ * - `heavy`: gales do not move it, and blasts throw it less far (RULE.heavy);
+ * - `soft-landing`: falls hurt it less (RULE.softLanding).
  */
-export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst' | 'wide-webs' | 'venom' | 'clinging';
+export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst' | 'wide-webs' | 'venom' | 'clinging' | 'scavenger' | 'heavy' | 'soft-landing';
 
 /** What a perk does, in a line (the setup, the HUD). */
 export const PERK_TEXT: Readonly<Record<Perk, string>> = {
@@ -44,6 +47,9 @@ export const PERK_TEXT: Readonly<Record<Perk, string>> = {
   'wide-webs': 'its webs are a quarter wider',
   venom: 'who it hurts loses 4 as its next 2 turns start',
   clinging: 'blasts throw it half as far',
+  scavenger: 'a box it opens heals it 10',
+  heavy: 'gales do not move it; blasts throw it a fifth less far',
+  'soft-landing': 'falls hurt it half',
 };
 
 const c = (o: ClassDef): ClassDef => Object.freeze(o);
@@ -57,9 +63,9 @@ export const CLASSES: readonly ClassDef[] = [
   c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'web-bow', skill: 'pounce', perks: ['venom'], look: { scale: 1.05 } }),
   c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], skill: 'dragline', perks: ['clinging'], look: { scale: 0.9 } }),
 
-  c({ id: 'scuttler', species: 'cockroach', name: 'Scuttler', about: 'Everywhere at once.', modifiers: [] }),
-  c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', look: { scale: 1.1 } }),
-  c({ id: 'flyer', species: 'cockroach', name: 'Flyer', about: 'Wings that beat a gale.', modifiers: [{ attr: 'jump', mul: 1.12 }, { attr: 'speed', mul: 1.08 }, { attr: 'health', add: -8 }], special: 'wing-storm', look: { scale: 0.95 } }),
+  c({ id: 'scuttler', species: 'cockroach', name: 'Scuttler', about: 'Everywhere at once.', modifiers: [], skill: 'play-dead', perks: ['scavenger'] }),
+  c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', skill: 'bodyguard', perks: ['heavy'], look: { scale: 1.1 } }),
+  c({ id: 'flyer', species: 'cockroach', name: 'Flyer', about: 'Wings that beat a gale.', modifiers: [{ attr: 'jump', mul: 1.12 }, { attr: 'speed', mul: 1.08 }, { attr: 'health', add: -8 }], special: 'wing-storm', skill: 'glide', perks: ['soft-landing'], look: { scale: 0.95 } }),
 
   c({ id: 'forager', species: 'bee', name: 'Forager', about: 'Out in the field all day.', modifiers: [] }),
   c({ id: 'guard', species: 'bee', name: 'Guard', about: 'Stands at the hive door: tougher, stings harder.', modifiers: [{ attr: 'health', add: 10 }, { attr: 'damage', mul: 1.08 }, { attr: 'breath', mul: 0.85 }], special: 'honey-fall', look: { scale: 1.08 } }),

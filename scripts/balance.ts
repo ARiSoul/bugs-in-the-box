@@ -93,7 +93,7 @@ for (const sc of SCENARIOS) {
               if (shot && m.units[e.unit].team !== unit.team) weapons[shot].kills++;
             } else if (e.type === 'burst') bursts[m.phase === 'aim' ? 0 : 1]++;
             else if (e.type === 'burrow') dug++;
-            else if (e.type === 'mend' || e.type === 'scent' || e.type === 'grip' || e.type === 'wire' || e.type === 'pounce' || e.type === 'dragline') (byClass[classKey(unit)] ??= { harm: 0, skills: 0 }).skills++;
+            else if (e.type === 'mend' || e.type === 'scent' || e.type === 'grip' || e.type === 'wire' || e.type === 'pounce' || e.type === 'dragline' || (e.type === 'playDead' && e.on) || (e.type === 'bodyguard' && !e.took) || (e.type === 'glide' && e.on)) (byClass[classKey(unit)] ??= { harm: 0, skills: 0 }).skills++;
             else if (e.type === 'built') built[e.weapon] = (built[e.weapon] ?? 0) + 1;
             else if (e.type === 'turn') {
               turns++;

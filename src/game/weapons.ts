@@ -48,7 +48,13 @@ export type WeaponKind =
   /** The bug leaps onto an enemy before it and bites it. Ends the turn. */
   | 'pounce'
   /** A thread shot at what the aim points to: the bug pulls itself there, and holds on. The turn goes on. */
-  | 'dragline';
+  | 'dragline'
+  /** The bug lies on its back till its next turn, instead of a shot: nobody aims at it, and the first blow hurts half. */
+  | 'dead'
+  /** The ally nearest it (within `reach`): the first blow on it till the bug's next turn is taken by the bug instead. The turn goes on. */
+  | 'ward'
+  /** The bug opens its wings and glides along its aim, slowly, carried by the wind; it lands softly. The turn goes on. */
+  | 'glide';
 
 export interface Weapon {
   readonly id: string;
@@ -389,7 +395,16 @@ export const POUNCE: Weapon = { ...BASE, id: 'pounce', name: 'Pounce', kind: 'po
 /** The jumper spider's skill: a thread to the wall or ceiling its aim points to (within `reach`); it pulls itself there. */
 export const DRAGLINE: Weapon = { ...BASE, id: 'dragline', name: 'Dragline', kind: 'dragline', species: 'spider', cls: 'jumper', found: true, start: 3, alone: true, reach: 25, color: 0xe2e6ea };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE];
+/** The scuttler cockroach's skill: it plays dead till its next turn. Twice a match for each scuttler; ends the turn. */
+export const PLAY_DEAD: Weapon = { ...BASE, id: 'play-dead', name: 'Play Dead', kind: 'dead', species: 'cockroach', cls: 'scuttler', found: true, start: 2, alone: true, color: 0x8a5a3a };
+
+/** The shield cockroach's skill: it guards the ally nearest it (within `reach`), taking the first blow on it. Twice a match for each shield, once a turn. */
+export const BODYGUARD: Weapon = { ...BASE, id: 'bodyguard', name: 'Bodyguard', kind: 'ward', species: 'cockroach', cls: 'shield', found: true, start: 2, alone: true, reach: 6, color: 0x7fc8ff };
+
+/** The flyer cockroach's skill: a long, slow glide along its aim (up to about `reach`), carried by the wind. Three a match for each flyer, once a turn. */
+export const GLIDE: Weapon = { ...BASE, id: 'glide', name: 'Glide', kind: 'glide', species: 'cockroach', cls: 'flyer', found: true, start: 3, alone: true, reach: 30, maxSpeed: 12, windFactor: 0.8, color: 0xc9a27a };
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

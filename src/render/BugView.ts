@@ -107,6 +107,10 @@ export class BugView {
   /** It fights off a swarm, sinking under it (0..1); it tumbles, its legs thrown up (0..1). */
   struggle = 0;
   tumble = 0;
+  /** It plays dead: on its back (1), its legs curled up and twitching; eased in and out. */
+  onBack = 0;
+  private backNow = 0;
+  private readonly backUp = new THREE.Vector3();
   /** A blow lands: it glows white (1), fading over FLASH seconds. */
   flash = 0;
   /** Set in caramel (0..1): it takes a dark amber, its shape kept. */
@@ -434,6 +438,16 @@ export class BugView {
       this.roll.setFromEuler(this.wild.set(0.42 * this.tumble * Math.sin(this.fight * 5), 0.5 * this.tumble, 0.5 * this.tumble * Math.cos(this.fight * 4)));
       this.root.quaternion.multiply(this.roll);
       for (const leg of this.legs) leg.pivot.rotation.z += leg.side * (0.75 + 0.3 * Math.sin(this.fight * 21 + leg.offset)) * this.tumble;
+    }
+    this.backNow += (this.onBack - this.backNow) * Math.min(1, dt * 7);
+    if (this.backNow > 0.01) {
+      // (rolled over its side, raised a little so its back rests on the ground; legs folded in, now and then a twitch)
+      const k = this.backNow * this.backNow * (3 - 2 * this.backNow);
+      this.roll.setFromEuler(this.wild.set(0, 0, Math.PI * k));
+      this.root.quaternion.multiply(this.roll);
+      this.root.position.addScaledVector(this.backUp.set(bug.nx, bug.ny, bug.nz), bug.species.radius * 0.55 * k);
+      const twitch = Math.max(0, Math.sin(this.fight * 2.3)) ** 12;
+      for (const leg of this.legs) leg.pivot.rotation.z -= leg.side * (0.9 + 0.35 * twitch * Math.sin(this.fight * 40 + leg.offset)) * k;
     }
     if (this.flash > 0 || this.flashing) this.glow(dt);
     if (this.amber > 0 || this.amberNow > 0.001) this.caramel(dt);

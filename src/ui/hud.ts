@@ -361,7 +361,13 @@ export class Hud {
                 ? ((q) => (q ? `<b>${sw.name}</b> fire: it leaps onto ${q.name} and bites` : `<b>${sw.name}</b> turn to face an enemy, no further than ${sw.reach}, nothing between`))(match.pounceTarget(u, sw))
                 : sw.kind === 'dragline'
                   ? ((p) => (p ? `<b>${sw.name}</b> fire: it pulls itself to where it aims (${Math.round(Math.hypot(p[0] - u.bug.x, p[1] - u.bug.y, p[2] - u.bug.z))} units) and holds on` : `<b>${sw.name}</b> aim at a wall or ceiling, no further than ${sw.reach}`))(match.draglineAt(u, sw)) + `${left} · the turn goes on`
-                  : '';
+                  : sw.kind === 'dead'
+                    ? `<b>${sw.name}</b> fire: it lies on its back till its next turn, instead of a shot; nobody aims at it, the first blow takes half${left}`
+                    : sw.kind === 'ward'
+                      ? ((q) => (q ? `<b>${sw.name}</b> fire: it guards ${q.name}; the first blow on it till your next turn hits the shield` : `<b>${sw.name}</b> no ally near it (up to ${sw.reach})`))(match.wardOf(u, sw)) + `${left} · the turn goes on`
+                      : sw.kind === 'glide'
+                        ? `<b>${sw.name}</b> ${match.glideWay(u) ? 'fire: it glides along your aim, slowly, carried by the wind' : 'aim along, not straight up'}${left} · the turn goes on`
+                        : '';
     let aim = computer
       ? ''
       : gale

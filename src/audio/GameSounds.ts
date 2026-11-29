@@ -296,6 +296,16 @@ export class GameSounds {
         engine.play('thread', { at: match.units[e.unit].bug, rate: 1.6, level: 1.2 });
         engine.play('spit', { at: match.units[e.unit].bug, rate: 1.4, level: 0.6 });
         break;
+      case 'playDead':
+        if (e.on) engine.play('cloth', { at: match.units[e.unit].bug, rate: 0.5, level: 0.9 });
+        break;
+      case 'bodyguard':
+        if (e.took) engine.play('shellCrack', { at: match.units[e.unit].bug, rate: 0.9, level: 1 });
+        else engine.play('shellCrack', { at: match.units[e.unit].bug, rate: 1.4, level: 0.5 });
+        break;
+      case 'glide':
+        if (e.on) engine.play('wings', { at: match.units[e.unit].bug, rate: 0.8, level: 0.8 });
+        break;
       case 'venom':
         engine.play('spit', { at: match.units[e.unit].bug, rate: 0.55, level: 0.7 });
         break;

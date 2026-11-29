@@ -19,7 +19,7 @@ Turn-based 3D artillery game in the browser. Bugs (ants, spiders, cockroaches, b
 - **Levels**: each species grows with play (ten levels, passives to learn, the second special unlocked at level 3).
 - **A computer opponent** at three levels (easy, normal, hard), which uses everything a player can.
 - **Online play**: rooms by a code or a link, matches in lockstep (only the inputs travel), checked by the server.
-- **Settings**: every number the game is tuned by (109 of them: weapons, species, passives, rules, physics) on a page, for testing and balance.
+- **Settings**: every number the game is tuned by (113 of them: weapons, species, passives, rules, physics) on a page, for testing and balance.
 
 ## Getting started
 

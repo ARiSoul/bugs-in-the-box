@@ -16,7 +16,7 @@ import { classOf, classSpecial, hasPerk } from './classes';
 import { BURN_HURTS, HONEY_TURNS, HONEY_WIDE, reaction, SMOTHERED, tagsOf } from './reactions';
 import { LEVELS, levelAt, passive, type Growth, type Tally } from './progress';
 import { BOX, ITEM_KINDS, Items, type Item, type ItemKind } from './items';
-import { CATCHES, DUD, hasWeapon, POUNCE, TRIPWIRE, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
+import { CATCHES, DUD, GLIDE, hasWeapon, POUNCE, TRIPWIRE, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
 
 /**
  * One match: teams of bugs taking turns on a destructible map. Pure and deterministic like Bug:
@@ -256,6 +256,12 @@ export type MatchEvent =
   | { type: 'pounceHit'; unit: number; target: number }
   /** A thread shot to a spot: the bug pulls itself there. */
   | { type: 'dragline'; unit: number; x: number; y: number; z: number }
+  /** A scuttler lies on its back (on), or gets up (off). */
+  | { type: 'playDead'; unit: number; on: boolean }
+  /** A shield guards an ally (`ward`); took a blow for it (`took`). */
+  | { type: 'bodyguard'; unit: number; ward: number; took: boolean }
+  /** A flyer opens its wings and glides (on), or lands (off). */
+  | { type: 'glide'; unit: number; on: boolean }
   /** Venom took this much from a unit as its turn started. */
   | { type: 'venom'; unit: number; amount: number }
   /** A scent is gone: its blow was struck, or its time ran out. */
@@ -471,6 +477,10 @@ const GALE_TAGS: readonly Tag[] = ['air'];
 const GRIP_TAGS: readonly Tag[] = ['alive'];
 /** How fast a spider is drawn along its dragline (units/s). */
 const REEL_SPEED = 26;
+/** A glide: how fast it rises as it sets out, how much of gravity still pulls it, how fast it sinks at most (units/s). */
+export const GLIDE_RISE = 5;
+export const GLIDE_PULL = 0.2;
+export const GLIDE_SINK = 1.6;
 /** How far before a weaver's front its tripwire runs across. */
 const WIRE_AHEAD = 2.5;
 /** How long after a grip the camera stays on the bug thrown. */
@@ -563,6 +573,12 @@ export class Match {
   readonly venoms: { unit: number; team: number; turns: number }[] = [];
   /** A hunter in its leap (null: none). */
   pouncing: { unit: number; target: number; ticks: number } | null = null;
+  /** Cockroaches playing dead (unit ids), and whether each still has its first blow halved. */
+  readonly dead = new Map<number, boolean>();
+  /** Shields and whom each guards (shield id to ward id), till the shield's next turn. */
+  readonly wards = new Map<number, number>();
+  /** A flyer gliding (null: none): its way (level, unit), how many ticks it may still glide. */
+  gliding: { unit: number; dx: number; dz: number; ticks: number } | null = null;
   /** A spider pulling itself along its dragline (null: none). */
   reeling: { unit: number; x: number; y: number; z: number; ticks: number; went: number } | null = null;
   /** Enemies marked by scent: by which team, for how many more turns (of any team). */
@@ -894,6 +910,7 @@ export class Match {
     }
 
     if (this.reeling) this.reelTick(this.reeling);
+    if (this.gliding) this.glideTick(this.gliding);
     if (this.wires.length > 0 && this.phase === 'aim') this.trip(unit);
     this.holdInWebs(unit, move);
     if (unit.web >= 0 && move.jump) {
@@ -914,7 +931,7 @@ export class Match {
       if (b.justLanded && this.soft.delete(u.id)) {
         // (it meant to)
         b.floating = 0;
-      } else if (b.justLanded && b.lastImpact > this.tuning.get(RULE.fallSafe) && !this.passive(u.team, 'light-feet')) this.damage(u, Math.round((b.lastImpact - this.tuning.get(RULE.fallSafe)) * this.tuning.get(RULE.fallDamage)));
+      } else if (b.justLanded && b.lastImpact > this.tuning.get(RULE.fallSafe) && !this.passive(u.team, 'light-feet')) this.damage(u, Math.round((b.lastImpact - this.tuning.get(RULE.fallSafe)) * this.tuning.get(RULE.fallDamage) * (hasPerk(u.cls, 'soft-landing') ? this.tuning.get(RULE.softLanding) : 1)));
       if (!b.alive && !u.dead) this.announceDeath(u);
       // (its hold is gone: so is its shelter)
       else if (u.cover && !b.grounded && b.airTicks > 6) this.bare(u, true);
@@ -1067,6 +1084,18 @@ export class Match {
     }
     if (fireDown && w.kind === 'dragline') {
       this.dragline(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'ward') {
+      this.ward(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'glide') {
+      this.glide(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'dead') {
+      this.playDead(unit, w);
       return IDLE;
     }
     if (fireDown && w.kind === 'pounce' && !this.pounceTarget(unit, w)) {
@@ -2051,7 +2080,7 @@ export class Match {
       if (!q.bug.alive) continue;
       this.events.push({ type: 'galeHit', unit: q.id, vx: g.vx, vy: g.vy, vz: g.vz });
       this.struck(q, g.damage, GALE_TAGS);
-      if (q.bug.alive) q.bug.push(g.vx, g.vy, g.vz);
+      if (q.bug.alive && !hasPerk(q.cls, 'heavy')) q.bug.push(g.vx, g.vy, g.vz);
     }
   }
 
@@ -2458,6 +2487,104 @@ export class Match {
     b.vz = dz * v * 1.12;
   }
 
+  /** Whether a unit lies playing dead (nobody aims at it). */
+  playingDead(u: Unit): boolean {
+    return this.dead.has(u.id);
+  }
+
+  /** A scuttler plays dead till its next turn, instead of a shot. */
+  private playDead(u: Unit, w: Weapon): void {
+    if (!u.bug.grounded || u.web >= 0) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: u.web >= 0 ? 'held: it cannot' : 'only on the ground' });
+      return;
+    }
+    this.use(u, abilityAt(weaponIndex(w)));
+    this.dead.set(u.id, true);
+    this.events.push({ type: 'playDead', unit: u.id, on: true });
+    this.events.push({ type: 'fire', unit: u.id, weapon: w.id });
+    this.phase = 'flight';
+    this.retreatTicks = 0;
+    this.lingerTicks = HIDE_TICKS;
+  }
+
+  /** The ally a bodyguard of `u`'s would guard: the nearest, within its reach (null: none). */
+  wardOf(u: Unit, w: Weapon): Unit | null {
+    let best: Unit | null = null;
+    let bd = w.reach * w.reach;
+    for (const q of this.units) {
+      if (q === u || q.team !== u.team || !q.bug.alive) continue;
+      const dx = q.bug.x - u.bug.x;
+      const dy = q.bug.y - u.bug.y;
+      const dz = q.bug.z - u.bug.z;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d <= bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  /** A shield guards the ally nearest it till its next turn. The turn goes on. */
+  private ward(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const q = this.spentThisTurn(a) || !u.bug.alive ? null : this.wardOf(u, w);
+    if (!q) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : `no ally near it (up to ${w.reach})` });
+      return;
+    }
+    this.use(u, a);
+    this.wards.set(u.id, q.id);
+    this.events.push({ type: 'bodyguard', unit: u.id, ward: q.id, took: false });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** The way a glide of `u`'s would go: along its aim, on the level (null: it aims straight up or down). */
+  glideWay(u: Unit): [number, number] | null {
+    const [dx, , dz] = this.aimDirection(u, aimed);
+    const l = Math.sqrt(dx * dx + dz * dz);
+    return l < 0.2 ? null : [dx / l, dz / l];
+  }
+
+  /** A flyer opens its wings and glides along its aim. The turn goes on. */
+  private glide(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const way = this.spentThisTurn(a) || u.web >= 0 || !u.bug.alive ? null : this.glideWay(u);
+    if (!way) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : u.web >= 0 ? 'held: it cannot' : 'aim along, not straight up' });
+      return;
+    }
+    this.use(u, a);
+    const b = u.bug;
+    b.grounded = false;
+    b.thread = false;
+    b.flying = false;
+    b.vx = way[0] * w.maxSpeed;
+    b.vy = GLIDE_RISE;
+    b.vz = way[1] * w.maxSpeed;
+    this.soft.add(u.id);
+    this.gliding = { unit: u.id, dx: way[0], dz: way[1], ticks: Math.round((w.reach / w.maxSpeed) * TICK_RATE) };
+    this.events.push({ type: 'glide', unit: u.id, on: true });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** A tick of a glide: along its way at its speed, the wind carrying it, sinking slowly; it ends as it lands (or its time runs out: it just falls). */
+  private glideTick(g: { unit: number; dx: number; dz: number; ticks: number }): void {
+    const u = this.units[g.unit];
+    const b = u.bug;
+    if (!b.alive || (b.grounded && b.airTicks === 0) || --g.ticks <= 0) {
+      this.gliding = null;
+      this.events.push({ type: 'glide', unit: u.id, on: false });
+      return;
+    }
+    const w = GLIDE;
+    b.vx = g.dx * w.maxSpeed + this.windX * w.windFactor;
+    b.vz = g.dz * w.maxSpeed + this.windZ * w.windFactor;
+    // (it sinks slowly: gravity hardly pulls it)
+    b.vy += this.physics.gravity * DT * (1 - GLIDE_PULL);
+    if (b.vy < -GLIDE_SINK) b.vy = -GLIDE_SINK;
+  }
+
   /** Venom in a unit whose turn starts: it loses some (never its last point). */
   private venomBite(u: Unit): void {
     const k = this.venoms.findIndex((v) => v.unit === u.id);
@@ -2823,6 +2950,9 @@ export class Match {
         }
         this.reeling = null;
         this.pouncing = null;
+        this.gliding = null;
+        if (this.dead.delete(u.id)) this.events.push({ type: 'playDead', unit: u.id, on: false });
+        this.wards.delete(u.id);
         this.venomBite(u);
         this.retreatTicks = 0;
         this.charging = false;
@@ -3534,7 +3664,7 @@ export class Match {
       // (a swarm's hit does not throw as hard as it hurts)
       // (it sits tight in its shelter)
       if (u.cover) continue;
-      const speed = this.tuning.get(RULE.knockback) * f * (Math.min(60, w.damage) / 45) * (hasPerk(u.cls, 'clinging') ? this.tuning.get(RULE.clinging) : 1);
+      const speed = this.tuning.get(RULE.knockback) * f * (Math.min(60, w.damage) / 45) * (hasPerk(u.cls, 'clinging') ? this.tuning.get(RULE.clinging) : 1) * (hasPerk(u.cls, 'heavy') ? this.tuning.get(RULE.heavy) : 1);
       b.push(kx * speed, ky * speed, kz * speed);
     }
     if (w.arcs > 0) this.arc(x, y, z, w);
@@ -3597,6 +3727,7 @@ export class Match {
     const e = { type: 'open' as const, unit: u.id, kind: it.kind, x: it.x, y: it.y, z: it.z, id: it.id, gain: 0, kept };
     this.events.push(e);
     this.triggers.emit('boxOpen', { unit: u.id, kind: it.kind });
+    if (hasPerk(u.cls, 'scavenger')) this.heal(u, this.tuning.get(RULE.scavenger));
     if (kept) this.bag[u.team][it.kind] = (this.bag[u.team][it.kind] ?? 0) + 1;
     else e.gain = this.effect(u, it.kind, it.x, it.y, it.z);
   }
@@ -3715,6 +3846,22 @@ export class Match {
    */
   private struck(u: Unit, amount: number, by: readonly Tag[]): void {
     if (!u.bug.alive) return;
+    // (guarded: the first blow on it goes to its shield, if the shield still stands)
+    if (amount > 0)
+      for (const [s, ward] of this.wards) {
+        if (ward !== u.id) continue;
+        this.wards.delete(s);
+        const shield = this.units[s];
+        if (!shield.bug.alive) break;
+        this.events.push({ type: 'bodyguard', unit: s, ward, took: true });
+        this.struck(shield, amount, by);
+        return;
+      }
+    if (amount > 0 && this.dead.get(u.id) === true) {
+      this.dead.set(u.id, false);
+      amount = Math.round(amount * this.tuning.get(RULE.playDead));
+      this.events.push({ type: 'reacted', unit: u.id, word: 'played dead' });
+    }
     const said = (word: string): void => {
       this.events.push({ type: 'reacted', unit: u.id, word });
     };

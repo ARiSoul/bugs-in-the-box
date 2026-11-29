@@ -56,6 +56,12 @@ export const ARMS: Record<string, string> = {
   pounce: '<path fill="none" stroke="currentColor" stroke-width="2.6" stroke-dasharray="3 4" stroke-linecap="round" d="M3 42Q10 10 26 12"/><circle fill="currentColor" cx="33" cy="20" r="8"/><circle fill="currentColor" cx="41" cy="27" r="4.5"/><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M28 14l-6-7M31 12l-2-9M37 14l3-9M27 24l-7 5M30 27l-3 8M36 28l1 9"/><path fill="var(--b)" d="M42 29l3 4-4-1z"/>',
   // a thread up to a ceiling, a spider drawn up it
   dragline: '<path fill="currentColor" d="M2 3h44v6H2z"/><path fill="none" stroke="currentColor" stroke-width="2" d="M30 9L18 30"/><circle fill="currentColor" cx="16" cy="34" r="7"/><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M10 30l-6-3M10 35l-7 2M12 40l-4 5M20 40l3 5M22 35l6 2M21 29l5-4"/><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M34 20l4-6 4 6"/>',
+  // a cockroach on its back, its legs curled up
+  'play-dead': '<ellipse fill="currentColor" cx="24" cy="32" rx="18" ry="9"/><circle fill="currentColor" cx="41" cy="31" r="5"/><path fill="none" stroke="currentColor" stroke-width="2.8" stroke-linecap="round" d="M14 24q-2-8 3-10M22 23q0-9 5-10M30 24q2-8 7-8M18 24q-6-6-2-12"/><path fill="none" stroke="var(--b)" stroke-width="2" d="M10 33h28"/>',
+  // a big shell before a small bug
+  bodyguard: '<path fill="currentColor" d="M6 40Q6 8 26 6q16 2 16 34z"/><path fill="none" stroke="var(--b)" stroke-width="2.4" d="M24 8v32M12 22h26"/><circle fill="currentColor" cx="42" cy="42" r="4" opacity=".7"/>',
+  // open wings over a long, slow line
+  glide: '<path fill="currentColor" d="M24 18 2 10q8 14 22 12zM24 18 46 10q-8 14-22 12z"/><ellipse fill="currentColor" cx="24" cy="21" rx="4" ry="7"/><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="4 4" stroke-linecap="round" d="M4 40Q24 30 44 38"/>',
   burst: '<path fill="currentColor" d="M30 14a9 9 0 1 1 0 18 9 9 0 1 1 0-18zM41 9l5-4-1 7zM42 34l5 4-7 1z"/><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M3 17h14M6 23h11M2 29h15M9 35h9"/>',
   // a web
   'web-shot': '<path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 4v40M4 24h40M10 10l28 28M38 10 10 38"/><path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 12 33 15 36 24 33 33 24 36 15 33 12 24 15 15z"/><circle cx="24" cy="24" r="4.500" fill="currentColor"/>',

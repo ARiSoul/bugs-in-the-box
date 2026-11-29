@@ -68,6 +68,11 @@ export const RULE = {
   venomTurns: TUNING.define({ id: 'classes.venomTurns', group: 'Classes', label: 'Hunter: venom turns', unit: 'turns', min: 1, max: 5, step: 1, value: 2, help: 'For how many of its turns.' }),
   clinging: TUNING.define({ id: 'classes.clinging', group: 'Classes', label: 'Jumper: blasts', unit: '× throw', min: 0, max: 1, step: 0.05, value: 0.5, help: 'How far a blast throws a jumper spider.' }),
 
+  scavenger: TUNING.define({ id: 'classes.scavenger', group: 'Classes', label: 'Scuttler: boxes heal', unit: 'health', min: 0, max: 40, step: 1, value: 10, help: 'What a box a scuttler cockroach opens heals it.' }),
+  heavy: TUNING.define({ id: 'classes.heavy', group: 'Classes', label: 'Shield: blasts', unit: '× throw', min: 0, max: 1, step: 0.05, value: 0.8, help: 'How far a blast throws a shield cockroach (gales do not move it at all).' }),
+  softLanding: TUNING.define({ id: 'classes.softLanding', group: 'Classes', label: 'Flyer: falls', unit: '× damage', min: 0, max: 1, step: 0.05, value: 0.5, help: 'What a fall takes from a flyer cockroach.' }),
+  playDead: TUNING.define({ id: 'classes.playDead', group: 'Classes', label: 'Play Dead: first blow', unit: '× damage', min: 0, max: 1, step: 0.05, value: 0.5, help: 'What the first blow on a cockroach playing dead takes.' }),
+
   skillTurn: TUNING.define({ id: 'specials.turn', group: 'Specials', label: 'Load a turn', unit: 'of 1000', min: 0, max: 1000, step: 10, value: 200, help: 'What the special of a team loads when its turn comes.' }),
   skillDone: TUNING.define({ id: 'specials.done', group: 'Specials', label: 'Load by damage done', unit: '× damage', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What hurting an enemy loads (by the blow, before its toughness).' }),
   skillTaken: TUNING.define({ id: 'specials.taken', group: 'Specials', label: 'Load by damage taken', unit: '× damage', min: 0, max: 10, step: 0.1, value: 1.8, help: 'What being hurt loads.' }),

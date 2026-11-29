@@ -248,6 +248,8 @@ const gales = new GaleView(stage.scene);
 const scents = new ScentMarks(stage.scene);
 /** Bugs a hunter's venom is in: a small green drop over each. */
 const venomed = new ScentMarks(stage.scene, 0x7cff5a, 0.6, false);
+/** Bugs a shield guards: a small blue gem over each. */
+const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** A gale's way while it is aimed (render only). */
 const galeDir = new Float64Array(3);
 const texts = new FloatingTexts(stage.hud);
@@ -483,6 +485,7 @@ function newTeams(s: number, turns = 0): void {
   gales.clear();
   scents.clear();
   venomed.clear();
+  warded.clear();
   flung.clear();
   galeLook = -1;
   galeVictim = -1;
@@ -800,6 +803,18 @@ function handleEvents(events: readonly MatchEvent[]): void {
       }
       case 'dragline':
         webViews.drag(e.unit, e.x, e.y, e.z, performance.now());
+        break;
+      case 'playDead':
+        if (e.on) wordOver(e.unit, 'plays dead', 0xc9a27a);
+        break;
+      case 'bodyguard':
+        if (e.took) {
+          // (the shield took it: said over the shield, which flashes; the ally it saved flashes a little)
+          bugViews[e.unit].view.flash = 1;
+          bugViews[e.ward].view.flash = 0.35;
+          wordOver(e.unit, 'took it!', 0x7fc8ff);
+          shake = Math.max(shake, 0.2);
+        } else wordOver(e.ward, 'guarded', 0x7fc8ff);
         break;
       case 'wireSnap':
         bugViews[e.unit].view.flash = 1;
@@ -2295,6 +2310,14 @@ function frame(now: number): void {
   for (const v of match.venoms) if (!venomed.has(v.unit)) venomed.add(v.unit, bugViews[v.unit].view.root.position, bugViews[v.unit].view.root.position, now);
   for (const i of venomed.units()) if (!match.venoms.some((v) => v.unit === i)) venomed.remove(i);
   venomed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  // (guarded by a shield: a blue gem over it while it is)
+  const wards = [...match.wards.values()];
+  for (const i of wards) if (!warded.has(i)) warded.add(i, bugViews[i].view.root.position, bugViews[i].view.root.position, now);
+  for (const i of warded.units()) if (!wards.includes(i)) warded.remove(i);
+  warded.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  // (playing dead: on its back; gliding: a trail behind it)
+  for (const u of match.units) bugViews[u.id].view.onBack = u.bug.alive && match.playingDead(u) ? 1 : 0;
+  if (match.gliding) buildViews.trail(bugViews[match.gliding.unit].view.root.position);
   texts.update(now);
   placeLabels();
   burrows.update(match, scaled);
