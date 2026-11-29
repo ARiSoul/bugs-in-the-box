@@ -146,12 +146,14 @@ export class Hud {
   /** Build the duel and the hand for a new match. */
   setupMatch(match: Match, weapons: readonly Weapon[], onWeapon: (index: number) => void): void {
     for (const t of this.teams) t.root.remove();
-    // (sides 0 and 2 to the left of the clock, 1 and 3 to the right; with more than two, narrower, the later ones further out)
-    this.root.classList.toggle('many', match.teams.length > 2);
+    // (left to right in the order they play: the first half to the left of the clock, the rest to the right; with more
+    // than two, narrower, two on a side)
+    const n = match.teams.length;
+    const left = Math.floor(n / 2);
+    this.root.classList.toggle('many', n > 2);
     this.teams = match.teams.map((t, i) => {
-      const root = make(`duel side${i % 2}${i >= 2 ? ' outer' : ''}`);
+      const root = make(i < left ? `duel side0${i < left - 1 ? ' outer' : ''}` : `duel side1${i - left >= 1 ? ' outer' : ''}`);
       root.style.setProperty('--team', SIDES[i]?.css ?? '#ffb547');
-      root.style.setProperty('--team-off', `color-mix(in srgb, ${SIDES[i]?.css ?? '#ffb547'} 58%, #2a2420)`);
       const bar = make('health', '<s></s><u></u>');
       const total = make('total');
       const row = make('row3');

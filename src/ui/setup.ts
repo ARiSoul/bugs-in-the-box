@@ -215,7 +215,13 @@ export class SetupScreen {
     this.placeName(c.scenario);
     // (three or four teams: smaller cards, two on each side; the ones not in this match away)
     this.root.classList.toggle('many', c.teams > 2);
+    // (left to right in the order they play, as the HUD and the fighters: the first half on the left, top to bottom)
+    const left = Math.floor(c.teams / 2);
     for (let i = 0; i < MAX_TEAMS; i++) {
+      const side = i < left ? 0 : 1;
+      const lower = (i < left ? i : i - left) >= 1;
+      this.cards[i].className = `team-card side${side}${lower ? ' lower' : ''}`;
+      this.zones[i].className = `zone side${side}${lower ? ' lower' : ''}`;
       this.cards[i].hidden = i >= c.teams;
       this.zones[i].hidden = i >= c.teams;
       if (i < c.teams) this.fill(i);
@@ -545,7 +551,7 @@ export class EndScreen {
         const up = g.after.level > g.before.level;
         const from = up ? 0 : (g.before.next ? g.before.into / g.before.next : 1) * 100;
         const to = (g.after.next ? g.after.into / g.after.next : 1) * 100;
-        return `<div class="gain side${g.side % 2}${g.side >= 2 ? ' lower' : ''}" style="--c:${TEAM_SIDES[g.side]?.css ?? '#ffb547'}"><h3><svg viewBox="0 0 100 60">${BUGS[g.species]}</svg>+${g.xp} xp</h3>${g.lines.map((l, i) => `<p style="--i:${i}"><span>${l.label}</span><small>${l.detail}</small><b>+${l.xp}</b></p>`).join('')}${g.note ? `<p style="--i:${g.lines.length}"><span>${g.note}</span></p>` : ''}<div class="xpbar"><u style="--from:${from.toFixed(1)}%;--to:${to.toFixed(1)}%"></u></div><small>level ${g.after.level}${g.after.next ? ` · ${g.after.into} / ${g.after.next}` : ''}</small>${up ? `<div class="up">Level ${g.after.level}! ${brings(g.after.level).join(' · ')}</div>` : ''}</div>`;
+        return `<div class="gain side${g.side % 2}${g.side >= 2 ? ' lower' : ''}" style="--c:${TEAM_SIDES[g.side]?.css ?? '#ffb547'}"><em class="who">${TEAM_SIDES[g.side]?.name ?? ''} ${PLURAL[g.species] ?? ''}</em><h3><svg viewBox="0 0 100 60">${BUGS[g.species]}</svg>+${g.xp} xp</h3>${g.lines.map((l, i) => `<p style="--i:${i}"><span>${l.label}</span><small>${l.detail}</small><b>+${l.xp}</b></p>`).join('')}${g.note ? `<p style="--i:${g.lines.length}"><span>${g.note}</span></p>` : ''}<div class="xpbar"><u style="--from:${from.toFixed(1)}%;--to:${to.toFixed(1)}%"></u></div><small>level ${g.after.level}${g.after.next ? ` · ${g.after.into} / ${g.after.next}` : ''}</small>${up ? `<div class="up">Level ${g.after.level}! ${brings(g.after.level).join(' · ')}</div>` : ''}</div>`;
       })
       .join('');
     this.head.innerHTML = letters(title, { fill: color, each: 'slam1' });

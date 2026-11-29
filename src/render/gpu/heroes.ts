@@ -261,9 +261,10 @@ export class Heroes {
     const half = Math.tan((cam.fov * Math.PI) / 360) * BACK * cam.aspect;
     const home = this.sides[side].home;
     if (this.winner === side) return 0;
-    if (this.winner >= 0) return (this.n === 2 ? home : home || 0.3) * half * 0.74;
+    // (the others behind, spread out of the winner's way: the outer ones at the edges, the inner ones between)
+    if (this.winner >= 0) return this.n === 2 ? home * half * 0.74 : Math.sign(home || 0.3) * (0.4 + 0.3 * Math.abs(home || 0.3)) * half;
     // (more of them: further out, so they stand apart)
-    const out = this.n === 2 ? Math.min(2.95, half * 0.41) : Math.min(4.6, half * 0.62);
+    const out = this.n === 2 ? Math.min(2.95, half * 0.41) : Math.min(4.1, half * 0.54);
     return home * (out + (this.sides[side].fighter?.bug.species.shell ? 0.3 : 0));
   }
 
@@ -329,7 +330,7 @@ export class Heroes {
     const b = f.bug;
     const r = b.species.radius;
     const won = this.winner === side;
-    const size = ((SIZE[b.species.id] ?? 1.3) * (won ? 1.3 : this.winner >= 0 ? 0.78 : 1) * (this.n === 2 || won ? 1 : this.n === 3 ? 0.84 : 0.74)) / r;
+    const size = ((SIZE[b.species.id] ?? 1.3) * (won ? 1.3 : this.winner >= 0 ? 0.78 : 1) * (this.n === 2 || won ? 1 : this.n === 3 ? 0.8 : 0.7)) / r;
     const rush = this.charging >= 0 && !f.leaving;
     let v = 0;
     let toYaw = -s.home * 0.98 + this.look.x * 0.14 + Math.sin(this.time * 0.5 + side * 2) * 0.06;
