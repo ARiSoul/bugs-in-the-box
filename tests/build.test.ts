@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput } from '../src/game/match';
+import { LIFT_TEAR, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput } from '../src/game/match';
 import { ANT, BEE, COCKROACH, SPIDER, type BugSpecies } from '../src/game/species';
 import { ANT_COLUMN, TITAN_LIFT, BURROW, BURST, ANTHILL, LIVING_BRIDGE, RAMPART, SILK_CURTAIN, SOLDER_BLOB, WAX_NEST, WEAPONS, WORKS, type Weapon } from '../src/game/weapons';
 import { BUILT, STEEL } from '../src/terrain/materials';
@@ -472,13 +472,19 @@ describe('titan lift', () => {
     const fx = b.x + b.hx * 2.5;
     expect(t.sample(fx, b.y - 1.2, b.z)).toBeLessThan(0);
     run(m, 1, { weapon: at(TITAN_LIFT) });
-    run(m, TITAN_LIFT.sceneTicks + 4);
+    // (the block comes out part way through its scene: the hole is there before the throw)
+    const before = run(m, Math.round(TITAN_LIFT.sceneTicks * LIFT_TEAR) - 4);
+    expect(before.some((e) => e.type === 'dig')).toBe(false);
+    expect(t.sample(fx, b.y - 1.2, b.z)).toBeLessThan(0);
+    const scene = run(m, TITAN_LIFT.sceneTicks);
+    expect(scene.filter((e) => e.type === 'dig').length).toBe(1);
+    expect(t.sample(fx, b.y - 1.2, b.z)).toBeGreaterThan(0);
     u.aimH = 0.75;
     u.aimV = 0.66;
-    // (charged a while, then let go)
+    // (charged a while, then let go: no second hole)
     const events = [...run(m, 30, { fire: true }), ...run(m, 2)];
-    expect(events.some((e) => e.type === 'dig')).toBe(true);
-    expect(t.sample(fx, b.y - 1.2, b.z)).toBeGreaterThan(0);
+    expect(events.some((e) => e.type === 'dig')).toBe(false);
+    expect(events.some((e) => e.type === 'fire')).toBe(true);
     const h = m.units[1].bug.health;
     const later = run(m, 400);
     expect(later.some((e) => e.type === 'explosion')).toBe(true);

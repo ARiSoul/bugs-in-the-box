@@ -341,7 +341,7 @@ export const TITAN_LIFT: Weapon = {
   blastRadius: 5,
   damage: 55,
   tunnelRadius: 1.9,
-  sceneTicks: 72,
+  sceneTicks: 252,
   color: 0x9a7a52,
 };
 

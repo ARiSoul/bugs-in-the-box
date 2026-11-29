@@ -297,15 +297,15 @@ const aim = new AimView(stage.scene);
 const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
-const lift = new LiftView(projectiles, (x, y, z, n) => buildViews.dust(x, y, z, n), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24]);
 const bow = new BowScene(stage.scene, stage.fx);
+const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24]);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
 const flock = new FlockScene(stage.scene, stage.fx, bow.light);
 const honey = new HoneyScene(stage.scene, stage.fx, bow.light);
 /** The special attack whose scene has the view now, if any. */
-const inScene = (): BowScene | ColumnScene | BroodScene | FlockScene | HoneyScene | null =>
-  bow.camera.active ? bow : antColumn.camera.active ? antColumn : brood.camera.active ? brood : flock.camera.active ? flock : honey.camera.active ? honey : null;
+const inScene = (): BowScene | ColumnScene | BroodScene | FlockScene | HoneyScene | LiftView | null =>
+  bow.camera.active ? bow : antColumn.camera.active ? antColumn : brood.camera.active ? brood : flock.camera.active ? flock : honey.camera.active ? honey : lift.camera.active ? lift : null;
 /** What the player builds follows the pointer, until a click puts it down. */
 /** What hides the bug is seen through; or (as it was) the camera moves out of the way. The player's choice. */
 const seeThrough = new SeeThrough();
@@ -2060,7 +2060,7 @@ function frame(now: number): void {
   else placing.update(match, match.activeUnit, match.currentWeapon, pointer.clientX < 0 || overHud ? null : pickTerrain(pointer, canvas, stage.camera, terrain, seeThrough.on ? Math.max(0, stage.camera.position.distanceTo(stage.controls.target) - 4) : 0));
   let faced = false;
   // (a special attack slows the match for a moment: the same ticks, later)
-  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale);
+  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale, lift.timeScale);
   // (reading: time stands still)
   const readKey = `${match.turnNumber}|${match.active}`;
   if (reading.key !== readKey) {
@@ -2156,6 +2156,8 @@ function frame(now: number): void {
     const queen = sceneNow === flock && i === match.active;
     if (queen && !flock.glad) v.blink = Math.max(v.blink, 0.4);
     v.face.blink(!u.bug.alive || (queen && flock.glad) || (sceneNow === flock && flock.hurts(v.view)) || v.blink < 0 ? 1 : 0);
+    // (in a Titan Lift its eyes are its strain's: open, but screwed up as it heaves)
+    if (i === match.active && lift.camera.active) v.face.blink(lift.squint * 0.7);
     // (a Wing Storm: its wings open wide as it winds up, and beat while it holds its stance)
     // (and a bee's, as it calls a Honey Fall and marks its spot)
     const beating = i === match.active && u.bug.alive && (match.currentWeapon.kind === 'gale' || match.currentWeapon.kind === 'comb') && (match.phase === 'special' || match.stance);
@@ -2174,16 +2176,12 @@ function frame(now: number): void {
   brood.late();
   flock.late();
   projectiles.sync(match.projectiles, alpha, ground);
-  {
-    // (a Titan Lift: the ant tears the block out, rears up with it over its head, holds it while it aims, throws it)
-    const w = match.currentWeapon;
-    const u = match.activeUnit;
-    const holding = w.kind === 'lift' && u.bug.alive && (match.phase === 'special' || (match.phase === 'aim' && match.stance));
-    const rise = match.phase === 'special' ? 1 - match.specialTicks / w.sceneTicks : 1;
-    const v = bugViews[match.active];
-    lift.update(holding ? v.view : null, holding ? u.bug : null, holding ? rise : null, match.charging ? match.power : 0, scaled, now / 1000);
-  }
+  // (a Titan Lift: its own scene, the ant and the block it tears out and throws)
+  lift.update({ match, view: bugViews[match.active].view, ground, camera: stage.camera, dt: scaled, seconds: now / 1000 });
+
   // (the bars of a film, and no names: while it stands and aims, and once the hit is seen, the names are back)
+  // (a Titan Lift's throw is a cut: the bars and the HUD at once)
+  document.body.classList.toggle('snap', sceneNow === lift && lift.releasing);
   document.body.classList.toggle('special', sceneNow !== null && (!match.stance || sceneNow === flock) && !debugCamera);
   if (sceneNow) stage.hud.visible = (match.stance && sceneNow !== brood) || (sceneNow.hitFor > 0.5 && sceneNow.names) || (sceneNow === antColumn && antColumn.swarming && antColumn.names) || (sceneNow === flock && flock.flies);
   else if (wasSpecial) stage.hud.visible = true;

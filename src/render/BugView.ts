@@ -50,6 +50,10 @@ export interface StandPose {
   brace: number;
   /** Bent down over what is before it instead of up (0..1): the torso tips forward, low. */
   stoop: number;
+  /** Its legs shake under a weight (0..1): the body trembles on them, the knees with it. */
+  quake: number;
+  /** The body sinks on bent legs (radii): its knees give under a weight. */
+  sink: number;
 }
 
 interface Leg {
@@ -101,7 +105,7 @@ export class BugView {
   /** Everything but the legs: it pitches up when the bug stands. */
   readonly torso = new THREE.Group();
   /** Set by a special attack: the stance it is in (weight 0: none). */
-  readonly pose: StandPose = { weight: 0, lean: 0, look: 0, grip: new THREE.Vector3(), nock: new THREE.Vector3(), sway: 0, spread: 0, fold: 0, tie: 0, brace: 0, stoop: 0 };
+  readonly pose: StandPose = { weight: 0, lean: 0, look: 0, grip: new THREE.Vector3(), nock: new THREE.Vector3(), sway: 0, spread: 0, fold: 0, tie: 0, brace: 0, stoop: 0, quake: 0, sink: 0 };
   private posed = false;
   /** The head (eyes, antennae) and the abdomen turn on their own in a stance. */
   readonly head = new THREE.Group();
@@ -522,12 +526,20 @@ export class BugView {
     const up = w * (1 - this.pose.stoop);
     const down = w * this.pose.stoop;
     this.torso.rotation.x = (-1.2 - this.pose.lean) * up + 0.5 * down;
-    this.torso.position.set(0, 1.28 * r * up + this.restY * (1 - up) - 0.12 * r * down, -0.1 * r * up + 0.15 * r * down);
+    this.torso.position.set(0, 1.28 * r * up + this.restY * (1 - up) - 0.12 * r * down - this.pose.sink * r * w, -0.1 * r * up + 0.15 * r * down);
     // the face looks where the bow aims; the abdomen swings back, a counterweight
     this.head.rotation.x = (1.2 + this.pose.lean - this.pose.look) * up + 0.25 * down;
     this.head.position.copy(this.headAt);
     this.head.position.z += 0.05 * r * up;
     this.abdomen.rotation.x = 0.62 * up - 0.3 * down;
+    // (shaking under a weight: the body trembles on its legs, which bend with it)
+    const quake = this.pose.quake;
+    const clock = quake > 0 ? performance.now() / 1000 : 0;
+    if (quake > 0) {
+      // (big and slow enough to be seen: about nine a second)
+      this.torso.position.y += quake * 0.08 * r * (Math.sin(clock * 57) + 0.5 * Math.sin(clock * 83 + 1));
+      this.torso.position.x += quake * 0.05 * r * Math.sin(clock * 49 + 2);
+    }
     this.torso.updateMatrix();
     const n = this.legs.length;
     for (let i = 0; i < n; i++) {
@@ -550,6 +562,7 @@ export class BugView {
           if (t > 0) goal.y += 1.2 * r - t;
         }
         pole.set(s * 1.3, 0.25, 0.45);
+        if (quake > 0) pole.x += s * quake * 0.6 * Math.sin(clock * 53 + i);
       } else if (pair === 0) {
         goal.copy(s > 0 ? grip : nock).multiplyScalar(r);
         if (s > 0) pole.set(0.8, -0.5, -0.2);
@@ -562,6 +575,7 @@ export class BugView {
         // (bearing a weight: down on the ground to its sides, a little forward)
         goal.set(s * 1.75 * r, -0.95 * r, 0.45 * r);
         pole.set(s * 1.2, 1, 0.2);
+        if (quake > 0) pole.z += quake * 0.7 * Math.sin(clock * 49 + i * 2);
       } else if (pair === 1 && s > 0) {
         // (a second hand on the bow, under the first)
         goal.copy(grip).multiplyScalar(r);

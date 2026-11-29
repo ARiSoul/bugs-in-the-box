@@ -522,6 +522,16 @@ export class BuildViews {
     for (let k = 0; k < n * 6; k++) this.bit(this.s.set(x, y + 0.1, z), 'dust', 1.6 + n * 0.8, 0.7, 0.15 + 0.04 * n);
   }
 
+  /** Crumbs of a ground of this colour thrown up from a place (a block torn out of it): small, quick, lighter and darker. */
+  crumbs(x: number, y: number, z: number, n: number, r: number, g: number, b: number): void {
+    for (let k = 0; k < n; k++) {
+      this.bit(this.s.set(x, y + 0.1, z), 'dirt', 3.2 + 1.5 * (k % 3), 0.8, 0.07 + 0.035 * (k % 4));
+      const s = 0.65 + 0.6 * Math.random();
+      this.flakes.setColorAt((this.nextBit - 1) % FLAKES, this.crumbColor.setRGB(r * s, g * s, b * s));
+    }
+  }
+  private readonly crumbColor = new THREE.Color();
+
   /** Earth thrown up out of a hole: a spray, and clods that fall round it and stay a while. */
   private spoil(at: THREE.Vector3, spray: number, clods: number, speed = 6.5): void {
     const { x, y, z } = at;

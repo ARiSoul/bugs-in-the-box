@@ -350,6 +350,8 @@ export { SKILL_FULL } from './abilities';
 const BURST_TICKS = 50;
 /** How high over an ant's back a lifted block is held (and thrown from). */
 export const LIFT_HIGH = 1.6;
+/** How far into a Titan Lift's scene (of its ticks) the block comes free of the ground: the hole opens then, not at the throw. */
+export const LIFT_TEAR = 0.2;
 /** A burrow: how deep and how steep it goes, the hop out (how fast, how short and how long: `RULE.burrowSpeed`, `burrowShort`, `burrowLong`). */
 const BURROW_DEEP = 1.9;
 const BURROW_SLOPE = 2.6;
@@ -710,6 +712,8 @@ export class Match {
   built = false;
   /** Ticks left of a special attack's scene. */
   specialTicks = 0;
+  /** A Titan Lift's block is out of the ground already (its hole made), till it is thrown. */
+  private torn = false;
   /** The active bug stands ready with its special attack: it aims on the spot. */
   stance = false;
   /** Ticks left to look at where a special attack hit. */
@@ -908,9 +912,17 @@ export class Match {
         this.leaveStance();
         if (input.weapon >= 0 && this.canUse(unit, input.weapon)) this.weapon = input.weapon;
         if (this.currentWeapon.sceneTicks === 0) this.kept[unit.team] = this.weapon;
-      } else if (--this.specialTicks <= 0) {
-        this.phase = 'aim';
-        this.stance = true;
+      } else {
+        const w = this.currentWeapon;
+        // (a Titan Lift: the block comes out of the ground part way through, and the hole is left there)
+        if (w.kind === 'lift' && !this.torn && w.sceneTicks - this.specialTicks >= Math.round(w.sceneTicks * LIFT_TEAR)) {
+          this.torn = true;
+          this.tearOut(unit, w);
+        }
+        if (--this.specialTicks <= 0) {
+          this.phase = 'aim';
+          this.stance = true;
+        }
       }
     } else if (this.phase === 'settle') {
       this.settleTick();
@@ -1044,6 +1056,7 @@ export class Match {
     if (this.currentWeapon.sceneTicks > 0 && !this.stance && unit.bug.grounded) {
       this.phase = 'special';
       this.specialTicks = this.currentWeapon.sceneTicks;
+      this.torn = false;
       if (this.currentWeapon.kind === 'flock') this.layOut(unit);
       this.events.push({ type: 'special', unit: unit.id, weapon: this.currentWeapon.id });
       return IDLE;
@@ -2015,7 +2028,8 @@ export class Match {
     this.use(unit, abilityAt(index));
     this.hard = unit.boost ? this.tuning.get(RULE.overclock) : 1;
     unit.boost = false;
-    if (w.kind === 'lift') this.tearOut(unit, w);
+    if (w.kind === 'lift' && !this.torn) this.tearOut(unit, w);
+    this.torn = false;
     if (w.kind === 'tunnel') this.dig(unit, w);
     else if (w.kind === 'trap') this.openWeb(unit.bug.x, unit.bug.y, unit.bug.z, w, false, unit.team);
     else if (w.kind === 'column') {

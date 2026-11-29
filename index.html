@@ -84,6 +84,8 @@
       #sight circle, #sight path { fill: none; stroke: #eafcff; stroke-width: 2; filter: drop-shadow(0 0 3px #1fa8ff); }
       #sight circle.pull { stroke: #58d8ff; stroke-width: 4; }
       body.special > *:not(canvas):not(script) { opacity: 0; pointer-events: none; transition: opacity 0.25s; }
+      /* a cut into a scene (a throw seen at once): the bars and the hidden HUD with no fade */
+      body.snap::before, body.snap::after, body.snap > *:not(canvas):not(script) { transition: none; }
       /* ---- the match: the duel above, the hand below */
       #hud { position: fixed; inset: 0; z-index: 3; pointer-events: none; --red: #ff5a45; --blue: #5fb4ff; --amber: #ffb547; --ink: #f6efdf; --dim: #c2bbac; font-family: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; color: var(--ink); font-size: clamp(10px, 1.6vh, 18px); overflow: hidden; }
       body.menu #hud, body.no-hud #hud, body.cinematic #hud { display: none; }
