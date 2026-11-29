@@ -10,7 +10,7 @@ import { PerfLog } from './debug/perf';
 import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
-import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
+import { CHARGE_TICKS, galeDirection, GALE_SPEED, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
@@ -46,6 +46,7 @@ import { ProjectileViews } from './render/projectiles';
 import { BurrowViews } from './render/burrows';
 import { BUILT, COLLIDER, MATERIAL_RGB } from './terrain/materials';
 import { castLess, dress, type Face } from './render/gpu/heroDress';
+import { LiftView } from './render/liftView';
 import { ITEM_LOOKS } from './render/gpu/itemLooks';
 import { ItemViews } from './render/gpu/itemViews';
 import { Heroes } from './render/gpu/heroes';
@@ -296,6 +297,7 @@ const aim = new AimView(stage.scene);
 const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
+const lift = new LiftView(projectiles, (x, y, z, n) => buildViews.dust(x, y, z, n), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24]);
 const bow = new BowScene(stage.scene, stage.fx);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
@@ -733,6 +735,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         else if (match.currentWeapon.kind === 'column') antColumn.onFire();
         else if (match.currentWeapon.kind === 'brood') brood.onFire(match, ground);
         else if (match.currentWeapon.kind === 'flock') flock.onFire();
+        else if (match.currentWeapon.kind === 'lift') lift.thrown(bugViews[e.unit].view);
         break;
       case 'ring':
         flock.onRing(e.index, e.x, e.y, e.z);
@@ -2172,12 +2175,13 @@ function frame(now: number): void {
   flock.late();
   projectiles.sync(match.projectiles, alpha, ground);
   {
-    // (a Titan Lift: the block rises over the ant's back while it stands, and stays there while it aims)
+    // (a Titan Lift: the ant tears the block out, rears up with it over its head, holds it while it aims, throws it)
     const w = match.currentWeapon;
-    const holding = w.kind === 'lift' && (match.phase === 'special' || (match.phase === 'aim' && match.stance));
     const u = match.activeUnit;
+    const holding = w.kind === 'lift' && u.bug.alive && (match.phase === 'special' || (match.phase === 'aim' && match.stance));
     const rise = match.phase === 'special' ? 1 - match.specialTicks / w.sceneTicks : 1;
-    projectiles.hold(holding ? bugViews[match.active].view.root.position : null, liftUp.set(u.bug.nx, u.bug.ny, u.bug.nz), rise, u.bug.species.radius + LIFT_HIGH);
+    const v = bugViews[match.active];
+    lift.update(holding ? v.view : null, holding ? u.bug : null, holding ? rise : null, match.charging ? match.power : 0, scaled, now / 1000);
   }
   // (the bars of a film, and no names: while it stands and aims, and once the hit is seen, the names are back)
   document.body.classList.toggle('special', sceneNow !== null && (!match.stance || sceneNow === flock) && !debugCamera);

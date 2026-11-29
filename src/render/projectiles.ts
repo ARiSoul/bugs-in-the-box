@@ -5,9 +5,9 @@ import type { DrawnGround } from './drawnGround';
 const RADIUS = 0.4;
 const geometry = new THREE.SphereGeometry(RADIUS, 12, 9);
 
-/** A block of the ground an ant tore out: lumpy, faceted, earth and grit. */
+/** A block of the ground an ant tore out: lumpy, faceted, lighter and darker grit (its colour is the material's). */
 function rock(): THREE.BufferGeometry {
-  const g = new THREE.IcosahedronGeometry(1.25, 1);
+  const g = new THREE.IcosahedronGeometry(1.05, 1);
   const p = g.getAttribute('position') as THREE.BufferAttribute;
   const c = new Float32Array(p.count * 3);
   const v = new THREE.Vector3();
@@ -17,14 +17,16 @@ function rock(): THREE.BufferGeometry {
     v.multiplyScalar(k);
     v.y *= 0.82;
     p.setXYZ(i, v.x, v.y, v.z);
-    const s = 0.75 + 0.4 * k;
-    c.set([0.22 * s, 0.15 * s, 0.09 * s], i * 3);
+    const s = (0.75 + 0.4 * k) / 1.1;
+    c.set([s, s, s], i * 3);
   }
   g.setAttribute('color', new THREE.BufferAttribute(c, 3));
   return g.toNonIndexed();
 }
 const rockGeometry = rock();
-const rockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.92 });
+/** Earth, until a lift says what ground its block is of. */
+const EARTH = [0.24, 0.165, 0.1] as const;
+const rockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.92, color: new THREE.Color().setRGB(EARTH[0], EARTH[1], EARTH[2]) });
 
 
 /** One small glowing sphere per projectile in flight, kept in sync with the match by id. */
@@ -67,10 +69,8 @@ export class ProjectileViews {
     }
   }
 
-  /**
-   * The block an ant holds up before it throws it: over its back (`at`, along `up`), risen this far (0..1); null: none.
-   */
-  hold(at: THREE.Vector3 | null, up: THREE.Vector3, rise: number, high: number): void {
+  /** The block an ant holds: where it is (null: none), and how far the lift is (0..1), which turns it a little. */
+  hold(at: THREE.Vector3 | null, rise: number): void {
     if (!this.held) {
       this.held = new THREE.Mesh(rockGeometry, rockMaterial);
       this.held.castShadow = true;
@@ -79,8 +79,13 @@ export class ProjectileViews {
     this.held.visible = at !== null;
     if (!at) return;
     const k = rise * rise * (3 - 2 * rise);
-    this.held.position.copy(at).addScaledVector(up, high * k);
+    this.held.position.copy(at);
     this.held.rotation.set(0.3 * (1 - k), 0.6 * k, 0.15 * Math.sin(rise * 9) * (1 - k));
+  }
+
+  /** The colour of the ground the next block is torn from (it keeps it as it flies). */
+  tint(r: number, g: number, b: number): void {
+    rockMaterial.color.setRGB(r, g, b);
   }
   private held: THREE.Mesh | null = null;
 

@@ -46,6 +46,10 @@ export interface StandPose {
   fold: number;
   /** The front two at its head, tying its scarf on (0..1). */
   tie: number;
+  /** The middle two down on the ground to its sides, bearing a weight (0..1). */
+  brace: number;
+  /** Bent down over what is before it instead of up (0..1): the torso tips forward, low. */
+  stoop: number;
 }
 
 interface Leg {
@@ -97,7 +101,7 @@ export class BugView {
   /** Everything but the legs: it pitches up when the bug stands. */
   readonly torso = new THREE.Group();
   /** Set by a special attack: the stance it is in (weight 0: none). */
-  readonly pose: StandPose = { weight: 0, lean: 0, look: 0, grip: new THREE.Vector3(), nock: new THREE.Vector3(), sway: 0, spread: 0, fold: 0, tie: 0 };
+  readonly pose: StandPose = { weight: 0, lean: 0, look: 0, grip: new THREE.Vector3(), nock: new THREE.Vector3(), sway: 0, spread: 0, fold: 0, tie: 0, brace: 0, stoop: 0 };
   private posed = false;
   /** The head (eyes, antennae) and the abdomen turn on their own in a stance. */
   readonly head = new THREE.Group();
@@ -515,13 +519,15 @@ export class BugView {
     const r = this.species.radius;
     const w = this.pose.weight;
     const { grip, nock, sway, spread } = this.pose;
-    this.torso.rotation.x = (-1.2 - this.pose.lean) * w;
-    this.torso.position.set(0, 1.28 * r * w, -0.1 * r * w);
+    const up = w * (1 - this.pose.stoop);
+    const down = w * this.pose.stoop;
+    this.torso.rotation.x = (-1.2 - this.pose.lean) * up + 0.5 * down;
+    this.torso.position.set(0, 1.28 * r * up + this.restY * (1 - up) - 0.12 * r * down, -0.1 * r * up + 0.15 * r * down);
     // the face looks where the bow aims; the abdomen swings back, a counterweight
-    this.head.rotation.x = (1.2 + this.pose.lean - this.pose.look) * w;
+    this.head.rotation.x = (1.2 + this.pose.lean - this.pose.look) * up + 0.25 * down;
     this.head.position.copy(this.headAt);
-    this.head.position.z += 0.05 * r * w;
-    this.abdomen.rotation.x = 0.62 * w;
+    this.head.position.z += 0.05 * r * up;
+    this.abdomen.rotation.x = 0.62 * up - 0.3 * down;
     this.torso.updateMatrix();
     const n = this.legs.length;
     for (let i = 0; i < n; i++) {
@@ -550,6 +556,12 @@ export class BugView {
         else pole.set(-1, 0.2, -0.6);
         // (its elbows out to the sides, the same on both)
         pole.lerp(this.foot.set(s * 1.2, 0.05, 0.1), this.pose.tie);
+        // (holding a weight: its elbows out, the same on both)
+        pole.lerp(this.foot.set(s * 1.3, -0.1, 0.35), this.pose.brace);
+      } else if (pair === 1 && this.pose.brace > 0) {
+        // (bearing a weight: down on the ground to its sides, a little forward)
+        goal.set(s * 1.75 * r, -0.95 * r, 0.45 * r);
+        pole.set(s * 1.2, 1, 0.2);
       } else if (pair === 1 && s > 0) {
         // (a second hand on the bow, under the first)
         goal.copy(grip).multiplyScalar(r);
