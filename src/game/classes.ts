@@ -15,16 +15,37 @@ export interface ClassDef {
   readonly modifiers: readonly Omit<Modifier, 'id'>[];
   /** Its own special attack (a weapon id of its species'); none: the one its team took. */
   readonly special?: string;
+  /** Its own skill (a weapon id: only a bug of this class has it). */
+  readonly skill?: string;
+  /** What it always does (see `Perk`). */
+  readonly perks?: readonly Perk[];
   /** Render only: how big it is beside the plain one, and a colour for its marks (none: the species'). */
   readonly look?: { readonly scale?: number; readonly accent?: number };
 }
 
+/**
+ * What a class always does, without being used:
+ * - `free-works`: what it builds does not count in its team's works (each build's own uses still do);
+ * - `pocket`: its team carries one more item (one, however many of it there are);
+ * - `guard`: its allies near it take less from blasts (RULE.guard, within RULE.guardReach);
+ * - `spare-burst`: its team has one more Burst.
+ */
+export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst';
+
+/** What a perk does, in a line (the setup, the HUD). */
+export const PERK_TEXT: Readonly<Record<Perk, string>> = {
+  'free-works': 'builds without using up the works',
+  pocket: 'carries one more item',
+  guard: 'allies near it take 15% less from blasts',
+  'spare-burst': 'one more Burst',
+};
+
 const c = (o: ClassDef): ClassDef => Object.freeze(o);
 
 export const CLASSES: readonly ClassDef[] = [
-  c({ id: 'worker', species: 'ant', name: 'Worker', about: 'The colony at large.', modifiers: [] }),
-  c({ id: 'soldier', species: 'ant', name: 'Soldier', about: 'Big jaws, a big head: harder to bring down, slower.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.9 }], special: 'titan-lift', look: { scale: 1.12 } }),
-  c({ id: 'scout', species: 'ant', name: 'Scout', about: 'Light and quick, on long legs.', modifiers: [{ attr: 'speed', mul: 1.15 }, { attr: 'jump', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'ant-column', look: { scale: 0.92 } }),
+  c({ id: 'worker', species: 'ant', name: 'Worker', about: 'The colony at large.', modifiers: [], skill: 'scaffold', perks: ['free-works', 'pocket'] }),
+  c({ id: 'soldier', species: 'ant', name: 'Soldier', about: 'Big jaws, a big head: harder to bring down, slower.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.9 }], special: 'titan-lift', skill: 'grip', perks: ['guard'], look: { scale: 1.12 } }),
+  c({ id: 'scout', species: 'ant', name: 'Scout', about: 'Light and quick, on long legs.', modifiers: [{ attr: 'speed', mul: 1.15 }, { attr: 'jump', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'ant-column', skill: 'scent-trail', perks: ['spare-burst'], look: { scale: 0.92 } }),
 
   c({ id: 'weaver', species: 'spider', name: 'Weaver', about: 'Spins and waits.', modifiers: [] }),
   c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'web-bow', look: { scale: 1.05 } }),
@@ -51,6 +72,9 @@ export const plainClass = (species: string): ClassDef => {
 
 /** The class `id` of `species`, or its plain one where there is none such. */
 export const classOf = (species: string, id?: string): ClassDef => CLASSES.find((q) => q.species === species && q.id === id) ?? plainClass(species);
+
+/** Whether a class has a perk. */
+export const hasPerk = (q: ClassDef, p: Perk): boolean => q.perks?.includes(p) === true;
 
 /** A class's own special, if it has one and it is played to at `level` (none: its team's). */
 export function classSpecial(q: ClassDef, level: number): string | undefined {

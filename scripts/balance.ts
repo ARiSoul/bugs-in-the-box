@@ -2,6 +2,7 @@
  * Balance: the computer plays itself, every pair of species, both ways round, on every map.
  * npx tsx scripts/balance.ts [seeds] [chance to use a loaded special, 0..1, default the skill's] [skill] [scenario]
  */
+import { classesOf } from '../src/game/classes';
 import { computerGrowth } from '../src/game/progress';
 import { Brain, SKILLS } from '../src/game/brain';
 import { Match } from '../src/game/match';
@@ -13,6 +14,18 @@ import { Terrain } from '../src/terrain/Terrain';
 /** Which special attack each species takes, where it has more than one: `SPECIALS=titan-lift npm run balance`. */
 const SPECIALS = (process.env.SPECIALS ?? '').split(',').filter(Boolean);
 const specialOf = (id: string): string | undefined => SPECIALS.find((w) => WEAPONS.some((q) => q.id === w && q.species === id));
+/**
+ * Each species' classes: `CLASSES=mix` (each team a mix of its species', as the computer takes in the menu), or a squad
+ * by species, `CLASSES=ant:soldier.soldier.scout,bee:guard.drone.forager` (the others: their plain class).
+ */
+const CLASSES = process.env.CLASSES ?? '';
+const membersOf = (id: string): string[] | undefined => {
+  if (CLASSES === 'mix') {
+    const list = classesOf(id).map((q) => q.id);
+    return [1, 2, 3].map((k) => list[k % list.length]);
+  }
+  return CLASSES.split(',').find((s) => s.startsWith(`${id}:`))?.slice(id.length + 1).split('.');
+};
 /** Levels of the two sides: `LEVELS=10,1 npm run balance`. */
 const LEVELS = (process.env.LEVELS ?? '1,1').split(',').map(Number);
 
@@ -34,6 +47,9 @@ const bursts = [0, 0];
 /** Tunnels the computer dug (burrows). */
 let dug = 0;
 const built: Record<string, number> = {};
+/** By class (species:class): the damage its bugs did to enemies, and its skills used. */
+const byClass: Record<string, { harm: number; skills: number }> = {};
+const classKey = (u: { bug: { species: { id: string } }; cls: { id: string } }): string => `${u.bug.species.id}:${u.cls.id}`;
 for (const sc of SCENARIOS) {
   if (only && sc.id !== only) continue;
   const terrain = new Terrain(...((sc.mapSize ?? [5, 3, 5]) as [number, number, number]));
@@ -45,8 +61,8 @@ for (const sc of SCENARIOS) {
         const m = new Match(
           terrain,
           [
-            { name: 'a', species: a, special: specialOf(a.id), color: 0, size: 3, growth: computerGrowth(a.id, LEVELS[0]) },
-            { name: 'b', species: b, special: specialOf(b.id), color: 0, size: 3, growth: computerGrowth(b.id, LEVELS[1]) },
+            { name: 'a', species: a, special: specialOf(a.id), members: membersOf(a.id), color: 0, size: 3, growth: computerGrowth(a.id, LEVELS[0]) },
+            { name: 'b', species: b, special: specialOf(b.id), members: membersOf(b.id), color: 0, size: 3, growth: computerGrowth(b.id, LEVELS[1]) },
           ],
           seed * 31,
           { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },
@@ -67,6 +83,7 @@ for (const sc of SCENARIOS) {
               const w = weapons[shot];
               if (m.units[e.unit].team === unit.team) w.own += e.amount;
               else {
+                (byClass[classKey(unit)] ??= { harm: 0, skills: 0 }).harm += e.amount;
                 w.harm += e.amount;
                 if (!hit) w.hits++;
                 hit = true;
@@ -76,6 +93,7 @@ for (const sc of SCENARIOS) {
               if (shot && m.units[e.unit].team !== unit.team) weapons[shot].kills++;
             } else if (e.type === 'burst') bursts[m.phase === 'aim' ? 0 : 1]++;
             else if (e.type === 'burrow') dug++;
+            else if (e.type === 'mend' || e.type === 'scent' || e.type === 'grip') (byClass[classKey(unit)] ??= { harm: 0, skills: 0 }).skills++;
             else if (e.type === 'built') built[e.weapon] = (built[e.weapon] ?? 0) + 1;
             else if (e.type === 'turn') {
               turns++;
@@ -102,3 +120,11 @@ for (const w of Object.values(weapons)) all += w.shots;
 for (const [id, w] of Object.entries(weapons).sort((p, q) => q[1].shots - p[1].shots))
   console.log(id.padEnd(15), pct(w.shots, all).padStart(4), 'of shots · harm', (w.harm / w.shots).toFixed(1).padStart(5), '· hits', pct(w.hits, w.shots).padStart(4), '· kills', (w.kills / w.shots).toFixed(2), '· own', (w.own / w.shots).toFixed(1));
 console.log(`bursts ${(bursts[0] / matches).toFixed(2)} a match to get somewhere, ${(bursts[1] / matches).toFixed(2)} to get away · tunnels dug ${(dug / matches).toFixed(2)} a match · built a match: ${Object.entries(built).map(([k, v]) => `${k} ${(v / matches).toFixed(2)}`).join(' · ')}`);
+if (CLASSES)
+  console.log(
+    'by class:',
+    Object.entries(byClass)
+      .sort()
+      .map(([k, c]) => `${k} harm ${(c.harm / matches).toFixed(0)} skills ${(c.skills / matches).toFixed(2)}`)
+      .join(' · '),
+  );

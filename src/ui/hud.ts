@@ -345,10 +345,23 @@ export class Hud {
     // (a gale: who it would take, and that it turns the wind)
     const gale = match.currentWeapon.kind === 'gale' && match.stance && match.phase === 'aim';
     const inPath = gale ? match.galeHits(u, match.currentWeapon, galeDirection(u.bug, u.aimH, u.aimV, this.dir)).length : 0;
+    // (a class's skill: what it would take now)
+    const sw = match.currentWeapon;
+    const left = sw.start !== undefined ? ` · ${match.usesLeft(u.team, match.weapon)} left` : '';
+    const skill =
+      sw.kind === 'melee'
+        ? ((g) => (g ? `<b>${sw.name}</b> fire: it bites ${g.name} and throws it over its back` : `<b>${sw.name}</b> nobody right before it: walk up to an enemy, face it`))(match.gripTarget(u, sw))
+        : sw.kind === 'mend'
+          ? `<b>${sw.name}</b> ${match.mendTarget(u, sw) ? 'fire: your wall or bridge near it grows back whole' : 'no wall or bridge of yours to mend near it'}${left} · the turn goes on`
+          : sw.kind === 'scent'
+            ? ((q) => (q ? `<b>${sw.name}</b> fire: mark ${q.name}; you see it through walls for two of your turns, and your next blow on it hurts a quarter more` : `<b>${sw.name}</b> aim at an enemy no further than ${sw.reach}`))(match.scentTarget(u, sw)) + `${left} · the turn goes on`
+            : '';
     let aim = computer
       ? ''
       : gale
         ? `<b>${match.currentWeapon.name}</b> ${inPath === 0 ? 'nobody in its path' : inPath === 1 ? '1 bug in its path' : `${inPath} bugs in its path`} · A/D turn it · the next turn's wind blows its way · its slot again (or Q): beat it up`
+      : match.phase === 'aim' && skill
+        ? skill
       : marking && !match.mark
         ? comb && match.markWhy === 'not flat'
           ? 'it falls straight down: point at ground that faces up'

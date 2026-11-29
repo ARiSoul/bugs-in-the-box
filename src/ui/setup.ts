@@ -1,8 +1,8 @@
 import type { BugSpecies } from '../game/species';
 import { SPECIES } from '../game/species';
-import { classesOf, classSpecial, plainClass, type ClassDef } from '../game/classes';
+import { classesOf, classSpecial, PERK_TEXT, plainClass, type ClassDef } from '../game/classes';
 import { brings, type Gain, type Level } from '../game/progress';
-import { SPECIAL_AT, specialsAt, specialsOf } from '../game/weapons';
+import { SPECIAL_AT, specialsAt, specialsOf, WEAPONS } from '../game/weapons';
 import { SCENARIOS } from '../terrain/scenarios';
 import { letters } from './lettering';
 import { BUGS } from './emblems';
@@ -394,7 +394,10 @@ export class SetupScreen {
       .map((m) => (m.add !== undefined ? `${m.add >= 0 ? '+' : '−'}${Math.abs(m.add)} ${ATTR_NAMES[m.attr] ?? m.attr}` : `${(m.mul ?? 1) >= 1 ? '+' : '−'}${Math.round(Math.abs((m.mul ?? 1) - 1) * 100)}% ${ATTR_NAMES[m.attr] ?? m.attr}`))
       .join(', ');
     const special = q.special ? (classSpecial(q, reach) ? ` · <b>${SPECIAL_NAMES[q.special] ?? q.special}</b>` : ` · ${SPECIAL_NAMES[q.special] ?? q.special} at level ${SPECIAL_AT[1]}`) : '';
-    return `<b>${q.name}</b> ${mods || q.about}${special}`;
+    // (its own skill, and what it always does)
+    const skill = q.skill ? ` · skill <b>${WEAPONS.find((w) => w.id === q.skill)?.name ?? q.skill}</b>` : '';
+    const perks = (q.perks ?? []).map((k) => ` · ${PERK_TEXT[k]}`).join('');
+    return `<b>${q.name}</b> ${mods || q.about}${special}${skill}${perks}`;
   }
 
   /** The next class of its species for side `i`'s bug `k`. */

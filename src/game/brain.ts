@@ -5,7 +5,7 @@ import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -50,6 +50,8 @@ const GOOD = 22;
 const KILL = 25;
 /** What hurts its own side counts this many times. */
 const OWN = 1.6;
+/** What a grip is worth beyond its harm: it cannot miss. */
+const GRIP_SURE = 8;
 /** What a shot is worth for each enemy it leaves held in honey. */
 const HELD = 10;
 /** What setting an enemy in caramel is worth (beyond its burn): a turn it skips. */
@@ -147,6 +149,8 @@ export class Brain {
   private nearest = 0;
   private readonly end = new Float64Array(3);
   private specials = false;
+  /** Its class's skill thought of this turn (a mend, a scent: before the shot). */
+  private skilled = false;
   /** What holding an enemy in a web is worth to it this turn. */
   private webWorth = 0;
   private match: Match | null = null;
@@ -191,7 +195,7 @@ export class Brain {
     switch (this.state) {
       case 'look':
         if (this.timer === LOOK_TICKS) this.useKept(match, u);
-        if (--this.timer <= 0 && !this.seekBox(match, u) && !this.seekWall(match, u)) this.think(match, u);
+        if (--this.timer <= 0 && !this.preSkill(match, u) && !this.seekBox(match, u) && !this.seekWall(match, u)) this.think(match, u);
         break;
       case 'wall':
         this.wall(match, u);
@@ -242,6 +246,7 @@ export class Brain {
     this.away = null;
     this.building = null;
     this.specials = this.rng() < this.skill.special;
+    this.skilled = false;
     this.walls = this.rng() < WALL_MOOD;
     this.hides = this.rng() < HIDE_MOOD;
     this.webWorth = this.rng() < WEB_MOOD ? 24 : 12;
@@ -275,7 +280,7 @@ export class Brain {
     WEAPONS.forEach((w, index) => {
       if (!match.canUse(u, index) || (w.sceneTicks > 0 && !this.specials)) return;
       // (not a shot: what builds, hides or digs is thought of on its own; a burrow, as a way somewhere)
-      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow') return;
+      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent') return;
       if (marked(w)) {
         for (const e of enemies) this.queue.push(() => this.tryMark(match, u, w, index, e));
       } else if (w.kind === 'flock') {
@@ -284,6 +289,8 @@ export class Brain {
         for (const e of enemies) this.queue.push(() => this.tryColumn(match, u, index, e));
       } else if (w.kind === 'gale') {
         for (const e of enemies) this.queue.push(() => this.tryGale(match, u, w, index, e));
+      } else if (w.kind === 'melee') {
+        for (const e of enemies) this.queue.push(() => this.tryGrip(match, u, w, index, e));
       } else {
         for (const e of enemies) for (let k = 0; k < this.skill.arcs; k++) this.queue.push(() => this.tryArc(match, u, u.bug, bugs, w, index, e, k / this.skill.arcs, this.plans));
       }
@@ -577,6 +584,77 @@ export class Brain {
     }
     if (best) plans.push(best);
     return best ? best.score : 0;
+  }
+
+  /** A grip of an enemy right beside it: turned to it, bitten, and thrown over its back (where it lands too, as a gale's). */
+  private tryGrip(match: Match, u: Unit, w: Weapon, index: number, e: Unit): void {
+    const b = u.bug;
+    const dx = e.bug.x - b.x;
+    const dy = e.bug.y - b.y;
+    const dz = e.bug.z - b.z;
+    const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    const l = Math.sqrt(dx * dx + dz * dz);
+    if (e.cover || l < 0.3 || d > b.species.radius + e.bug.species.radius + w.reach - 0.2) return;
+    const p: Plan = { weapon: index, fx: dx / l, fz: dz / l, aimH: u.aimH, aimV: u.aimV, charge: 0, score: 0, target: e.id, mark: null };
+    const push = w.push ?? 0;
+    let fall = 0;
+    let alive = true;
+    if (e.web < 0) {
+      const flown = new Bug(e.bug.species);
+      flown.copy(e.bug);
+      if (match.gripHold(u, e, dir)) {
+        flown.x = dir[0];
+        flown.y = dir[1];
+        flown.z = dir[2];
+        flown.vx = flown.vy = flown.vz = 0;
+      }
+      flown.push(-p.fx * push, GRIP_LIFT, -p.fz * push);
+      step.move = step.turn = step.faceX = step.faceZ = 0;
+      step.jump = step.run = false;
+      for (let n = 0; n < GALE_FLIGHT && flown.alive; n++) {
+        flown.step(match.field, step);
+        if (flown.justLanded && flown.lastImpact > match.tuning.get(RULE.fallSafe)) fall = Math.max(fall, Math.round((flown.lastImpact - match.tuning.get(RULE.fallSafe)) * match.tuning.get(RULE.fallDamage)));
+        if (flown.justLanded) break;
+      }
+      alive = flown.alive;
+    }
+    p.score = this.harmScore(u, e, alive ? w.damage + fall : e.bug.health + w.damage);
+    // (a sure blow: no wind, no miss, no blast of its own so near)
+    if (p.score > 0) {
+      p.score += GRIP_SURE;
+      this.plans.push(p);
+    }
+  }
+
+  /** Before the shot: its class's skill, where it pays (a wall to mend; an enemy to mark). Once a turn. */
+  private preSkill(match: Match, u: Unit): boolean {
+    if (this.skilled) return false;
+    this.skilled = true;
+    const b = u.bug;
+    const p: Plan = { weapon: -1, fx: b.fx, fz: b.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: 0, target: -1, mark: null };
+    WEAPONS.forEach((w, index) => {
+      if (p.weapon >= 0 || !w.cls || !match.canUse(u, index)) return;
+      if (w.kind === 'mend' && match.mendTarget(u, w)) p.weapon = index;
+      if (w.kind === 'scent') {
+        // (the nearest enemy in its reach that it has not marked yet)
+        for (const e of this.enemies(match, u)) {
+          const dx = e.bug.x - b.x;
+          const dy = e.bug.y - b.y;
+          const dz = e.bug.z - b.z;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+          if (d > w.reach - 1 || d < 1e-3 || match.scented(u.team, e.id) || !toAim(b, dx / d, dy / d, dz / d, p)) continue;
+          p.weapon = index;
+          p.target = e.id;
+          break;
+        }
+      }
+    });
+    if (p.weapon < 0) return false;
+    this.plan = p;
+    this.state = 'aim';
+    this.timer = 6;
+    this.tuned = true;
+    return true;
   }
 
   // ---------------------------------------------------------------- what to do
@@ -1059,11 +1137,12 @@ export class Brain {
     if (!this.tuned) {
       this.tuned = true;
       this.timer = 8;
-      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale') this.tune(match, u, w, p);
+      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'melee') this.tune(match, u, w, p);
       return;
     }
     o.fire = true;
-    if (w.kind === 'burst') this.state = 'flown';
+    // (what goes on with the turn: from where it is, then)
+    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent') this.state = 'flown';
     else if (w.kind === 'flock') this.state = 'done';
     else if (w.kind === 'shelter') {
       // (no room for it here: a shot, then)

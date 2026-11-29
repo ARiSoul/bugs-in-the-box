@@ -12,7 +12,7 @@ import { MARCHER, type BugSpecies } from './species';
 import { before, bridgePieces, laid, PIECE, SPAN, SPANS, toPiece, WALL_DEEP, wallPieces, type Site } from './build';
 import { Flock, layRings, type FlockInput, type Ring } from './flock';
 import { KEPT, type Tag } from './actions';
-import { classOf, classSpecial } from './classes';
+import { classOf, classSpecial, hasPerk } from './classes';
 import { BURN_HURTS, HONEY_TURNS, HONEY_WIDE, reaction, SMOTHERED, tagsOf } from './reactions';
 import { LEVELS, levelAt, passive, type Growth, type Tally } from './progress';
 import { BOX, ITEM_KINDS, Items, type Item, type ItemKind } from './items';
@@ -241,6 +241,14 @@ export type MatchEvent =
   | { type: 'gale'; unit: number; x: number; y: number; z: number; dx: number; dy: number; dz: number; reach: number; cone: number; hit: number[] }
   /** A gale's front got to a bug: it is thrown so. */
   | { type: 'galeHit'; unit: number; vx: number; vy: number; vz: number }
+  /** A soldier gripped an enemy, bit it and threw it over its back so. */
+  | { type: 'grip'; unit: number; target: number; vx: number; vy: number; vz: number }
+  /** A worker mended a wall or bridge of its team's: how many of its pieces grew back, about where. */
+  | { type: 'mend'; unit: number; build: number; pieces: number; x: number; y: number; z: number }
+  /** A scout marked an enemy by scent, for its team. */
+  | { type: 'scent'; unit: number; target: number; team: number }
+  /** A scent is gone: its blow was struck, or its time ran out. */
+  | { type: 'scentGone'; target: number; team: number; struck: boolean }
   /** Tags met on a bug: what came of it, in a word (a web burnt off it, its shelter burnt, a swarm slowed...). */
   | { type: 'reacted'; unit: number; word: string }
   | { type: 'ring'; index: number; x: number; y: number; z: number }
@@ -448,6 +456,13 @@ const SHOCK: readonly Tag[] = ['electric'];
 const NONE: readonly Tag[] = [];
 const SWARMING: readonly Tag[] = ['swarm'];
 const GALE_TAGS: readonly Tag[] = ['air'];
+const GRIP_TAGS: readonly Tag[] = ['alive'];
+/** How long after a grip the camera stays on the bug thrown. */
+const GRIP_LINGER = Math.round(1.2 * TICK_RATE);
+/** How far round from straight before it a gripped enemy may be (the cosine). */
+const GRIP_FRONT = 0.35;
+/** How hard a gripped enemy is thrown up, beside its push back. */
+export const GRIP_LIFT = 11;
 const WEB = WEAPONS.findIndex((w) => w.kind === 'web');
 /** After hiding there is a moment to see it (ticks). */
 const HIDE_TICKS = 70;
@@ -525,6 +540,8 @@ export class Match {
   readonly units: Unit[] = [];
   readonly projectiles: Projectile[] = [];
   readonly webs: Web[] = [];
+  /** Enemies marked by scent: by which team, for how many more turns (of any team). */
+  readonly scents: { unit: number; team: number; turns: number }[] = [];
   /** The ant column on its way, if any. */
   column: Column | null = null;
   /** The brood on its way, if any, and the spot marked for one. */
@@ -744,9 +761,14 @@ export class Match {
     this.quarterTurns = options.turned ?? 0;
     this.luck = createRng(seed * 1597334677 + 411);
     this.items = new Items(field, this.luck, options.spawnLevels === true, options.confine ?? null, this.physics);
-    this.pools = teams.map((t) => {
+    this.pools = teams.map((t, ti) => {
       const r = new Resources();
-      WEAPONS.forEach((w) => r.set(usesPool(w.id), w.species === undefined || w.species === t.species.id ? (w.start ?? 0) : 0));
+      const mine = this.units.filter((u) => u.team === ti);
+      const of = (cls: string): number => mine.filter((u) => u.cls.id === cls).length;
+      const spare = mine.filter((u) => hasPerk(u.cls, 'spare-burst')).length;
+      WEAPONS.forEach((w) =>
+        r.set(usesPool(w.id), w.species === undefined || w.species === t.species.id ? (w.start ?? 0) * (w.cls ? of(w.cls) : 1) + (w.kind === 'burst' ? spare : 0) : 0),
+      );
       r.set(WORKS_POOL, WORKS);
       r.set(AGAIN_POOL, t.growth?.passives.includes('many-hands') ? 1 : 0);
       r.set(CHARGE_POOL, 0);
@@ -1003,10 +1025,22 @@ export class Match {
       this.burst(unit);
       return IDLE;
     }
+    if (fireDown && w.kind === 'mend') {
+      this.mend(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'scent') {
+      this.scent(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'melee' && !this.gripTarget(unit, w)) {
+      this.events.push({ type: 'noRoom', unit: unit.id });
+      return IDLE;
+    }
     if (fireDown && unit.bug.grounded) {
       if (w.kind === 'wall' || w.kind === 'bridge') this.build(unit, w);
       else if (w.kind === 'shelter') this.shelter(unit, w);
-      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
+      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || w.kind === 'melee' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
       else if (!marked(w)) {
         this.charging = true;
         this.power = 0;
@@ -1057,7 +1091,10 @@ export class Match {
   has(u: Unit, index: number): boolean {
     // (of its species' special attacks, only the one its team took; testing: all of them)
     if (WEAPONS[index].sceneTicks > 0 && index !== this.specialOf(u) && !(this.testing && WEAPONS[index].species === u.bug.species.id)) return false;
-    return hasWeapon(u.bug.species.id, WEAPONS[index]) || this.usesLeft(u.team, index) > 0;
+    // (a class's skill: only its own bugs')
+    const cls = WEAPONS[index].cls;
+    if (cls !== undefined && (u.cls.id !== cls || u.bug.species.id !== WEAPONS[index].species)) return false;
+    return hasWeapon(u.bug.species.id, WEAPONS[index]) || this.usesLeft(u.team, index, u) > 0;
   }
 
   /**
@@ -1087,13 +1124,13 @@ export class Match {
     return w ? weaponIndex(w) : -1;
   }
 
-  /** How often a team may still use what it has only some of. */
-  usesLeft(team: number, index: number): number {
+  /** How often a team may still use what it has only some of (by `u`: a worker builds without the works). */
+  usesLeft(team: number, index: number, u?: Unit): number {
     const r = this.pools[team];
     const w = WEAPONS[index];
     if (this.testing && w.start !== undefined) return TESTING_USES;
     const n = r.amount(usesPool(w.id));
-    return w.start === undefined || w.alone ? n : Math.min(n, r.amount(WORKS_POOL));
+    return w.start === undefined || w.alone || (u && hasPerk(u.cls, 'free-works')) ? n : Math.min(n, r.amount(WORKS_POOL));
   }
 
   /** Whether the unit can use weapon `index` now. */
@@ -1109,7 +1146,7 @@ export class Match {
   /** `a` is used by `u`: what it costs comes off its side's pools, and its limit a turn counts it. */
   private use(u: Unit, a: AbilityDef): void {
     const team = u.team;
-    if (!this.testing) pay(costFor(a, u.bug.species.id), this.pools[team]);
+    if (!this.testing) pay(hasPerk(u.cls, 'free-works') ? costFor(a, u.bug.species.id).filter((c) => c.pool !== WORKS_POOL) : costFor(a, u.bug.species.id), this.pools[team]);
     if (a.perTurn !== undefined) this.usedOn.set(a.id, this.turnNumber);
   }
 
@@ -1154,7 +1191,9 @@ export class Match {
 
   /** Spaces for items. */
   spaces(team: number): number {
-    return this.options.bag ?? levelAt(this.teams[team].growth?.level ?? 1).spaces + this.passive(team, 'carrier');
+    // (one more, where it has a worker)
+    const pockets = this.units.some((u) => u.team === team && hasPerk(u.cls, 'pocket')) ? 1 : 0;
+    return this.options.bag ?? levelAt(this.teams[team].growth?.level ?? 1).spaces + this.passive(team, 'carrier') + pockets;
   }
 
   /** How far a unit may charge a shot (in honey, not all the way). */
@@ -1897,6 +1936,9 @@ export class Match {
     else if (w.kind === 'gale') {
       // (the bugs it throws are looked at as they fly: from its last hit on)
       this.lingerTicks = this.gale(unit, w) + GALE_LINGER;
+    } else if (w.kind === 'melee') {
+      this.grip(unit, w);
+      this.lingerTicks = GRIP_LINGER;
     }
     else this.projectiles.push(this.makeProjectile(unit, w, this.power));
     this.phase = 'flight';
@@ -1970,6 +2012,184 @@ export class Match {
       this.struck(q, g.damage, GALE_TAGS);
       if (q.bug.alive) q.bug.push(g.vx, g.vy, g.vz);
     }
+  }
+
+  /** The enemy a grip of `u`'s would take: the nearest right before it, in its reach, not in a shelter (none: null). */
+  gripTarget(u: Unit, w: Weapon): Unit | null {
+    const b = u.bug;
+    let best: Unit | null = null;
+    let bd = Infinity;
+    for (const q of this.units) {
+      if (q.team === u.team || !q.bug.alive || q.cover) continue;
+      const dx = q.bug.x - b.x;
+      const dy = q.bug.y - b.y;
+      const dz = q.bug.z - b.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < 1e-6 || d > b.species.radius + q.bug.species.radius + w.reach) continue;
+      if ((dx * b.hx + dy * b.hy + dz * b.hz) / d < GRIP_FRONT) continue;
+      if (d < bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  /** A grip: the enemy right before it is bitten and thrown over its back (a web holds its own: bitten only). */
+  private grip(u: Unit, w: Weapon): void {
+    const q = this.gripTarget(u, w);
+    if (!q) return;
+    const b = u.bug;
+    // (back, the way it does not face, on the level; and up)
+    let bx = -b.hx;
+    let bz = -b.hz;
+    const l = Math.sqrt(bx * bx + bz * bz);
+    if (l > 0.2) {
+      bx /= l;
+      bz /= l;
+    } else {
+      const [dx, , dz] = this.aimDirection(u, aimed);
+      const k = Math.sqrt(dx * dx + dz * dz) || 1;
+      bx = -dx / k;
+      bz = -dz / k;
+    }
+    const push = w.push ?? 0;
+    const held = q.web >= 0;
+    const vx = held ? 0 : bx * push;
+    const vy = held ? 0 : GRIP_LIFT;
+    const vz = held ? 0 : bz * push;
+    this.events.push({ type: 'grip', unit: u.id, target: q.id, vx, vy, vz });
+    this.struck(q, Math.round(w.damage * this.hard), GRIP_TAGS);
+    if (!q.bug.alive || held) return;
+    // (lifted over its head first, where there is room, so it goes over its back, not into it)
+    if (this.gripHold(u, q, aimed)) {
+      q.bug.x = aimed[0];
+      q.bug.y = aimed[1];
+      q.bug.z = aimed[2];
+      q.bug.vx = q.bug.vy = q.bug.vz = 0;
+    }
+    q.bug.push(vx, vy, vz);
+  }
+
+  /** Where a grip of `u`'s lifts `q` before it throws it: over its head (into `out`); false: no room there, it is thrown from where it is. */
+  gripHold(u: Unit, q: Unit, out: Float64Array): boolean {
+    const b = u.bug;
+    const up = b.species.radius + q.bug.species.radius + 0.3;
+    out[0] = b.x + b.nx * up;
+    out[1] = b.y + b.ny * up;
+    out[2] = b.z + b.nz * up;
+    return this.field.sample(out[0], out[1], out[2]) > q.bug.species.radius;
+  }
+
+  /** A wall or bridge of `u`'s team that a mend of its would take: the nearest with something to mend, in reach (none: null). */
+  mendTarget(u: Unit, w: Weapon): Structure | null {
+    const b = u.bug;
+    let best: Structure | null = null;
+    let bd = w.reach * w.reach;
+    for (const s of this.structures) {
+      if (s.team !== u.team || (s.weapon.kind !== 'wall' && s.weapon.kind !== 'bridge')) continue;
+      let hurt = s.fire.size > 0;
+      let near = Infinity;
+      for (let i = 0; i < s.pieces.length; i += PIECE) {
+        if (!hurt && !this.stands(s, i) && this.roomFor(s.pieces, i)) hurt = true;
+        const dx = s.pieces[i] - b.x;
+        const dy = s.pieces[i + 1] - b.y;
+        const dz = s.pieces[i + 2] - b.z;
+        const d = dx * dx + dy * dy + dz * dz;
+        if (d < near) near = d;
+      }
+      if (hurt && near <= bd) {
+        bd = near;
+        best = s;
+      }
+    }
+    return best;
+  }
+
+  /** A worker mends: what was blown or burnt off grows back where there is room, its fire goes out. The turn goes on. */
+  private mend(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const s = this.spentThisTurn(a) || !u.bug.alive ? null : this.mendTarget(u, w);
+    if (!s) {
+      this.events.push({ type: 'noRoom', unit: u.id });
+      return;
+    }
+    this.use(u, a);
+    for (const slot of s.fire.keys()) this.events.push({ type: 'fireOut', build: s.id, slot });
+    s.fire.clear();
+    let back = 0;
+    let first = -1;
+    for (let i = 0; i < s.pieces.length; i += PIECE) {
+      if (this.stands(s, i) || !this.roomFor(s.pieces, i)) continue;
+      this.field.deposit?.(s.pieces.slice(i, i + PIECE));
+      s.gone.delete(s.pieces[i + 10]);
+      if (first < 0) first = i;
+      back++;
+    }
+    const at = first < 0 ? 0 : first;
+    if (back > 0) {
+      const gone: number[] = [];
+      for (let i = 0; i < s.pieces.length; i += PIECE) if (!this.stands(s, i)) gone.push(s.pieces[i + 10]);
+      this.events.push({ type: 'regrown', build: s.id, slot: s.pieces[at + 10], gone, x: s.pieces[at], y: s.pieces[at + 1], z: s.pieces[at + 2] });
+    }
+    this.events.push({ type: 'mend', unit: u.id, build: s.id, pieces: back, x: s.pieces[at], y: s.pieces[at + 1], z: s.pieces[at + 2] });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** The enemy a scent of `u`'s would mark: the one nearest its aim, within its reach and cone; walls do not stop it (none: null). */
+  scentTarget(u: Unit, w: Weapon): Unit | null {
+    const b = u.bug;
+    const [ax, ay, az] = this.aimDirection(u, aimed);
+    let best: Unit | null = null;
+    let bc = w.cone ?? 1;
+    for (const q of this.units) {
+      if (q.team === u.team || !q.bug.alive) continue;
+      const dx = q.bug.x - b.x;
+      const dy = q.bug.y - b.y;
+      const dz = q.bug.z - b.z;
+      const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      if (d < 1e-6 || d > w.reach) continue;
+      const c = (dx * ax + dy * ay + dz * az) / d;
+      if (c >= bc) {
+        bc = c;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  /** Whether `team` has marked unit `id` by scent. */
+  scented(team: number, id: number): boolean {
+    return this.scents.some((s) => s.team === team && s.unit === id);
+  }
+
+  /** A scout marks an enemy by scent, for its team's next turns. The turn goes on. */
+  private scent(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const q = this.spentThisTurn(a) || !u.bug.alive ? null : this.scentTarget(u, w);
+    if (!q) {
+      this.events.push({ type: 'noRoom', unit: u.id });
+      return;
+    }
+    this.use(u, a);
+    for (let k = this.scents.length - 1; k >= 0; k--) if (this.scents[k].team === u.team && this.scents[k].unit === q.id) this.scents.splice(k, 1);
+    // (its team's next turns: every team's turn counts it down, from the next one on)
+    this.scents.push({ unit: q.id, team: u.team, turns: this.tuning.get(RULE.scentTurns) * this.teams.length + 1 });
+    this.events.push({ type: 'scent', unit: u.id, target: q.id, team: u.team });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** Whether a soldier of `u`'s team (not `u`) stands near enough to guard it. */
+  private guarded(u: Unit): boolean {
+    const r = this.tuning.get(RULE.guardReach);
+    for (const q of this.units) {
+      if (q === u || q.team !== u.team || !q.bug.alive || !hasPerk(q.cls, 'guard')) continue;
+      const dx = q.bug.x - u.bug.x;
+      const dy = q.bug.y - u.bug.y;
+      const dz = q.bug.z - u.bug.z;
+      if (dx * dx + dy * dy + dz * dz <= r * r) return true;
+    }
+    return false;
   }
 
   /** A flock of this unit's, where it would set out now. */
@@ -2296,6 +2516,12 @@ export class Match {
         this.rings = [];
         this.weapon = this.keptBy(u);
         for (let q = this.webs.length - 1; q >= 0; q--) if (--this.webs[q].turns < 0) this.removeWeb(this.webs[q], false);
+        for (let q = this.scents.length - 1; q >= 0; q--) {
+          const s = this.scents[q];
+          if (--s.turns > 0 && this.units[s.unit].bug.alive) continue;
+          this.scents.splice(q, 1);
+          this.events.push({ type: 'scentGone', target: s.unit, team: s.team, struck: false });
+        }
         this.retreatTicks = 0;
         this.charging = false;
         this.power = 0;
@@ -2984,7 +3210,12 @@ export class Match {
       const dist = Math.sqrt(ex * ex + ey * ey + ez * ez);
       const f = blastShare(b, x, y, z, w);
       if (f <= 0) continue;
-      this.struck(u, Math.round(w.damage * this.hard * f), tags);
+      let hurt = Math.round(w.damage * this.hard * f);
+      if (hurt > 0 && this.guarded(u)) {
+        hurt = Math.round(hurt * this.tuning.get(RULE.guard));
+        this.events.push({ type: 'reacted', unit: u.id, word: 'guarded' });
+      }
+      this.struck(u, hurt, tags);
       // thrown away from the blast, with an upward bias so it does not just slide
       let kx = 0;
       let ky = 1;
@@ -3213,6 +3444,15 @@ export class Match {
     if (tire && amount > 0) {
       said(tire.word);
       amount = Math.round(amount * tire.value);
+    }
+    // (marked by scent: the next blow of the team that marked it hurts more)
+    const side = this.units[this.active].team;
+    const k = amount > 0 && side !== u.team ? this.scents.findIndex((s) => s.team === side && s.unit === u.id) : -1;
+    if (k >= 0) {
+      this.scents.splice(k, 1);
+      amount = Math.round(amount * this.tuning.get(RULE.scentBonus));
+      said('tracked');
+      this.events.push({ type: 'scentGone', target: u.id, team: side, struck: true });
     }
     this.damage(u, amount, by.includes('electric'));
   }

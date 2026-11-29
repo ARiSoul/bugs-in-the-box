@@ -57,7 +57,7 @@ export class Inventory {
   experience: (team: number) => number | null = () => null;
   private species = '';
   /** The special attack its team took (weapon index). */
-  private took = -1;
+  private took = '';
   private tab: Category = 'defence';
   private chosen = '';
   private open = false;
@@ -215,7 +215,7 @@ export class Inventory {
     const id = u.bug.species.id;
     const level = match.teams[u.team].growth?.level ?? 1;
     const count = levelAt(level).slots;
-    const took = match.specialOf(u) + (match.testing ? 1000 : 0);
+    const took = `${match.specialOf(u)}|${match.testing}|${u.cls.id}`;
     if (id !== this.species || count !== this.count || took !== this.took) {
       this.species = id;
       this.took = took;
@@ -238,6 +238,14 @@ export class Inventory {
           const at = free >= 0 ? free : this.slots.findIndex((s, i) => i > 0 && !isSpecial(s) && s !== 'burst');
           if (at >= 0) this.slots[at] = w.id;
         }
+      // (a class's skill: its own in a slot, the first free, else the last that is not a special or Burst; other classes' out)
+      const own = u.cls.skill ?? '';
+      this.slots = this.slots.map((s) => (s !== own && WEAPONS.some((w) => w.id === s && w.cls !== undefined) ? '' : s));
+      if (own && !this.slots.includes(own)) {
+        const free = this.slots.indexOf('');
+        const at = free >= 0 ? free : lastOf(this.slots, (s) => !isSpecial(s) && s !== 'burst');
+        if (at >= 0) this.slots[at] = own;
+      }
       this.chosen = '';
     }
     const load = Math.floor((match.skill[u.team] / SKILL_FULL) * 50) / 50;
@@ -292,4 +300,10 @@ export class Inventory {
         ? `<div class="inv-about" style="--g:${colorOf(about)}">${picture(about)}<div><b>${about.name}</b><p>${about.text}</p>${about.tags.map((t) => `<span>${t}</span>`).join('')}</div></div>`
         : '<div class="inv-about"><p>Drag anything to a slot. Click it to read what it does, twice to use it.</p></div>');
   }
+}
+
+/** The last index whose item passes `f` (-1: none). */
+function lastOf<T>(list: readonly T[], f: (x: T) => boolean): number {
+  for (let i = list.length - 1; i >= 0; i--) if (f(list[i])) return i;
+  return -1;
 }

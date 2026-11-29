@@ -37,8 +37,12 @@ export type WeaponKind =
   | 'bridge'
   /** The bug hides until its next turn, in the way of its species (instead of a shot). */
   | 'shelter'
-  /** A screen of silk before the bug: it catches the shots of the other teams. */
- ;
+  /** No projectile: the bug grabs an enemy right before it, bites, and throws it over its back, at once. */
+  | 'melee'
+  /** Its team's wall or bridge near it is mended: what was blown or burnt away grows back, its fire goes out; the turn goes on. */
+  | 'mend'
+  /** The enemy nearest its aim is marked by scent: its team sees it through walls a while, and its next blow on it hurts more; the turn goes on. */
+  | 'scent';
 
 export interface Weapon {
   readonly id: string;
@@ -75,6 +79,8 @@ export interface Weapon {
   readonly sceneTicks: number;
   /** The only species that has it (none: every bug). */
   readonly species?: string;
+  /** The only class of that species that has it (none: every bug of the species). */
+  readonly cls?: string;
   /**
    * A use at a time (see Match.stock): from a box on the map, or, for what is built and where bugs hide, the uses a team
    * has in a match (`start`). Those share a total too (WORKS).
@@ -359,7 +365,16 @@ export const HONEY_FALL: Weapon = {
   color: 0xffb21e,
 };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL];
+/** The soldier ant's skill: it grabs an enemy right before it in its jaws, bites, and throws it over its back. Ends the turn. */
+export const GRIP: Weapon = { ...BASE, id: 'grip', name: 'Grip', kind: 'melee', species: 'ant', cls: 'soldier', damage: 20, reach: 1.6, push: 9, color: 0xc0583a };
+
+/** The worker ant's skill: a wall or bridge of its team's near it is mended. Twice a match for each worker, once a turn; the turn goes on. */
+export const SCAFFOLD: Weapon = { ...BASE, id: 'scaffold', name: 'Scaffold', kind: 'mend', species: 'ant', cls: 'worker', found: true, start: 2, alone: true, reach: 10, color: 0xd9a85c };
+
+/** The scout ant's skill: the enemy nearest its aim is marked by scent. Twice a match for each scout, once a turn; the turn goes on. */
+export const SCENT_TRAIL: Weapon = { ...BASE, id: 'scent-trail', name: 'Scent Trail', kind: 'scent', species: 'ant', cls: 'scout', found: true, start: 2, alone: true, reach: 60, cone: 0.94, color: 0xffc94a };
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

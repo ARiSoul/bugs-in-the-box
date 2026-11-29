@@ -37,6 +37,7 @@ import { WebViews } from './render/webs';
 import { DrawnGround } from './render/drawnGround';
 import { ChunkRenderer } from './render/ChunkRenderer';
 import { ExplosionFlashes, LineFlashes } from './render/effects';
+import { ScentMarks } from './render/scents';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
 import { MeshWorkers, type MeshBatch } from './render/MeshWorkers';
@@ -244,6 +245,7 @@ const ground = new DrawnGround(terrain);
 const flashes = new ExplosionFlashes(stage.scene);
 const lines = new LineFlashes(stage.scene);
 const gales = new GaleView(stage.scene);
+const scents = new ScentMarks(stage.scene);
 /** A gale's way while it is aimed (render only). */
 const galeDir = new Float64Array(3);
 const texts = new FloatingTexts(stage.hud);
@@ -477,6 +479,7 @@ function newTeams(s: number, turns = 0): void {
   buildViews.clear(match.teams.map((t) => t.species.id));
   burrows.clear();
   gales.clear();
+  scents.clear();
   flung.clear();
   galeLook = -1;
   galeVictim = -1;
@@ -514,6 +517,17 @@ function showDamage(unit: number, amount: number, long: boolean): void {
     at.set(u.bug.x, u.bug.y + bugViews[unit].height - 0.2, u.bug.z).add(at2);
   }
   texts.spawn(`-${amount}`, stung ? 0xffc83a : match.teams[u.team].color, at, beside ? 1.2 : long && !stung ? 2.6 : 1.1, stung ? 1.8 : 1);
+}
+
+/** A word over a bug (what was done to it): over it, or, up in the HUD's band, beside its name (the side its damage is not). */
+function wordOver(unit: number, word: string, color: number): void {
+  const u = match.units[unit];
+  at.set(u.bug.x, u.bug.y + bugViews[unit].height + 2.2, u.bug.z);
+  if (at3.copy(at).project(stage.camera).y > 0.6) {
+    at2.set(unit % 2 ? -3.8 : 3.8, 0, 0).applyQuaternion(stage.camera.quaternion);
+    at.set(u.bug.x, u.bug.y + bugViews[unit].height + 0.4, u.bug.z).add(at2);
+  }
+  texts.spawn(word, color, at, 1.2);
 }
 
 /** The sight of a special attack: where its dart points, and how far the string is drawn. */
@@ -756,6 +770,30 @@ function handleEvents(events: readonly MatchEvent[]): void {
         galeWay[1] = e.dz / hl;
         break;
       }
+      case 'grip': {
+        // (torn up in its jaws and thrown over its back: it tumbles as it flies, as one a gale threw)
+        const u = match.units[e.target];
+        gales.hit(at.set(u.bug.x, u.bug.y, u.bug.z), e.vx, e.vy + 4, e.vz);
+        bugViews[e.target].view.flash = 1;
+        bugViews[e.unit].view.flash = 0.5;
+        if (e.vy > 0) flung.set(e.target, match.tick);
+        wordOver(e.target, 'gripped!', 0xff9a6a);
+        shake = Math.max(shake, 0.3);
+        break;
+      }
+      case 'mend':
+        // (soil and splinters packed back in: dust where it grew back)
+        if (e.pieces > 0) buildViews.dust(e.x, e.y, e.z, 8);
+        texts.spawn(e.pieces > 0 ? 'mended' : 'put out', 0xd9a85c, at.set(e.x, e.y + 3, e.z), 1.2);
+        break;
+      case 'scent': {
+        scents.add(e.target, at.copy(bugViews[e.unit].view.root.position), at2.copy(bugViews[e.target].view.root.position), performance.now());
+        wordOver(e.target, 'tracked', 0xffc94a);
+        break;
+      }
+      case 'scentGone':
+        scents.remove(e.target);
+        break;
       case 'galeHit': {
         const u = match.units[e.unit];
         gales.hit(at.set(u.bug.x, u.bug.y, u.bug.z), e.vx, e.vy, e.vz);
@@ -2224,6 +2262,7 @@ function frame(now: number): void {
   flashes.update(now);
   lines.update(now);
   gales.update(now);
+  scents.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
   texts.update(now);
   placeLabels();
   burrows.update(match, scaled);

@@ -268,6 +268,24 @@ export class GameSounds {
         engine.play('cloth', { at, rate: 0.8, level: 0.7 });
         break;
       }
+      case 'grip': {
+        // (jaws shut on it, it is torn up and thrown)
+        const at = match.units[e.target].bug;
+        engine.play('bite', { at, rate: 0.7, level: 1.3 });
+        engine.play('impact', { at, rate: 1.2, level: 0.7 });
+        engine.play('lob', { at, rate: 0.8, level: 0.8 });
+        break;
+      }
+      case 'mend':
+        // (soil and splinters packed back in)
+        engine.play('burrow', { at: e, rate: 1.2, level: 0.9 });
+        engine.play('step', { at: e, rate: 0.7, level: 0.8 });
+        break;
+      case 'scent':
+        // (a quick, high chirp of the antennae, and one over the enemy)
+        engine.play('spark', { at: match.units[e.unit].bug, rate: 1.8, level: 0.5 });
+        engine.play('ring', { at: match.units[e.target].bug, rate: 1.3, level: 0.6 });
+        break;
       case 'burst':
         engine.play('lob', { at: match.units[e.unit].bug, rate: 1.7, level: 1.2 });
         engine.play('wings', { at: match.units[e.unit].bug, rate: 1.6, level: 0.6 });

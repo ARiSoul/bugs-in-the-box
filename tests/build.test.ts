@@ -13,8 +13,8 @@ const at = (w: Weapon): number => WEAPONS.indexOf(w);
 const plain = (): Terrain => world(4, 2, 2, (_i, j) => j - 10);
 const gap = (): Terrain => world(4, 2, 2, (i, j) => Math.max(j - 20, 4 - Math.abs(i - 28)));
 
-function setup(t: Terrain, a: BugSpecies = ANT, b: BugSpecies = ANT): Match {
-  const m = new Match(t, [{ name: 'A', species: a, color: 0, size: 1 }, { name: 'B', species: b, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
+function setup(t: Terrain, a: BugSpecies = ANT, b: BugSpecies = ANT, members?: string[]): Match {
+  const m = new Match(t, [{ name: 'A', species: a, color: 0, size: 1, members }, { name: 'B', species: b, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
   even(m);
   m.units[0].bug.drop(t, 20, 32);
   m.units[1].bug.drop(t, 44, 32);
@@ -106,7 +106,8 @@ describe('building', () => {
 
 describe('limits', () => {
   it('each kind has its own, and all of them a total, for the whole match', () => {
-    const m = setup(plain());
+    // (a soldier: a worker builds without the works, see ant-classes.test)
+    const m = setup(plain(), ANT, ANT, ['soldier']);
     let n = 0;
     for (const w of [RAMPART, RAMPART, RAMPART, LIVING_BRIDGE, ANTHILL, ANTHILL]) {
       if (!m.canUse(m.activeUnit, at(w))) continue;

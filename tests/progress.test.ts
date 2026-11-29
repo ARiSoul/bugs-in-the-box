@@ -29,9 +29,9 @@ function run(m: Match, ticks: number, input: Partial<MatchInput> = {}): MatchEve
   }
   return events;
 }
-function setup(s: BugSpecies, passives: string[], size = 1, enemy: BugSpecies = ANT): Match {
+function setup(s: BugSpecies, passives: string[], size = 1, enemy: BugSpecies = ANT, members?: string[]): Match {
   const t = plain();
-  const m = new Match(t, [{ name: 'A', species: s, color: 0, size, growth: { level: 8, passives, items: {} } }, { name: 'B', species: enemy, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
+  const m = new Match(t, [{ name: 'A', species: s, color: 0, size, members, growth: { level: 8, passives, items: {} } }, { name: 'B', species: enemy, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
   even(m);
   m.units.forEach((u) => u.bug.drop(t, u.team ? 44 : 20, u.team ? 32 : 32 + u.id * 2));
   run(m, 60, { faceX: 1 });
@@ -120,7 +120,8 @@ describe('passives', () => {
     run(m, 1, { fire: true });
     run(m, 3);
     expect(was - m.units[1].bug.health).toBe(15);
-    const n = setup(ANT, ['nursery', 'many-hands']);
+    // (a soldier: a worker builds without the works)
+    const n = setup(ANT, ['nursery', 'many-hands'], 1, ANT, ['soldier']);
     run(n, 1, { weapon: at(RAMPART) });
     run(n, 1, { place: [20, 10, 42, 0, 0, 1] });
     expect(n.built).toBe(false);
