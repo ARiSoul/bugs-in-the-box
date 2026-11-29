@@ -25,6 +25,8 @@ export class Marchers {
   private mouse = { x: -999, y: -999 };
   /** They run for the button. */
   hurry = false;
+  /** Each team's colour, left to right: an ant takes the one of the stretch it is on. */
+  colors: readonly string[] = ['#ff6b55', '#5fb4ff'];
 
   constructor() {
     this.canvas.className = 'marchers';
@@ -94,7 +96,8 @@ export class Marchers {
       a.x += (a.dir * v * dt) / Math.max(1, w);
       if (a.x > 1.04) a.x = -0.04;
       else if (a.x < -0.04) a.x = 1.04;
-      this.ant(a, a.x * w, HIGH - 1, a.x < 0.5 ? '#ff6b55' : '#5fb4ff');
+      const c = this.colors;
+      this.ant(a, a.x * w, HIGH - 1, c[Math.min(c.length - 1, Math.max(0, Math.floor(a.x * c.length)))]);
     }
   }
 

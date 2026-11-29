@@ -194,7 +194,8 @@ export class SetupScreen {
   /** A map's name, large, while it is made (it moves on while the page is busy)... */
   call(): void {
     const s = SCENARIOS.find((q) => q.id === this.choice.scenario);
-    this.called.innerHTML = letters(s?.name ?? '', { fill: PLACES[this.choice.scenario]?.[1] });
+    // (and that it is being got ready: a new map's look is made the first time, which takes a few seconds)
+    this.called.innerHTML = letters(s?.name ?? '', { fill: PLACES[this.choice.scenario]?.[1] }) + '<span class="ready">getting it ready<i></i><i></i><i></i></span>';
     this.called.classList.remove('on', 'off');
     void this.called.offsetWidth;
     this.called.classList.add('on');
@@ -215,6 +216,8 @@ export class SetupScreen {
     this.placeName(c.scenario);
     // (three or four teams: smaller cards, two on each side; the ones not in this match away)
     this.root.classList.toggle('many', c.teams > 2);
+    // (the little ants along the bar in the teams' colours, in their order)
+    this.marchers.colors = TEAM_SIDES.slice(0, c.teams).map((s) => s.css);
     // (left to right in the order they play, as the HUD and the fighters: the first half on the left, top to bottom)
     const left = Math.floor(c.teams / 2);
     for (let i = 0; i < MAX_TEAMS; i++) {

@@ -104,6 +104,9 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     forceWebGL: !hasWebGPU,
   });
   await renderer.init();
+  const baseContext = renderer.contextNode;
+  // (for the debug tools: its caches of shaders and pipelines, counted in reviews)
+  (globalThis as { __renderer?: unknown }).__renderer = renderer;
   const isGPU = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
@@ -250,6 +253,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   // ---- the menus' layer: a pass of its own, in the picture only while a menu is up
   let menuOn = false;
   let holding = false;
+  /** The menus alone, over the dark: drawn while the world's shaders are compiled. */
+  let menuOnly: THREE.RenderPipeline | null = null;
   let plain: THREE.Node<'vec4'> | null = null;
   const menuScene = new THREE.Scene();
   menuScene.environment = scene.environment;
@@ -405,7 +410,27 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       holding = false;
     },
     render(seconds: number, dt: number) {
-      if (holding) return;
+      if (holding) {
+        // (the world's shaders are being compiled: the world is not drawn, but the menus go on over the dark; the pass
+        // being compiled holds the renderer's target while it waits, so the menus are drawn round it)
+        if (!menuOn) return;
+        const target = renderer.getRenderTarget();
+        const mrt = renderer.getMRT();
+        const context = renderer.contextNode;
+        renderer.setRenderTarget(null);
+        renderer.setMRT(null);
+        renderer.contextNode = baseContext;
+        menuOnly ??= ((): THREE.RenderPipeline => {
+          const p = new THREE.RenderPipeline(renderer);
+          p.outputNode = withMenu(vec4(0, 0, 0, 1));
+          return p;
+        })();
+        menuOnly.render();
+        renderer.setRenderTarget(target);
+        renderer.setMRT(mrt);
+        renderer.contextNode = context;
+        return;
+      }
       glow.update(seconds);
       heat.update(camera, seconds);
       leds.update(seconds);

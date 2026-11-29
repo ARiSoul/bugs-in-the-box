@@ -1068,6 +1068,8 @@ hud.bench.addEventListener('click', () => {
 const menuAtStart = !usesDebugCamera(hooks) && !hooks.perf && params.get('play') !== '1' && !online;
 if (menuAtStart && params.get('seed') === null) seed = randomSeed();
 const menus = {
+  /** A map's shaders are being compiled (see `warm`). */
+  warming: false,
   setup: false,
   over: false,
   time: 0,
@@ -1102,6 +1104,7 @@ const setup = new SetupScreen(choice, {
     heroes.set(i, choice.species[i]);
   },
   onTeams: (n) => {
+    menuColors(n);
     heroes.count(n);
     // (the new sides' fighters drop in; the others move apart)
     for (let i = 0; i < n; i++) if (!heroes.has(i)) heroes.set(i, choice.species[i], 0.1);
@@ -1222,8 +1225,14 @@ function openSetup(): void {
   heroes.stage.setMap(scenario.id);
   heroes.clear();
   heroes.count(rules.teams);
+  menuColors(rules.teams);
   for (let i = 0; i < rules.teams; i++) heroes.set(i, picked[i], 0.25 + i * 0.22);
   setup.show();
+}
+/** The menu's two colours over the picture: the first team's on the left, the last's on the right. */
+function menuColors(n: number): void {
+  stage.menu.left.value.setHex(SIDES[0].color);
+  stage.menu.right.value.setHex(SIDES[Math.max(1, n - 1)].color);
 }
 /** The choice becomes the match. */
 function startMatch(): void {
@@ -1298,6 +1307,12 @@ function openEnding(): void {
   stage.hud.visible = false;
   stage.menu.open.value = 1.4;
   stage.menu.seam.value = match.winner < 0 ? 0 : match.winner % 2 ? -0.75 : 0.75;
+  // (more than two teams: the winner's colour, all over)
+  menuColors(match.teams.length);
+  if (match.teams.length > 2 && match.winner >= 0) {
+    stage.menu.left.value.setHex(SIDES[match.winner].color);
+    stage.menu.right.value.setHex(SIDES[match.winner].color);
+  }
   stage.menu.show(true);
   heroes.stage.setMap(scenario.id);
   heroes.clear();
@@ -1365,9 +1380,12 @@ function updateMenus(dt: number): void {
         hud.seed.value = String(seed);
         newMatch(seed);
         music.choose('menu');
+        // (its shaders are compiled at once: the new map is not drawn before)
         menus.warm = false;
+        menus.warming = true;
         void stage.warm().then(() => {
           menus.warm = true;
+          menus.warming = false;
         });
         heroes.stage.setMap(scenario.id);
         introT = -1;
