@@ -34,9 +34,12 @@ export interface ClassDef {
  * - `clinging`: blasts throw it less far (RULE.clinging);
  * - `scavenger`: a box it opens heals it too (RULE.scavenger);
  * - `heavy`: gales do not move it, and blasts throw it less far (RULE.heavy);
- * - `soft-landing`: falls hurt it less (RULE.softLanding).
+ * - `soft-landing`: falls hurt it less (RULE.softLanding);
+ * - `gatherer`: a box it opens loads its team's special too (RULE.gatherer);
+ * - `last-stand`: weak (below RULE.lastStandBelow), its blows hurt more (RULE.lastStand);
+ * - `quick-wings`: it flies faster (RULE.quickWings).
  */
-export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst' | 'wide-webs' | 'venom' | 'clinging' | 'scavenger' | 'heavy' | 'soft-landing';
+export type Perk = 'free-works' | 'pocket' | 'guard' | 'spare-burst' | 'wide-webs' | 'venom' | 'clinging' | 'scavenger' | 'heavy' | 'soft-landing' | 'gatherer' | 'last-stand' | 'quick-wings';
 
 /** What a perk does, in a line (the setup, the HUD). */
 export const PERK_TEXT: Readonly<Record<Perk, string>> = {
@@ -50,6 +53,9 @@ export const PERK_TEXT: Readonly<Record<Perk, string>> = {
   scavenger: 'a box it opens heals it 10',
   heavy: 'gales do not move it; blasts throw it a fifth less far',
   'soft-landing': 'falls hurt it half',
+  gatherer: 'a box it opens loads the special too',
+  'last-stand': 'below 30 health, its blows hurt a fifth more',
+  'quick-wings': 'it flies a fifth faster',
 };
 
 const c = (o: ClassDef): ClassDef => Object.freeze(o);
@@ -67,9 +73,9 @@ export const CLASSES: readonly ClassDef[] = [
   c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', skill: 'bodyguard', perks: ['heavy'], look: { scale: 1.1 } }),
   c({ id: 'flyer', species: 'cockroach', name: 'Flyer', about: 'Wings that beat a gale.', modifiers: [{ attr: 'jump', mul: 1.12 }, { attr: 'speed', mul: 1.08 }, { attr: 'health', add: -8 }], special: 'wing-storm', skill: 'glide', perks: ['soft-landing'], look: { scale: 0.95 } }),
 
-  c({ id: 'forager', species: 'bee', name: 'Forager', about: 'Out in the field all day.', modifiers: [] }),
-  c({ id: 'guard', species: 'bee', name: 'Guard', about: 'Stands at the hive door: tougher, stings harder.', modifiers: [{ attr: 'health', add: 10 }, { attr: 'damage', mul: 1.08 }, { attr: 'breath', mul: 0.85 }], special: 'honey-fall', look: { scale: 1.08 } }),
-  c({ id: 'drone', species: 'bee', name: 'Drone', about: 'Long in the air.', modifiers: [{ attr: 'breath', mul: 1.4 }, { attr: 'speed', mul: 1.05 }, { attr: 'health', add: -8 }], special: 'queens-flight', look: { scale: 1.04 } }),
+  c({ id: 'forager', species: 'bee', name: 'Forager', about: 'Out in the field all day.', modifiers: [], skill: 'nectar-share', perks: ['gatherer'] }),
+  c({ id: 'guard', species: 'bee', name: 'Guard', about: 'Stands at the hive door: tougher, stings harder.', modifiers: [{ attr: 'health', add: 10 }, { attr: 'damage', mul: 1.08 }, { attr: 'breath', mul: 0.85 }], special: 'honey-fall', skill: 'alarm', perks: ['last-stand'], look: { scale: 1.08 } }),
+  c({ id: 'drone', species: 'bee', name: 'Drone', about: 'Long in the air.', modifiers: [{ attr: 'breath', mul: 1.4 }, { attr: 'speed', mul: 1.05 }, { attr: 'health', add: -8 }], special: 'queens-flight', skill: 'hum', perks: ['quick-wings'], look: { scale: 1.04 } }),
 ];
 
 /** The classes of a species, its plain one first. */

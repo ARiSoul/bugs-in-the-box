@@ -54,7 +54,13 @@ export type WeaponKind =
   /** The ally nearest it (within `reach`): the first blow on it till the bug's next turn is taken by the bug instead. The turn goes on. */
   | 'ward'
   /** The bug opens its wings and glides along its aim, slowly, carried by the wind; it lands softly. The turn goes on. */
-  | 'glide';
+  | 'glide'
+  /** The ally nearest it (within `reach`) is healed. The turn goes on. */
+  | 'heal'
+  /** The bug and its allies near it (within `reach`) hit harder with their next blow. The turn goes on. */
+  | 'alarm'
+  /** Every bug near it (within `reach`) is pushed away, unhurt. The turn goes on. */
+  | 'hum';
 
 export interface Weapon {
   readonly id: string;
@@ -404,7 +410,16 @@ export const BODYGUARD: Weapon = { ...BASE, id: 'bodyguard', name: 'Bodyguard', 
 /** The flyer cockroach's skill: a long, slow glide along its aim (up to about `reach`), carried by the wind. Three a match for each flyer, once a turn. */
 export const GLIDE: Weapon = { ...BASE, id: 'glide', name: 'Glide', kind: 'glide', species: 'cockroach', cls: 'flyer', found: true, start: 3, alone: true, reach: 30, maxSpeed: 12, windFactor: 0.8, color: 0xc9a27a };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE];
+/** The forager bee's skill: nectar for the hurt ally nearest it (within `reach`). Twice a match for each forager, once a turn. */
+export const NECTAR_SHARE: Weapon = { ...BASE, id: 'nectar-share', name: 'Nectar Share', kind: 'heal', species: 'bee', cls: 'forager', found: true, start: 2, alone: true, reach: 6, color: 0xff7fa5 };
+
+/** The guard bee's skill: an alarm scent; it and its allies within `reach` hit harder with their next blow. Twice a match for each guard, once a turn. */
+export const ALARM: Weapon = { ...BASE, id: 'alarm', name: 'Alarm', kind: 'alarm', species: 'bee', cls: 'guard', found: true, start: 2, alone: true, reach: 10, color: 0xff8c3a };
+
+/** The drone bee's skill: a loud hum that pushes every bug within `reach` away (`push`: how hard, right beside it), unhurt. Twice a match for each drone, once a turn. */
+export const HUM: Weapon = { ...BASE, id: 'hum', name: 'Hum', kind: 'hum', species: 'bee', cls: 'drone', found: true, start: 2, alone: true, reach: 7, push: 15, color: 0xffe07a };
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

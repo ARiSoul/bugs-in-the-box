@@ -62,6 +62,12 @@ export const ARMS: Record<string, string> = {
   bodyguard: '<path fill="currentColor" d="M6 40Q6 8 26 6q16 2 16 34z"/><path fill="none" stroke="var(--b)" stroke-width="2.4" d="M24 8v32M12 22h26"/><circle fill="currentColor" cx="42" cy="42" r="4" opacity=".7"/>',
   // open wings over a long, slow line
   glide: '<path fill="currentColor" d="M24 18 2 10q8 14 22 12zM24 18 46 10q-8 14-22 12z"/><ellipse fill="currentColor" cx="24" cy="21" rx="4" ry="7"/><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-dasharray="4 4" stroke-linecap="round" d="M4 40Q24 30 44 38"/>',
+  // a drop of nectar passed between two
+  'nectar-share': '<circle fill="currentColor" cx="9" cy="32" r="7"/><circle fill="currentColor" cx="39" cy="32" r="7"/><path fill="currentColor" d="M24 8q7 10 7 15a7 7 0 1 1-14 0q0-5 7-15z"/><path fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" d="M15 27q9-6 18 0"/>',
+  // a bee with alarm waves
+  alarm: '<ellipse fill="currentColor" cx="24" cy="28" rx="8" ry="10"/><path fill="var(--b)" d="M16 26h16v3H16zM17 32h14v3H17z"/><path fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" d="M10 14q-6 8 0 16M38 14q6 8 0 16M5 9q-8 13 0 26M43 9q8 13 0 26"/>',
+  // rings spreading from a bee
+  hum: '<circle fill="currentColor" cx="24" cy="24" r="6"/><circle fill="none" stroke="currentColor" stroke-width="2.6" cx="24" cy="24" r="12"/><circle fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 4" cx="24" cy="24" r="19"/>',
   burst: '<path fill="currentColor" d="M30 14a9 9 0 1 1 0 18 9 9 0 1 1 0-18zM41 9l5-4-1 7zM42 34l5 4-7 1z"/><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M3 17h14M6 23h11M2 29h15M9 35h9"/>',
   // a web
   'web-shot': '<path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 4v40M4 24h40M10 10l28 28M38 10 10 38"/><path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 12 33 15 36 24 33 33 24 36 15 33 12 24 15 15z"/><circle cx="24" cy="24" r="4.500" fill="currentColor"/>',

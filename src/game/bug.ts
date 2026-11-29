@@ -154,6 +154,8 @@ export class Bug {
   confine: ((x: number, y: number, z: number) => boolean) | null = null;
   /** Walking speed factor (below 1: held by a web). */
   slow = 1;
+  /** Flying speed factor (a drone's quick wings). */
+  flyMul = 1;
   /** Jump speed factor (above 1: on a spring). */
   leap = 1;
   /**
@@ -336,7 +338,8 @@ export class Bug {
       }
       if (this.flying) {
         this.breath--;
-        const v = input.move > 0 ? this.physics.flySpeed : input.move < 0 ? -this.physics.flySpeed * 0.6 : 0;
+        const fly = this.physics.flySpeed * this.flyMul;
+        const v = input.move > 0 ? fly : input.move < 0 ? -fly * 0.6 : 0;
         const up = input.run && this.y < field.H - FLY_ROOF ? this.physics.flyClimb : -this.physics.flySink;
         this.vx += (this.fx * v - this.vx) * FLY_GRIP;
         this.vy += (up - this.vy) * FLY_GRIP;

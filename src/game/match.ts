@@ -262,6 +262,12 @@ export type MatchEvent =
   | { type: 'bodyguard'; unit: number; ward: number; took: boolean }
   /** A flyer opens its wings and glides (on), or lands (off). */
   | { type: 'glide'; unit: number; on: boolean }
+  /** A forager healed an ally (`target`) this much. */
+  | { type: 'nectar'; unit: number; target: number; amount: number }
+  /** A guard's alarm reached these units (itself among them). */
+  | { type: 'alarm'; unit: number; units: number[] }
+  /** A drone hummed: these units were pushed away. */
+  | { type: 'hum'; unit: number; x: number; y: number; z: number; reach: number; hit: number[] }
   /** Venom took this much from a unit as its turn started. */
   | { type: 'venom'; unit: number; amount: number }
   /** A scent is gone: its blow was struck, or its time ran out. */
@@ -577,6 +583,8 @@ export class Match {
   readonly dead = new Map<number, boolean>();
   /** Shields and whom each guards (shield id to ward id), till the shield's next turn. */
   readonly wards = new Map<number, number>();
+  /** Bees an alarm reached: for how many more turns (of any team) their next blow hits harder. */
+  readonly alarmed = new Map<number, number>();
   /** A flyer gliding (null: none): its way (level, unit), how many ticks it may still glide. */
   gliding: { unit: number; dx: number; dz: number; ticks: number } | null = null;
   /** A spider pulling itself along its dragline (null: none). */
@@ -793,6 +801,7 @@ export class Match {
           bug.breath = Math.round(bug.stats.get('breath') * TICK_RATE);
         }
         const u = new Unit(unit, t, `${teams[t].species.id} ${i + 1}`, bug, effects, COS45, cls);
+        if (hasPerk(cls, 'quick-wings')) bug.flyMul = this.tuning.get(RULE.quickWings);
         u.shell = teams[t].species.shell === true;
         this.units.push(u);
         this.bugs.push(bug);
@@ -1096,6 +1105,18 @@ export class Match {
     }
     if (fireDown && w.kind === 'dead') {
       this.playDead(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'heal') {
+      this.share(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'alarm') {
+      this.alarm(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'hum') {
+      this.hum(unit, w);
       return IDLE;
     }
     if (fireDown && w.kind === 'pounce' && !this.pounceTarget(unit, w)) {
@@ -2585,6 +2606,97 @@ export class Match {
     if (b.vy < -GLIDE_SINK) b.vy = -GLIDE_SINK;
   }
 
+  /** The ally a Nectar Share of `u`'s would heal: the hurt one nearest it, within its reach (null: none). */
+  shareWith(u: Unit, w: Weapon): Unit | null {
+    let best: Unit | null = null;
+    let bd = w.reach * w.reach;
+    for (const q of this.units) {
+      if (q === u || q.team !== u.team || !q.bug.alive || q.bug.health >= q.bug.maxHealth) continue;
+      const dx = q.bug.x - u.bug.x;
+      const dy = q.bug.y - u.bug.y;
+      const dz = q.bug.z - u.bug.z;
+      const d = dx * dx + dy * dy + dz * dz;
+      if (d <= bd) {
+        bd = d;
+        best = q;
+      }
+    }
+    return best;
+  }
+
+  /** A forager shares nectar with the hurt ally nearest it. The turn goes on. */
+  private share(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    const q = this.spentThisTurn(a) || !u.bug.alive ? null : this.shareWith(u, w);
+    if (!q) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: this.spentThisTurn(a) ? 'once a turn' : `no hurt ally near it (up to ${w.reach})` });
+      return;
+    }
+    this.use(u, a);
+    const was = q.bug.health;
+    this.heal(q, this.tuning.get(RULE.nectarShare));
+    this.events.push({ type: 'nectar', unit: u.id, target: q.id, amount: q.bug.health - was });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** Those an alarm of `u`'s would reach: itself and its allies within its reach. */
+  alarmOf(u: Unit, w: Weapon): Unit[] {
+    const r = w.reach * w.reach;
+    return this.units.filter((q) => q.team === u.team && q.bug.alive && (q.bug.x - u.bug.x) * (q.bug.x - u.bug.x) + (q.bug.y - u.bug.y) * (q.bug.y - u.bug.y) + (q.bug.z - u.bug.z) * (q.bug.z - u.bug.z) <= r);
+  }
+
+  /** A guard gives the alarm: it and its allies near it hit harder with their next blow (for three rounds at most). The turn goes on. */
+  private alarm(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    if (this.spentThisTurn(a) || !u.bug.alive) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: 'once a turn' });
+      return;
+    }
+    this.use(u, a);
+    const near = this.alarmOf(u, w);
+    for (const q of near) this.alarmed.set(q.id, 3 * this.teams.length + 1);
+    this.events.push({ type: 'alarm', unit: u.id, units: near.map((q) => q.id) });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** Those a hum of `u`'s would push: every other bug within its reach, not in a shelter or held. */
+  humOf(u: Unit, w: Weapon): Unit[] {
+    const r = w.reach * w.reach;
+    return this.units.filter((q) => q !== u && q.bug.alive && !q.cover && q.web < 0 && (q.bug.x - u.bug.x) * (q.bug.x - u.bug.x) + (q.bug.y - u.bug.y) * (q.bug.y - u.bug.y) + (q.bug.z - u.bug.z) * (q.bug.z - u.bug.z) <= r);
+  }
+
+  /** A drone hums: every bug near it is pushed away (the nearer, the harder), unhurt. The turn goes on. */
+  private hum(u: Unit, w: Weapon): void {
+    const a = abilityAt(weaponIndex(w));
+    if (this.spentThisTurn(a) || !u.bug.alive) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: 'once a turn' });
+      return;
+    }
+    this.use(u, a);
+    const b = u.bug;
+    const hit: number[] = [];
+    for (const q of this.humOf(u, w)) {
+      if (hasPerk(q.cls, 'heavy')) continue;
+      let dx = q.bug.x - b.x;
+      let dz = q.bug.z - b.z;
+      const l = Math.sqrt(dx * dx + dz * dz);
+      if (l < 1e-3) {
+        dx = b.hx;
+        dz = b.hz;
+      } else {
+        dx /= l;
+        dz /= l;
+      }
+      const d = Math.sqrt(l * l + (q.bug.y - b.y) * (q.bug.y - b.y));
+      const speed = (w.push ?? 0) * (1 - (0.5 * d) / w.reach);
+      // (out and well up: a clear arc)
+      q.bug.push(dx * speed * 0.8, speed * 0.8, dz * speed * 0.8);
+      hit.push(q.id);
+    }
+    this.events.push({ type: 'hum', unit: u.id, x: b.x, y: b.y, z: b.z, reach: w.reach, hit });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
   /** Venom in a unit whose turn starts: it loses some (never its last point). */
   private venomBite(u: Unit): void {
     const k = this.venoms.findIndex((v) => v.unit === u.id);
@@ -2951,6 +3063,10 @@ export class Match {
         this.reeling = null;
         this.pouncing = null;
         this.gliding = null;
+        for (const [id, n] of [...this.alarmed]) {
+          if (n <= 1) this.alarmed.delete(id);
+          else this.alarmed.set(id, n - 1);
+        }
         if (this.dead.delete(u.id)) this.events.push({ type: 'playDead', unit: u.id, on: false });
         this.wards.delete(u.id);
         this.venomBite(u);
@@ -3728,6 +3844,7 @@ export class Match {
     this.events.push(e);
     this.triggers.emit('boxOpen', { unit: u.id, kind: it.kind });
     if (hasPerk(u.cls, 'scavenger')) this.heal(u, this.tuning.get(RULE.scavenger));
+    if (hasPerk(u.cls, 'gatherer')) this.load(u.team, this.tuning.get(RULE.gatherer));
     if (kept) this.bag[u.team][it.kind] = (this.bag[u.team][it.kind] ?? 0) + 1;
     else e.gain = this.effect(u, it.kind, it.x, it.y, it.z);
   }
@@ -3893,6 +4010,15 @@ export class Match {
     if (tire && amount > 0) {
       said(tire.word);
       amount = Math.round(amount * tire.value);
+    }
+    // (the attacker's own: an alarm on it, its last stand)
+    const by_ = this.units[this.active];
+    if (amount > 0 && by_.team !== u.team) {
+      if (this.alarmed.delete(by_.id)) {
+        amount = Math.round(amount * this.tuning.get(RULE.alarm));
+        said('alarmed');
+      }
+      if (hasPerk(by_.cls, 'last-stand') && by_.bug.alive && by_.bug.health < this.tuning.get(RULE.lastStandBelow)) amount = Math.round(amount * this.tuning.get(RULE.lastStand));
     }
     // (marked by scent: the next blow of the team that marked it hurts more)
     const side = this.units[this.active].team;

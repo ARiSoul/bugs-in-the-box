@@ -153,3 +153,50 @@ export class ScentMarks {
     this.specks.instanceMatrix.needsUpdate = true;
   }
 }
+
+/** Rings that spread out flat from a spot and fade: a hum, an alarm, a drop of nectar (render only). */
+export class Pulses {
+  private readonly geo = new THREE.TorusGeometry(1, 0.06, 6, 48).rotateX(Math.PI / 2);
+  private readonly live: { mesh: THREE.Mesh; t0: number; radius: number; life: number }[] = [];
+
+  constructor(private readonly scene: THREE.Scene) {}
+
+  /** A ring at `at`, out to `radius`, over `life` ms. */
+  pulse(at: THREE.Vector3, radius: number, color: number, now: number, life = 650): void {
+    const mesh = new THREE.Mesh(this.geo, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.9, depthWrite: false, blending: THREE.AdditiveBlending }));
+    mesh.position.copy(at);
+    mesh.renderOrder = 19;
+    this.scene.add(mesh);
+    this.live.push({ mesh, t0: now, radius, life });
+  }
+
+  update(now: number): void {
+    for (let k = this.live.length - 1; k >= 0; k--) {
+      const p = this.live[k];
+      const f = (now - p.t0) / p.life;
+      if (f < 0) {
+        p.mesh.visible = false;
+        continue;
+      }
+      p.mesh.visible = true;
+      if (f >= 1) {
+        this.scene.remove(p.mesh);
+        (p.mesh.material as THREE.Material).dispose();
+        this.live.splice(k, 1);
+        continue;
+      }
+      // (fast out, slowing; thicker as it starts)
+      const out = 1 - (1 - f) * (1 - f);
+      p.mesh.scale.set(p.radius * out + 0.3, 1 + (1 - f) * 3, p.radius * out + 0.3);
+      (p.mesh.material as THREE.MeshBasicMaterial).opacity = 0.9 * (1 - f);
+    }
+  }
+
+  clear(): void {
+    for (const p of this.live) {
+      this.scene.remove(p.mesh);
+      (p.mesh.material as THREE.Material).dispose();
+    }
+    this.live.length = 0;
+  }
+}

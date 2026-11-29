@@ -296,6 +296,17 @@ export class GameSounds {
         engine.play('thread', { at: match.units[e.unit].bug, rate: 1.6, level: 1.2 });
         engine.play('spit', { at: match.units[e.unit].bug, rate: 1.4, level: 0.6 });
         break;
+      case 'nectar':
+        engine.play('pour', { at: match.units[e.target].bug, rate: 1.6, level: 0.6 });
+        engine.play('ring', { at: match.units[e.target].bug, rate: 1.6, level: 0.4 });
+        break;
+      case 'alarm':
+        engine.play('buzz', { at: match.units[e.unit].bug, rate: 1.4, level: 1.1 });
+        break;
+      case 'hum':
+        engine.play('buzz', { at: e, rate: 0.6, level: 1.4 });
+        engine.play('cloth', { at: e, rate: 0.7, level: 0.6 });
+        break;
       case 'playDead':
         if (e.on) engine.play('cloth', { at: match.units[e.unit].bug, rate: 0.5, level: 0.9 });
         break;

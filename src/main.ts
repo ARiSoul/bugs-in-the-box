@@ -12,7 +12,7 @@ import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
 import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, SPECIES, SPIDER, type BugSpecies } from './game/species';
-import { SOLDER_BLOB, WEAPONS } from './game/weapons';
+import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
 import { openData, type Collections } from './data';
 import { pickTerrain } from './input/picking';
@@ -37,7 +37,7 @@ import { WebViews } from './render/webs';
 import { DrawnGround } from './render/drawnGround';
 import { ChunkRenderer } from './render/ChunkRenderer';
 import { ExplosionFlashes, LineFlashes } from './render/effects';
-import { ScentMarks } from './render/scents';
+import { Pulses, ScentMarks } from './render/scents';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
 import { MeshWorkers, type MeshBatch } from './render/MeshWorkers';
@@ -250,6 +250,9 @@ const scents = new ScentMarks(stage.scene);
 const venomed = new ScentMarks(stage.scene, 0x7cff5a, 0.6, false);
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
+/** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
+const alarmed = new ScentMarks(stage.scene, 0xff8c3a, 0.6, false);
+const pulses = new Pulses(stage.scene);
 /** A gale's way while it is aimed (render only). */
 const galeDir = new Float64Array(3);
 const texts = new FloatingTexts(stage.hud);
@@ -486,6 +489,8 @@ function newTeams(s: number, turns = 0): void {
   scents.clear();
   venomed.clear();
   warded.clear();
+  alarmed.clear();
+  pulses.clear();
   flung.clear();
   galeLook = -1;
   galeVictim = -1;
@@ -803,6 +808,29 @@ function handleEvents(events: readonly MatchEvent[]): void {
       }
       case 'dragline':
         webViews.drag(e.unit, e.x, e.y, e.z, performance.now());
+        break;
+      case 'nectar': {
+        const b = match.units[e.target].bug;
+        pulses.pulse(at.set(b.x, b.y - b.species.radius * 0.6, b.z), 2.2, 0xff7fa5, performance.now(), 1100);
+        wordOver(e.target, 'nectar', 0xff7fa5);
+        break;
+      }
+      case 'alarm': {
+        const b = match.units[e.unit].bug;
+        pulses.pulse(at.set(b.x, b.y - b.species.radius * 0.6, b.z), ALARM.reach, 0xff8c3a, performance.now(), 1300);
+        wordOver(e.unit, 'alarm!', 0xff8c3a);
+        break;
+      }
+      case 'hum':
+        pulses.pulse(at.set(e.x, e.y - 0.5, e.z), e.reach, 0xffe07a, performance.now(), 800);
+        pulses.pulse(at, e.reach * 0.75, 0xffe07a, performance.now() + 110, 800);
+        gales.land(at.set(e.x, e.y - 0.8, e.z));
+        for (const i of e.hit) {
+          const q = match.units[i].bug;
+          gales.hit(at.set(q.x, q.y, q.z), q.vx, q.vy, q.vz);
+          flung.set(i, match.tick);
+        }
+        shake = Math.max(shake, 0.2);
         break;
       case 'playDead':
         if (e.on) wordOver(e.unit, 'plays dead', 0xc9a27a);
@@ -2315,6 +2343,11 @@ function frame(now: number): void {
   for (const i of wards) if (!warded.has(i)) warded.add(i, bugViews[i].view.root.position, bugViews[i].view.root.position, now);
   for (const i of warded.units()) if (!wards.includes(i)) warded.remove(i);
   warded.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  // (an alarm on it: an orange gem till its blow)
+  for (const i of match.alarmed.keys()) if (!alarmed.has(i)) alarmed.add(i, bugViews[i].view.root.position, bugViews[i].view.root.position, now);
+  for (const i of alarmed.units()) if (!match.alarmed.has(i)) alarmed.remove(i);
+  alarmed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  pulses.update(now);
   // (playing dead: on its back; gliding: a trail behind it)
   for (const u of match.units) bugViews[u.id].view.onBack = u.bug.alive && match.playingDead(u) ? 1 : 0;
   if (match.gliding) buildViews.trail(bugViews[match.gliding.unit].view.root.position);

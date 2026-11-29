@@ -367,7 +367,13 @@ export class Hud {
                       ? ((q) => (q ? `<b>${sw.name}</b> fire: it guards ${q.name}; the first blow on it till your next turn hits the shield` : `<b>${sw.name}</b> no ally near it (up to ${sw.reach})`))(match.wardOf(u, sw)) + `${left} · the turn goes on`
                       : sw.kind === 'glide'
                         ? `<b>${sw.name}</b> ${match.glideWay(u) ? 'fire: it glides along your aim, slowly, carried by the wind' : 'aim along, not straight up'}${left} · the turn goes on`
-                        : '';
+                        : sw.kind === 'heal'
+                          ? ((q) => (q ? `<b>${sw.name}</b> fire: nectar for ${q.name}` : `<b>${sw.name}</b> no hurt ally near it (up to ${sw.reach})`))(match.shareWith(u, sw)) + `${left} · the turn goes on`
+                          : sw.kind === 'alarm'
+                            ? `<b>${sw.name}</b> fire: it and ${Math.max(0, match.alarmOf(u, sw).length - 1)} ${match.alarmOf(u, sw).length === 2 ? 'ally' : 'allies'} near it hit a fifth harder with their next blow${left} · the turn goes on`
+                            : sw.kind === 'hum'
+                              ? `<b>${sw.name}</b> fire: ${((n) => (n === 0 ? 'nobody near it to push' : n === 1 ? 'pushes 1 bug away' : `pushes ${n} bugs away`))(match.humOf(u, sw).length)}, unhurt${left} · the turn goes on`
+                              : '';
     let aim = computer
       ? ''
       : gale

@@ -73,6 +73,13 @@ export const RULE = {
   softLanding: TUNING.define({ id: 'classes.softLanding', group: 'Classes', label: 'Flyer: falls', unit: '× damage', min: 0, max: 1, step: 0.05, value: 0.5, help: 'What a fall takes from a flyer cockroach.' }),
   playDead: TUNING.define({ id: 'classes.playDead', group: 'Classes', label: 'Play Dead: first blow', unit: '× damage', min: 0, max: 1, step: 0.05, value: 0.5, help: 'What the first blow on a cockroach playing dead takes.' }),
 
+  nectarShare: TUNING.define({ id: 'classes.nectarShare', group: 'Classes', label: 'Forager: nectar', unit: 'health', min: 0, max: 50, step: 1, value: 15, help: 'What Nectar Share heals.' }),
+  gatherer: TUNING.define({ id: 'classes.gatherer', group: 'Classes', label: 'Forager: boxes load', unit: 'of 1000', min: 0, max: 1000, step: 10, value: 150, help: 'What a box a forager bee opens loads its team\'s special.' }),
+  alarm: TUNING.define({ id: 'classes.alarm', group: 'Classes', label: 'Alarm: blow', unit: '× damage', min: 1, max: 2, step: 0.05, value: 1.2, help: 'What the next blow of a bee the alarm reached takes, times.' }),
+  lastStand: TUNING.define({ id: 'classes.lastStand', group: 'Classes', label: 'Guard: last stand', unit: '× damage', min: 1, max: 2, step: 0.05, value: 1.2, help: 'What the blows of a weak guard bee take, times.' }),
+  lastStandBelow: TUNING.define({ id: 'classes.lastStandBelow', group: 'Classes', label: 'Guard: weak below', unit: 'health', min: 0, max: 100, step: 1, value: 30, help: 'Below this a guard bee is weak.' }),
+  quickWings: TUNING.define({ id: 'classes.quickWings', group: 'Classes', label: 'Drone: flight', unit: '× speed', min: 1, max: 2, step: 0.05, value: 1.2, help: 'How much faster a drone bee flies.' }),
+
   skillTurn: TUNING.define({ id: 'specials.turn', group: 'Specials', label: 'Load a turn', unit: 'of 1000', min: 0, max: 1000, step: 10, value: 200, help: 'What the special of a team loads when its turn comes.' }),
   skillDone: TUNING.define({ id: 'specials.done', group: 'Specials', label: 'Load by damage done', unit: '× damage', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What hurting an enemy loads (by the blow, before its toughness).' }),
   skillTaken: TUNING.define({ id: 'specials.taken', group: 'Specials', label: 'Load by damage taken', unit: '× damage', min: 0, max: 10, step: 0.1, value: 1.8, help: 'What being hurt loads.' }),

@@ -282,7 +282,7 @@ export class Brain {
     WEAPONS.forEach((w, index) => {
       if (!match.canUse(u, index) || (w.sceneTicks > 0 && !this.specials)) return;
       // (not a shot: what builds, hides or digs is thought of on its own; a burrow, as a way somewhere)
-      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'dead' || w.kind === 'ward' || w.kind === 'glide') return;
+      if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'dead' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum') return;
       if (marked(w)) {
         for (const e of enemies) this.queue.push(() => this.tryMark(match, u, w, index, e));
       } else if (w.kind === 'flock') {
@@ -715,6 +715,18 @@ export class Brain {
           p.fz = dz / l;
         }
       }
+      // (a forager: nectar for an ally that lost a good deal)
+      if (w.kind === 'heal') {
+        const q = match.shareWith(u, w);
+        if (q && q.bug.maxHealth - q.bug.health >= 15) p.weapon = index;
+      }
+      // (a guard: the alarm, with an enemy near enough to be shot at this turn)
+      if (w.kind === 'alarm') {
+        const e = this.enemies(match, u)[0];
+        if (e && (e.bug.x - b.x) * (e.bug.x - b.x) + (e.bug.z - b.z) * (e.bug.z - b.z) < 50 * 50) p.weapon = index;
+      }
+      // (a drone: an enemy right beside it is hummed away)
+      if (w.kind === 'hum' && match.humOf(u, w).some((q) => q.team !== u.team && (q.bug.x - b.x) * (q.bug.x - b.x) + (q.bug.y - b.y) * (q.bug.y - b.y) + (q.bug.z - b.z) * (q.bug.z - b.z) < 25) && !match.humOf(u, w).some((q) => q.team === u.team)) p.weapon = index;
       // (a shield: it guards the ally nearest it, if there is one)
       if (w.kind === 'ward' && match.wardOf(u, w)) p.weapon = index;
       // (far from every enemy: a glide towards the nearest, where it would land on its feet, not off the map)
@@ -1270,7 +1282,7 @@ export class Brain {
     }
     o.fire = true;
     // (what goes on with the turn: from where it is, then)
-    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide') this.state = 'flown';
+    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum') this.state = 'flown';
     else if (w.kind === 'dead') this.state = 'done';
     else if (w.kind === 'flock') this.state = 'done';
     else if (w.kind === 'shelter') {

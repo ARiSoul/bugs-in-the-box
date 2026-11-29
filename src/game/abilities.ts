@@ -48,6 +48,9 @@ const TARGETS: Readonly<Record<WeaponKind, Target>> = {
   dead: 'self',
   ward: 'self',
   glide: 'aim',
+  heal: 'self',
+  alarm: 'self',
+  hum: 'self',
 };
 
 function costOf(w: Weapon): Cost[] {
@@ -79,7 +82,7 @@ function abilityOf(w: Weapon, index: number): AbilityDef {
     tags: actionOf(index).tags,
     innate: !w.found,
     cost: costOf(w),
-    perTurn: w.kind === 'burst' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide' ? 1 : undefined,
+    perTurn: w.kind === 'burst' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum' ? 1 : undefined,
     target: TARGETS[w.kind],
     charged: (w.maxSpeed > 0 && w.kind !== 'glide') || w.kind === 'burrow' || w.kind === 'column',
     effects: effectsOf(w),
