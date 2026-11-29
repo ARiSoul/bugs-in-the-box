@@ -10,7 +10,7 @@ import { PerfLog } from './debug/perf';
 import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
-import { CHARGE_TICKS, galeDirection, GALE_SPEED, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
+import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
@@ -298,7 +298,7 @@ const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
-const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24]);
+const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
 const flock = new FlockScene(stage.scene, stage.fx, bow.light);
@@ -556,7 +556,7 @@ const sight = document.getElementById('sight') as unknown as SVGElement;
 const sightPull = sight.querySelector('.pull') as SVGElement;
 const sightAim = new Float64Array(3);
 function placeSight(): void {
-  const on = match.stance && match.phase === 'aim' && bow.camera.active && !debugCamera;
+  const on = match.stance && match.phase === 'aim' && (bow.camera.active || lift.camera.active) && !debugCamera;
   sight.classList.toggle('on', on);
   if (!on) return;
   const b = match.activeUnit.bug;
@@ -564,9 +564,13 @@ function placeSight(): void {
   // (where a dart at full draw would end: its drop and the wind are in it; a weaker pull falls short of it)
   const w = match.currentWeapon;
   const out = b.species.radius + 0.5;
-  at.set(b.x + sightAim[0] * out, b.y + sightAim[1] * out, b.z + sightAim[2] * out);
+  // (a lifted block goes from over its head)
+  const high = w.kind === 'lift' ? b.species.radius + LIFT_HIGH : 0;
+  at.set(b.x + sightAim[0] * out + b.nx * high, b.y + sightAim[1] * out + b.ny * high, b.z + sightAim[2] * out + b.nz * high);
   at2.set(sightAim[0], sightAim[1], sightAim[2]).multiplyScalar(w.maxSpeed);
+  liftPath.length = 0;
   for (let n = 0; n < 150; n++) {
+    if (n % 3 === 0) liftPath.push(at.x, at.y, at.z);
     at2.x += match.windX * w.windFactor * DT;
     at2.y -= GRAVITY * w.gravityFactor * DT;
     at2.z += match.windZ * w.windFactor * DT;
@@ -574,6 +578,10 @@ function placeSight(): void {
     if (terrain.sample(at.x, at.y, at.z) < 0.3 || at.x < 0 || at.z < 0 || at.x > terrain.W || at.z > terrain.D) break;
     if (match.units.some((q) => q !== match.activeUnit && q.bug.alive && (q.bug.x - at.x) ** 2 + (q.bug.y - at.y) ** 2 + (q.bug.z - at.z) ** 2 < (q.bug.species.radius + 0.4) ** 2)) break;
   }
+  liftPath.push(at.x, at.y, at.z);
+  terrain.normal(at.x, at.y, at.z, liftN);
+  liftNormal.set(liftN[0], liftN[1], liftN[2]);
+  if (liftNormal.lengthSq() < 0.5) liftNormal.set(0, 1, 0);
   stage.camera.updateMatrixWorld();
   at.project(stage.camera);
   const box = canvas.getBoundingClientRect();
@@ -583,6 +591,10 @@ function placeSight(): void {
 
 const at = new THREE.Vector3();
 const at2 = new THREE.Vector3();
+/** Where a full-charge throw goes, for the Titan Lift's guide (x, y, z in turn). */
+const liftPath: number[] = [];
+const liftNormal = new THREE.Vector3(0, 1, 0);
+const liftN: [number, number, number] = [0, 1, 0];
 const at3 = new THREE.Vector3();
 function handleEvents(events: readonly MatchEvent[]): void {
   for (const e of events) {
@@ -2177,7 +2189,7 @@ function frame(now: number): void {
   flock.late();
   projectiles.sync(match.projectiles, alpha, ground);
   // (a Titan Lift: its own scene, the ant and the block it tears out and throws)
-  lift.update({ match, view: bugViews[match.active].view, ground, camera: stage.camera, dt: scaled, seconds: now / 1000 });
+  lift.update({ match, view: bugViews[match.active].view, ground, camera: stage.camera, dt: scaled, seconds: now / 1000, path: liftPath, landNormal: liftNormal, realDt: dt });
 
   // (the bars of a film, and no names: while it stands and aims, and once the hit is seen, the names are back)
   // (a Titan Lift's throw is a cut: the bars and the HUD at once)
@@ -2514,6 +2526,8 @@ function placeLabels(): void {
     // (its own name is in the way of what it points at)
     if (i === match.active && (antColumn.camera.active || flock.camera.active)) v.label.sprite.visible = false;
     if (match.underground?.unit === i) v.label.sprite.visible = false;
+    // (its name under the HUD's cards while it aims a Titan Lift: off)
+    if (i === match.active && lift.camera.active) v.label.sprite.visible = false;
     // (the swarm flies to its rings: what hangs over the one they lead to hides them)
     if (i !== match.active && flock.camera.active && (flock.hidesNames(match) || (match.flock && u.team === match.activeUnit.team))) v.label.sprite.visible = false;
     // (over its crown, where what it flies to is)

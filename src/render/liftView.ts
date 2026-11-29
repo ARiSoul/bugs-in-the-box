@@ -6,7 +6,7 @@ import type { StageFx } from './gpu/gpuStage';
 import type { ProjectileViews } from './projectiles';
 
 /** How long the throw's follow-through takes (s), from the block leaving its hands to the ant on all six again. */
-const THROW = 0.55;
+const THROW = 0.8;
 /** How long the scene keeps the view after the throw (s): the release, then the block followed up; then the game's camera. */
 const RELEASE = 0.75;
 /**
@@ -31,6 +31,9 @@ const CLOSE = 0.11;
 const BLOCK = 0.9;
 const WARM = new THREE.Color(0xffc68a);
 const COOL = new THREE.Color(0x9cc8ff);
+const Z = new THREE.Vector3(0, 0, 1);
+/** The way it will throw, while it aims: at most this many dots. */
+const GUIDE_DOTS = 50;
 /** How high over its shoulder the view may go while it aims (radii), the first that has room. */
 const AIM_UP = [3.5, 4.6, 6, 8];
 
@@ -48,6 +51,12 @@ export interface LiftContext {
   /** Seconds of this frame (slowed with the scenes), and the render clock. */
   dt: number;
   seconds: number;
+  /** Where a full-charge throw goes (x, y, z in turn, a twentieth of a second apart), to the sight. */
+  path: readonly number[];
+  /** The ground's normal where it lands. */
+  landNormal: THREE.Vector3;
+  /** Real seconds of this frame (not slowed). */
+  realDt: number;
 }
 
 /**
@@ -81,6 +90,7 @@ export class LiftView {
   private lastRise = -1;
   /** Seconds since the throw (-1: none). */
   private throwT = -1;
+  private followT = 0;
   private thrower: BugView | null = null;
   private stanceT = 0;
   private side = 1;
@@ -113,11 +123,90 @@ export class LiftView {
     private readonly puff: (x: number, y: number, z: number, n: number, r: number, g: number, b: number) => void,
     /** The colour of what is under a place. */
     private readonly groundColor: (x: number, y: number, z: number) => readonly [number, number, number],
-  ) {}
+    scene: THREE.Scene,
+  ) {
+    this.guide = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff1d6, transparent: true, opacity: 0.95, depthWrite: false, fog: false }), GUIDE_DOTS);
+    // (a dark halo behind each dot: they read on light and dark alike)
+    this.halo = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0x1a0f08, transparent: true, opacity: 0.45, depthWrite: false, fog: false }), GUIDE_DOTS);
+    this.halo.frustumCulled = false;
+    this.halo.visible = false;
+    this.halo.renderOrder = 2;
+    scene.add(this.halo);
+    this.guide.frustumCulled = false;
+    this.guide.visible = false;
+    this.guide.renderOrder = 3;
+    scene.add(this.guide);
+    // (where it lands: a ring on the ground as wide as its blast)
+    this.landing = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffc070, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    this.landing.renderOrder = 3;
+    this.landing.visible = false;
+    scene.add(this.landing);
+    // (the ground cracking round the block before it shows: a dark star, jagged)
+    const star = new THREE.CircleGeometry(1, 24);
+    const sp = star.getAttribute('position') as THREE.BufferAttribute;
+    const sc = new Float32Array(sp.count * 3);
+    for (let i = 0; i < sp.count; i++) {
+      // (the middle dark; six wedges of uneven length and angle out, the notches between them in, a jag on each side;
+      // the tips darker, so they fade into the ground)
+      const q = (i - 1) % 4;
+      const k = i === 0 ? 0 : q === 0 ? 0.75 + 0.5 * Math.random() : q === 2 ? 0.38 + 0.12 * Math.random() : 0.55 + 0.25 * Math.random();
+      const turn = i === 0 ? 0 : q === 0 ? (Math.random() - 0.5) * 0.35 : (Math.random() - 0.5) * 0.12;
+      const a = Math.atan2(sp.getY(i), sp.getX(i)) + turn;
+      sp.setXY(i, Math.cos(a) * k, Math.sin(a) * k);
+      const shade = i === 0 ? 0.05 : q === 0 ? 0.5 : q === 2 ? 0.36 : 0.8;
+      sc.set([shade, shade, shade], i * 3);
+    }
+    star.setAttribute('color', new THREE.BufferAttribute(sc, 3));
+    this.crack = new THREE.Mesh(star, new THREE.MeshBasicMaterial({ color: 0xffffff, vertexColors: true, transparent: true, opacity: 0.9, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2 }));
+    this.crack.visible = false;
+    scene.add(this.crack);
+    // (its dark middle, a smaller star of the same shape over it: the crack reads as a crack)
+    this.crackCore = new THREE.Mesh(star, new THREE.MeshBasicMaterial({ color: 0x050302, transparent: true, opacity: 0.92, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -3 }));
+    this.crackCore.visible = false;
+    // (drawn after the brown star, over it)
+    this.crack.renderOrder = 1;
+    this.crackCore.renderOrder = 2;
+    scene.add(this.crackCore);
+    // (a warm haze far behind it in the lift's hero shot: the dark gets depth)
+    const c = document.createElement('canvas');
+    c.width = c.height = 128;
+    const g = c.getContext('2d');
+    if (g) {
+      const grad = g.createRadialGradient(64, 64, 0, 64, 64, 64);
+      grad.addColorStop(0, 'rgba(255,170,90,1)');
+      grad.addColorStop(0.45, 'rgba(160,80,40,0.35)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      g.fillStyle = grad;
+      g.fillRect(0, 0, 128, 128);
+    }
+    this.hazeMaterial = new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(c), transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false });
+    this.haze = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), this.hazeMaterial);
+    this.haze.visible = false;
+    // (in the world, behind the ant: the picture's dimming takes some of it, so it is drawn brighter)
+    scene.add(this.haze);
+  }
+  private readonly landing: THREE.Mesh;
+  private readonly halo: THREE.InstancedMesh;
+  private readonly crack: THREE.Mesh;
+  private readonly crackCore: THREE.Mesh;
+  private readonly haze: THREE.Mesh;
+  private readonly hazeMaterial: THREE.MeshBasicMaterial;
+  private readonly blockAt = new THREE.Vector3();
+  private readonly surface = new THREE.Vector3();
+  private releaseAt = -1;
+  private readonly ndc = new THREE.Vector3();
+  private readonly inverse = new THREE.Quaternion();
+  /** How far the release's view may turn up after the block (0..1). */
+  private panMost = 0.6;
+  private readonly releaseLook = new THREE.Vector3();
+  private readonly releasePlace = new THREE.Vector3();
+  private readonly guide: THREE.InstancedMesh;
+  private readonly dot = new THREE.Object3D();
 
   /** The match threw the block (its 'fire'): the release is seen, and the follow-through of that ant begins. */
   thrown(view: BugView): void {
     this.throwT = 0;
+    this.followT = 0;
     this.thrower = view;
   }
 
@@ -130,7 +219,9 @@ export class LiftView {
     const stance = mine && match.phase === 'aim' && match.stance;
     if (this.throwT >= 0) {
       this.throwT += dt;
-      if (this.throwT >= Math.max(THROW, RELEASE) || !this.thrower) this.throwT = -1;
+      // (its follow-through on the real clock: the slowed release does not hold its head down)
+      this.followT += x.realDt;
+      if ((this.throwT >= RELEASE && this.followT >= THROW) || !this.thrower) this.throwT = -1;
     }
     this.frame(u.bug, view);
     if (special || stance) {
@@ -142,6 +233,10 @@ export class LiftView {
       const power = stance && match.charging ? match.power : 0;
       this.sceneTime = scene * total;
       this.lift(view, rise, power, x.seconds);
+      this.placeCrack(rise);
+      // (the heave shakes the view more and more, then the jolt at the tear)
+      if (special && rise < TEAR) this.shake = Math.max(this.shake, 0.3 * ss(0.1, TEAR, rise));
+      this.placeHaze(x, special && rise >= TEAR + CLOSE ? ss(TEAR + CLOSE, 0.5, rise) : 0);
       if (this.lastRise < 0.03 && rise >= 0.03) this.crumbs(10);
       // (it works it loose: a few at a time)
       if (special && rise > 0.08 && rise < TEAR && Math.floor(rise * 60) !== Math.floor(this.lastRise * 60)) this.crumbs(3);
@@ -165,16 +260,20 @@ export class LiftView {
       this.aim.set(this.aimOut[0], this.aimOut[1], this.aimOut[2]);
       if (special) this.orbit(x, rise);
       else this.aimShot(x, power);
+      this.placeGuide(x, stance);
       this.picture(x, special ? rise : 1, stance, power);
       return;
     }
     this.lastRise = -1;
+    this.guide.visible = this.halo.visible = this.landing.visible = this.crack.visible = this.crackCore.visible = this.haze.visible = false;
     this.projectiles.hold(null, 0);
     if (this.throwT >= 0 && this.thrower) {
-      this.follow(this.thrower, Math.min(1, this.throwT / THROW));
+      this.follow(this.thrower, Math.min(1, this.followT / THROW));
       if (this.shooter >= 0 && this.throwT < RELEASE) {
-        // (two frames held, then up to speed)
-        this.timeScale = 0.25 + 0.75 * ss(0.06, 0.3, this.throwT);
+        // (a held moment as it leaves its hands, then slowed, then up to speed)
+        if (this.releaseAt < 0) this.releaseAt = 0;
+        else this.releaseAt += x.realDt;
+        this.timeScale = this.releaseAt < 0.07 ? 0.04 : 0.25 + 0.75 * ss(0.06, 0.3, this.throwT);
         this.releaseShot(x);
         this.picture(x, 1, false, 0);
         return;
@@ -201,6 +300,7 @@ export class LiftView {
     this.camera.active = true;
     this.shake = 0;
     this.shot = -1;
+    this.releaseAt = -1;
     const b = x.match.units[id].bug;
     const r = b.species.radius;
     const t = 1.9;
@@ -211,6 +311,15 @@ export class LiftView {
     this.soil[1] = c[1] * 0.85;
     this.soil[2] = c[2] * 0.85;
     this.projectiles.tint(this.soil[0], this.soil[1], this.soil[2]);
+    // (the ground's face over the hole: where it cracks)
+    this.surface.copy(this.hole).addScaledVector(this.up.set(b.nx, b.ny, b.nz), t * 0.45);
+    // (as it is drawn: a drawn part may lie a little above or below the density's surface)
+    this.world.copy(this.surface).addScaledVector(this.up, 3);
+    const down = x.ground.rest(this.world.x, this.world.y, this.world.z, -this.up.x, -this.up.y, -this.up.z, 8);
+    if (down > 0) this.surface.copy(this.world).addScaledVector(this.up, -down);
+    // (the ground's broken inside: its colour, warmed towards earth, so it shows on a dark face too)
+    (this.crack.material as THREE.MeshBasicMaterial).color.setRGB(0.45 * this.soil[0] + 0.26, 0.45 * this.soil[1] + 0.18, 0.45 * this.soil[2] + 0.11);
+    this.crack.quaternion.setFromUnitVectors(Z, this.up);
     // (round the side with more room, all the way)
     let best = -1;
     for (const side of [1, -1]) {
@@ -249,12 +358,85 @@ export class LiftView {
     this.view = null;
   }
 
-  /** Crumbs of the block's ground out of the hole, a little lighter than the block (they catch the light). */
+  /** Crumbs of the block's ground from the crack round it, a little lighter than the block (they catch the light). */
   private crumbs(n: number): void {
     const [r, g, b] = this.soil;
-    // (from the far side of the hole, so they fly away from the ant, not through it)
-    this.world.copy(this.hole).addScaledVector(this.front, 0.9).addScaledVector(this.up, 0.6);
-    this.puff(this.world.x, this.world.y, this.world.z, n, r * 1.3 + 0.03, g * 1.3 + 0.03, b * 1.3 + 0.03);
+    const k = Math.max(1, Math.round(n / 3));
+    for (let i = 0; i < 3; i++) {
+      // (from the far half of the crack, so they fly away from the ant)
+      const a = (i - 1) * 1.1 + (Math.random() - 0.5) * 0.6;
+      this.world.copy(this.surface).addScaledVector(this.front, Math.cos(a) * 1.4).addScaledVector(this.beside, Math.sin(a) * 1.4).addScaledVector(this.up, 0.15);
+      this.puff(this.world.x, this.world.y, this.world.z, k, r * 1.3 + 0.03, g * 1.3 + 0.03, b * 1.3 + 0.03);
+    }
+  }
+
+  /** The ground cracks round the block as the ant heaves, before it shows; gone once the hole is made. */
+  private placeCrack(rise: number): void {
+    const on = rise > 0.03 && rise < TEAR + 0.01;
+    this.crack.visible = this.crackCore.visible = on;
+    if (!on) return;
+    const k = ss(0.03, TEAR, rise);
+    this.crack.position.copy(this.surface).addScaledVector(this.up, 0.03);
+    this.crack.scale.setScalar(0.3 + 1.3 * k);
+    this.crackCore.position.copy(this.crack.position).addScaledVector(this.up, 0.01);
+    this.crackCore.quaternion.copy(this.crack.quaternion);
+    this.crackCore.scale.setScalar(this.crack.scale.x * 0.45);
+    (this.crack.material as THREE.MeshBasicMaterial).opacity = 0.95 * ss(0.03, 0.08, rise);
+    (this.crackCore.material as THREE.MeshBasicMaterial).opacity = 0.92 * ss(0.03, 0.08, rise);
+  }
+
+  /** A warm haze far behind the ant, faint, facing the view. */
+  private placeHaze(x: LiftContext, amount: number): void {
+    this.haze.visible = amount > 0.01;
+    if (!this.haze.visible) return;
+    const r = x.view.species.radius;
+    this.d.copy(this.at).sub(x.camera.position).normalize();
+    this.haze.position.copy(this.at).addScaledVector(this.d, 26 * r).addScaledVector(this.up, 3 * r);
+    this.haze.quaternion.copy(x.camera.quaternion);
+    this.haze.scale.setScalar(44 * r);
+    this.hazeMaterial.opacity = 0.45 * amount;
+  }
+
+  /**
+   * While it aims: dots along the way a full-charge throw goes, from the top of the block it holds to where the sight
+   * is, flowing out, smaller and fainter towards the end, none up under the HUD; and a ring on the ground there, as wide
+   * as the blast.
+   */
+  private placeGuide(x: LiftContext, on: boolean): void {
+    const p = x.path;
+    const n = Math.floor(p.length / 3);
+    this.guide.visible = this.halo.visible = this.landing.visible = on && n > 1;
+    if (!this.guide.visible) return;
+    const r = x.view.species.radius;
+    const flow = (x.seconds * 1.4) % 1;
+    // (from the block's top, the first few blend from there into the way it goes)
+    this.world.copy(this.blockAt).addScaledVector(this.up, 0.8 * r).sub(this.ndc.set(p[0], p[1], p[2]));
+    x.camera.updateMatrixWorld();
+    let shown = 0;
+    for (let i = 0; i + 1 < n && shown < GUIDE_DOTS; i++) {
+      const a = i * 3;
+      const s = i + flow;
+      this.dot.position.set(p[a] + (p[a + 3] - p[a]) * flow, p[a + 1] + (p[a + 4] - p[a + 1]) * flow, p[a + 2] + (p[a + 5] - p[a + 2]) * flow);
+      this.dot.position.addScaledVector(this.world, Math.max(0, 1 - s / 5));
+      const along = s / Math.max(1, n - 1);
+      this.ndc.copy(this.dot.position).project(x.camera);
+      const size = (0.1 + 0.07 * Math.min(1, s / 3)) * (1 - 0.5 * along) * (1 - ss(0.9, 1, along)) * (1 - ss(0.82, 0.92, this.ndc.y));
+      if (size < 0.01) continue;
+      this.dot.scale.setScalar(size * 1.7);
+      this.dot.updateMatrix();
+      this.halo.setMatrixAt(shown, this.dot.matrix);
+      this.dot.scale.setScalar(size);
+      this.dot.updateMatrix();
+      this.guide.setMatrixAt(shown++, this.dot.matrix);
+    }
+    this.guide.count = this.halo.count = shown;
+    this.guide.instanceMatrix.needsUpdate = true;
+    this.halo.instanceMatrix.needsUpdate = true;
+    const w = x.match.currentWeapon;
+    const e = (n - 1) * 3;
+    this.landing.position.set(p[e], p[e + 1], p[e + 2]).addScaledVector(x.landNormal, 0.12);
+    this.landing.quaternion.setFromUnitVectors(Z, x.landNormal);
+    this.landing.scale.setScalar(w.blastRadius * (0.96 + 0.04 * Math.sin(x.seconds * 5)));
   }
 
   // ---------------------------------------------------------------- the camera
@@ -285,7 +467,7 @@ export class LiftView {
       look.copy(this.at).addScaledVector(this.up, -0.1 * r).addScaledVector(this.front, 1.7 * r);
     } else if (shot === 1) {
       const k = (rise - TEAR) / CLOSE;
-      yaw = 38 + 6 * k;
+      yaw = 58 + 6 * k;
       el = 3;
       dist = (4.4 - 0.4 * k) * r;
       fov = 52;
@@ -384,19 +566,39 @@ export class LiftView {
     this.place.lerp(this.want, e);
     // (it and its block low on one side of the picture, where it aims ahead of it)
     this.wantLook.copy(pivot).addScaledVector(this.flat, 7 * r).addScaledVector(this.up, (-2.4 + 2.6 * Math.max(-0.3, rise)) * r).addScaledVector(this.d, 1.8 * r * this.aimSide);
+    // (with a way to show: between the ant and where it lands, so both are in the picture, the arc's top under the HUD)
+    const n = x.path.length;
+    if (n >= 6 && this.apex(x.path, pivot)) {
+      this.wantLook.set(x.path[n - 3], x.path[n - 2], x.path[n - 1]).lerp(this.at, 0.62).addScaledVector(this.up, 0.6 * r);
+      this.wantLook.lerp(this.top, 0.12);
+    }
     this.look.lerp(this.wantLook, e);
-    this.apply(x, 52 - 10 * ss(0.8, 1, power));
+    this.apply(x, 58 - 8 * ss(0.8, 1, power));
   }
   private aimSide = 1;
+  private readonly top = new THREE.Vector3();
+
+  /** The highest point of the throw's way over `from` (into `top`); false: no way. */
+  private apex(p: readonly number[], from: THREE.Vector3): boolean {
+    let best = -Infinity;
+    for (let i = 0; i + 2 < p.length; i += 3) {
+      const h = (p[i] - from.x) * this.up.x + (p[i + 1] - from.y) * this.up.y + (p[i + 2] - from.z) * this.up.z;
+      if (h > best) {
+        best = h;
+        this.top.set(p[i], p[i + 1], p[i + 2]);
+      }
+    }
+    return best > -Infinity;
+  }
   private readonly flat = new THREE.Vector3();
   private aimUp = 0.6;
 
   private aimPlace(pivot: THREE.Vector3, side: number, up: number, power: number, r: number, out: THREE.Vector3): void {
     out
       .copy(pivot)
-      .addScaledVector(this.flat, -(7.6 + 2.4 * power) * r)
-      .addScaledVector(this.d, 3.0 * r * side)
-      .addScaledVector(this.up, (up + 2.5 * power) * r);
+      .addScaledVector(this.flat, -(10 - 1.5 * power) * r)
+      .addScaledVector(this.d, 3.4 * r * side)
+      .addScaledVector(this.up, (up + 0.6 - 1.0 * power) * r);
   }
 
   /**
@@ -407,6 +609,7 @@ export class LiftView {
     const r = (this.thrower ?? x.view).species.radius;
     if (this.shot !== 9) {
       this.shot = 9;
+      this.panMost = 0.6;
       this.shake = Math.max(this.shake, 0.7);
       // (dust from its feet as it throws)
       for (const s of [1, -1]) {
@@ -426,20 +629,29 @@ export class LiftView {
       this.wantLook.copy(this.at).addScaledVector(this.up, 2.4 * r).addScaledVector(this.flat, 4 * r).addScaledVector(this.d, -1.6 * r * this.aimSide);
       this.clear(this.wantLook, this.place, x.ground);
       this.look.copy(this.wantLook);
+      this.releaseLook.copy(this.wantLook);
+      this.releasePlace.copy(this.place);
       x.camera.fov = 52;
     }
     // (after the block: the view turns up to it, and eases back a little)
     if (this.projectiles.first(this.want)) {
       // (the ant kept in the picture a moment, then the view turns up after the block, halfway between the two)
-      const k = ss(0.3, 0.75, this.throwT);
-      this.wantLook.lerpVectors(this.look, this.want, 0.6 * k);
+      const k = ss(0.1, 0.55, this.throwT);
+      // (from where it looked at the cut towards the block, as far as keeps the ant in the picture; a little in)
+      const mix = Math.min(0.6 * k, this.panMost);
+      this.wantLook.lerpVectors(this.releaseLook, this.want, mix);
       this.look.lerp(this.wantLook, 1 - Math.exp(-x.dt * 8));
+      this.place.lerpVectors(this.releasePlace, this.want, 0.12 * mix);
       // (a cool light goes with it, so it shows against the dark)
       this.rim.color.copy(WARM);
       this.rim.position.copy(this.want).addScaledVector(this.up, 1.5);
-      this.rim.intensity = 5 * (1 - ss(0.4, RELEASE, this.throwT));
+      // (hot at its hands for a moment, then faint with the block)
+      this.rim.intensity = 40 * Math.exp(-this.throwT * 25) + 5 * (1 - ss(0.4, RELEASE, this.throwT));
     }
     this.apply(x, 56);
+    // (the ant's head kept in the picture: the view turns up after the block no further than that)
+    this.ndc.copy(this.at).addScaledVector(this.up, 0.6 * r).project(x.camera);
+    if (this.ndc.y < -0.62) this.panMost = Math.max(0, Math.min(this.panMost, 0.6 * ss(0.1, 0.55, this.throwT)) - 0.05);
   }
 
   private apply(x: LiftContext, fov: number): void {
@@ -482,7 +694,8 @@ export class LiftView {
       // (at the grip and the tear: over the hole, on the camera's side, so the ant's face and the block are lit)
       this.want.copy(this.hole).addScaledVector(this.up, 2.6 * r).addScaledVector(this.d, -2.2 * r);
     // (the lift, seen from low in front: a key from the camera's side, high, that reaches its face and its legs)
-    else if (hero) this.want.copy(this.at).addScaledVector(this.up, 2.2 * r).addScaledVector(this.d, -3.2 * r).addScaledVector(this.beside, 2.4 * r * this.side);
+    // (once it holds it up: lower, nearer the view's axis, at its eyes: light in them)
+    else if (hero) this.want.copy(this.at).addScaledVector(this.up, (2.2 - 0.4 * ss(0.95, 1, rise)) * r).addScaledVector(this.d, -3.2 * r).addScaledVector(this.beside, (2.4 - 1.6 * ss(0.95, 1, rise)) * r * this.side);
     else this.want.copy(this.at).addScaledVector(this.up, (3.4 + 1.2 * ss(0.3, 0.9, rise)) * r).addScaledVector(this.d, 2.0 * r).addScaledVector(this.beside, 2.0 * r * this.side);
     this.light.position.lerp(this.want, this.lastRise < 0.02 || this.shot !== this.lightShot ? 1 : ease);
     this.lightShot = this.shot;
@@ -501,7 +714,7 @@ export class LiftView {
     this.fx.vignette.value = Math.min(0.8, this.fx.dim.value * 0.85);
     this.fx.subject.value = x.camera.position.distanceTo(this.at) + BLOCK;
     const tear = rise >= TEAR ? Math.exp(-(rise - TEAR) * 40) * 0.035 : 0;
-    const go = this.throwT >= 0 ? Math.exp(-this.throwT * 22) * 0.14 : 0;
+    const go = this.throwT >= 0 ? (this.releaseAt < 0.035 ? 0.5 : Math.exp(-this.throwT * 45) * 0.06) : 0;
     this.fx.flashTint.value.set(1, 0.78, 0.5);
     this.fx.flash.value = Math.max(tear, go);
   }
@@ -526,7 +739,8 @@ export class LiftView {
     pose.lean = shake + 0.7 * power * held + 0.12 * sag;
     pose.sink = 0.45 * sag;
     // (the head goes down with the strain, its eyes screwed up; up again once it holds it)
-    pose.look = 0.3 * held + 0.32 * up - 0.45 * sag - 0.2 * strain;
+    // (held up: it looks ahead, its face to the view, its eyes in the light)
+    pose.look = 0.3 * held - 0.18 * up - 0.45 * sag - 0.2 * strain;
     this.squint = Math.min(1, 0.85 * sag + 0.7 * strain);
     pose.sway = 0;
     pose.spread = 0;
@@ -535,11 +749,13 @@ export class LiftView {
     // the block: worked loose in the hole, torn out, held before it, swung up over its head
     const b = this.local;
     if (rise < TEAR) {
-      const k = ss(0.06, TEAR, rise);
-      b.set(0.05 * Math.sin(seconds * 23) * strain, -1.45 + 0.45 * k, 2.5);
+      // (under the ground till it grips it; then it comes up through it as it heaves, slowly at first)
+      const k = ss(0.09, TEAR, rise);
+      b.set(0.05 * Math.sin(seconds * 23) * strain, -2.5 + 1.5 * k * k, 2.5);
     } else if (rise < 0.32) {
       const k = ss(TEAR, 0.32, rise);
-      b.set(0, -1.0 + 1.1 * k, 2.5 - 0.15 * k);
+      // (out of the ground, it is swung a little to the far side: the ant's face shows beside it)
+      b.set(-0.55 * this.side * ss(TEAR, TEAR + 0.03, rise) * (1 - k), -1.0 + 1.1 * k, 2.5 - 0.15 * k);
     } else {
       const k = ss(0.32, SAG, rise);
       // (an arc: up in front, then back over it)
@@ -555,23 +771,39 @@ export class LiftView {
     b.y += shake * 0.6 + 0.06 * up * Math.sin(seconds * 15);
     // its front legs on the block: on its sides in front, under it overhead, raised high
     const under = ss(0.4, 0.85, rise);
-    pose.grip.set(0.95 - 0.2 * under, b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
-    pose.nock.set(-(0.95 - 0.2 * under), b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
     this.world.copy(b).applyQuaternion(view.root.quaternion).add(view.root.position);
-    this.projectiles.hold(this.world, rise);
+    // (out of the ground it comes at the crack, over the very hole the match makes: from there it goes over into
+    // its hands' way; the model's own frame may face a little off the bug's heading)
+    const atCrack = rise < TEAR ? 1 : 1 - ss(TEAR, 0.32, rise);
+    if (atCrack > 0) {
+      const depth = rise < TEAR ? -1.9 + 1.4 * ss(0.09, TEAR, rise) ** 2 : -0.5 + 0.6 * ss(TEAR, 0.32, rise);
+      this.ndc.copy(this.surface).addScaledVector(this.up, depth);
+      if (rise >= TEAR) this.ndc.addScaledVector(this.beside, -0.55 * this.side * ss(TEAR, TEAR + 0.03, rise));
+      this.world.lerp(this.ndc, atCrack);
+      // (its hands where it is, in the model's frame)
+      b.copy(this.world).sub(view.root.position).applyQuaternion(this.inverse.copy(view.root.quaternion).invert());
+    }
+    pose.grip.set(b.x + 0.95 - 0.2 * under, b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
+    pose.nock.set(b.x - (0.95 - 0.2 * under), b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
+    this.blockAt.copy(this.world);
+    this.projectiles.hold(rise < 0.09 ? null : this.world, rise);
+    // (dark with soil as it comes out, its own colour as it clears the ground)
+    const clean = 0.35 + 0.65 * ss(0.1, 0.42, rise);
+    this.projectiles.tint(this.soil[0] * clean, this.soil[1] * clean, this.soil[2] * clean);
   }
 
   /** The throw's follow-through: forward, its front legs after the block, then down on all six. */
   private follow(view: BugView, k: number): void {
     const pose = view.pose;
     const r = view.species.radius;
-    pose.weight = 1 - ss(0.45, 1, k);
+    pose.weight = 1 - ss(0.6, 1, k);
     pose.brace = pose.weight;
     pose.quake = 0;
-    pose.sink = 0;
-    pose.stoop = 0.75 * ss(0, 0.25, k) * (1 - ss(0.45, 0.9, k));
-    pose.lean = -0.55 * ss(0, 0.2, k);
-    pose.look = 0.3 * (1 - ss(0, 0.4, k));
+    pose.sink = 0.25 * Math.sin(Math.PI * ss(0.1, 0.45, k));
+    // (over forward as it lets go, then back on its legs; its head comes up to watch the block go)
+    pose.stoop = 0.8 * ss(0, 0.1, k) * (1 - ss(0.16, 0.38, k));
+    pose.lean = -0.55 * ss(0, 0.1, k) * (1 - ss(0.16, 0.38, k));
+    pose.look = 0.8 * ss(0.15, 0.32, k);
     const f = ss(0, 0.18, k);
     pose.grip.set(0.6, 1.85 - 1.3 * f, 0.2 + 2.0 * f).divideScalar(r);
     pose.nock.set(-0.6, 1.85 - 1.3 * f, 0.2 + 2.0 * f).divideScalar(r);
