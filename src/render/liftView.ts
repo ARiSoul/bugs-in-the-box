@@ -3,12 +3,13 @@ import { LIFT_TEAR, type Match } from '../game/match';
 import type { BugView } from './BugView';
 import type { DrawnGround } from './drawnGround';
 import type { StageFx } from './gpu/gpuStage';
+import type { LiftBlock } from './liftBlock';
 import type { ProjectileViews } from './projectiles';
 
 /** How long the throw's follow-through takes (s), from the block leaving its hands to the ant on all six again. */
-const THROW = 0.8;
+const THROW = 1.3;
 /** How long the scene keeps the view after the throw (s): the release, then the block followed up; then the game's camera. */
-const RELEASE = 0.75;
+const RELEASE = 0.6;
 /**
  * Where the block sits over its head, held (from the bug's centre, along its up): a little over where the match throws
  * it from (2.6), so it clears the ant's head as it stands.
@@ -35,7 +36,12 @@ const Z = new THREE.Vector3(0, 0, 1);
 /** The way it will throw, while it aims: at most this many dots. */
 const GUIDE_DOTS = 50;
 /** How high over its shoulder the view may go while it aims (radii), the first that has room. */
-const AIM_UP = [3.5, 4.6, 6, 8];
+const AIM_UP = [3.5, 4.6, 6, 8, 11];
+/** How far off the throw's line (degrees) the aim's view may go, the first that has room. */
+const AIM_ROUND = [25, 45, 65, 85];
+/** The grip's shot (turn from its usual, and degrees higher) and the tear's (round from its front, higher), in the order tried. */
+const VIEWS_A: readonly [number, number][] = [[0, 0], [20, 0], [-20, 0], [40, 0], [-40, 0], [0, 14], [20, 14], [-20, 14], [0, 28], [40, 28], [0, 36], [20, 36]];
+const VIEWS_B: readonly [number, number][] = [[58, 0], [40, 0], [78, 0], [100, 0], [25, 0], [120, 0], [58, 14], [40, 14], [78, 14], [58, 28], [58, 36], [40, 36], [78, 36]];
 
 const ss = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
@@ -124,6 +130,10 @@ export class LiftView {
     /** The colour of what is under a place. */
     private readonly groundColor: (x: number, y: number, z: number) => readonly [number, number, number],
     scene: THREE.Scene,
+    /** The block, of the stuff it is torn from. */
+    private readonly block: LiftBlock,
+    /** The terrain's material id under a place. */
+    private readonly groundMaterial: (x: number, y: number, z: number) => number,
   ) {
     this.guide = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 10, 8), new THREE.MeshBasicMaterial({ color: 0xfff1d6, transparent: true, opacity: 0.95, depthWrite: false, fog: false }), GUIDE_DOTS);
     // (a dark halo behind each dot: they read on light and dark alike)
@@ -137,7 +147,7 @@ export class LiftView {
     this.guide.renderOrder = 3;
     scene.add(this.guide);
     // (where it lands: a ring on the ground as wide as its blast)
-    this.landing = new THREE.Mesh(new THREE.RingGeometry(0.9, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffc070, transparent: true, opacity: 0.6, depthWrite: false, side: THREE.DoubleSide, fog: false }));
+    this.landing = new THREE.Mesh(new THREE.RingGeometry(0.84, 1, 64), new THREE.MeshBasicMaterial({ color: 0xffc070, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false, side: THREE.DoubleSide, fog: false }));
     this.landing.renderOrder = 3;
     this.landing.visible = false;
     scene.add(this.landing);
@@ -196,8 +206,24 @@ export class LiftView {
   private releaseAt = -1;
   private readonly ndc = new THREE.Vector3();
   private readonly inverse = new THREE.Quaternion();
+  private warmFrame: HTMLDivElement | null = null;
+
+  /** A frame of warm light over the whole picture (a layer over the canvas, under the HUD). */
+  private blink(on: boolean): void {
+    if (!on && !this.warmFrame) return;
+    if (!this.warmFrame) {
+      const d = document.createElement('div');
+      d.style.cssText = 'position:fixed;inset:0;background:rgb(255,214,160);opacity:0;pointer-events:none;z-index:4;mix-blend-mode:screen';
+      document.body.appendChild(d);
+      this.warmFrame = d;
+    }
+    this.warmFrame.style.opacity = on ? '0.5' : '0';
+  }
+  private readonly tilt = new THREE.Quaternion();
+  private readonly lastCamera = new THREE.Vector3();
   /** How far the release's view may turn up after the block (0..1). */
   private panMost = 0.6;
+  private lowered = 0;
   private readonly releaseLook = new THREE.Vector3();
   private readonly releasePlace = new THREE.Vector3();
   private readonly guide: THREE.InstancedMesh;
@@ -310,13 +336,14 @@ export class LiftView {
     this.soil[0] = c[0] * 0.85;
     this.soil[1] = c[1] * 0.85;
     this.soil[2] = c[2] * 0.85;
-    this.projectiles.tint(this.soil[0], this.soil[1], this.soil[2]);
     // (the ground's face over the hole: where it cracks)
     this.surface.copy(this.hole).addScaledVector(this.up.set(b.nx, b.ny, b.nz), t * 0.45);
     // (as it is drawn: a drawn part may lie a little above or below the density's surface)
     this.world.copy(this.surface).addScaledVector(this.up, 3);
     const down = x.ground.rest(this.world.x, this.world.y, this.world.z, -this.up.x, -this.up.y, -this.up.z, 8);
     if (down > 0) this.surface.copy(this.world).addScaledVector(this.up, -down);
+    // (its block of that very stuff: the drawn part's face on top, or the terrain's own)
+    this.projectiles.setBlock(this.block.geometry, this.block.materials(down > 0 ? x.ground.part : null, this.groundMaterial(this.hole.x, this.hole.y + 1, this.hole.z)));
     // (the ground's broken inside: its colour, warmed towards earth, so it shows on a dark face too)
     (this.crack.material as THREE.MeshBasicMaterial).color.setRGB(0.45 * this.soil[0] + 0.26, 0.45 * this.soil[1] + 0.18, 0.45 * this.soil[2] + 0.11);
     this.crack.quaternion.setFromUnitVectors(Z, this.up);
@@ -337,6 +364,72 @@ export class LiftView {
       }
     }
     this.side = this.place.x;
+    // (the grip's and the tear's shots round to where nothing is between them and the hole)
+    // (each the first that sees all of it; else the one that sees most, higher up if it must)
+    best = -1;
+    let pick = 0;
+    for (let i = 0; i < VIEWS_A.length && best < 8; i++) {
+      [this.yawA, this.elA] = VIEWS_A[i];
+      this.orbitPose(r, 0.12, this.want, this.wantLook);
+      // (a little from above, where the low ones do not see it all: the hole beside the block, not behind it)
+      const s = this.seesHole(this.want, this.wantLook, x.ground) + (this.elA > 0 ? 0.6 : 0);
+      if (this.elA === 0 && s >= 6) {
+        best = 99;
+        pick = i;
+        break;
+      }
+      if (s > best) {
+        best = s;
+        pick = i;
+      }
+    }
+    [this.yawA, this.elA] = VIEWS_A[pick];
+    // (where no low view sees it clear, a set one: higher, from the side of its face, the hole beside the block)
+    if (best < 8) [this.yawA, this.elA] = [-30, 25];
+    best = -1;
+    pick = 0;
+    for (let i = 0; i < VIEWS_B.length && best < 8; i++) {
+      [this.yawB, this.elB] = VIEWS_B[i];
+      this.orbitPose(r, TEAR + CLOSE * 0.5, this.want, this.wantLook);
+      const s = this.seesHole(this.want, this.wantLook, x.ground) + (this.elB > 0 ? 0.6 : 0);
+      if (this.elB === 0 && s >= 6) {
+        best = 99;
+        pick = i;
+        break;
+      }
+      if (s > best) {
+        best = s;
+        pick = i;
+      }
+    }
+    [this.yawB, this.elB] = VIEWS_B[pick];
+    if (best < 8) [this.yawB, this.elB] = [62, 25];
+    // (the hero shot: as low as it may be with nothing close in front of its feet)
+    // (round it, and a little higher if it must: the view that sees most of its feet)
+    // (its usual view, if it sees most of its feet; else the best of the others, its face first: turning far costs most)
+    let most = -1;
+    let heroYaw = 0;
+    let heroUp = 0;
+    search: for (const up of [0, 0.7, 1.4])
+      for (const yaw of [0, 20, -20, 40, -40]) {
+        this.heroYaw = yaw;
+        this.heroUp = up;
+        this.orbitPose(r, 0.95, this.want, this.wantLook);
+        const feet = this.feetSeen(this.want, r, x.ground);
+        const clear = this.bottomClear(this.want, this.wantLook, x.ground);
+        if (yaw === 0 && up === 0 && feet >= 4 && clear) {
+          most = 99;
+          break search;
+        }
+        const s = feet + (clear ? 2 : 0) - up * 1.6 - Math.abs(yaw) * 0.06;
+        if (s > most + 0.01) {
+          most = s;
+          heroYaw = yaw;
+          heroUp = up;
+        }
+      }
+    this.heroYaw = most === 99 ? 0 : heroYaw;
+    this.heroUp = most === 99 ? 0 : heroUp;
     this.orbitPose(r, 0, this.place, this.look);
     this.clear(this.look, this.place, x.ground);
   }
@@ -352,6 +445,7 @@ export class LiftView {
     this.squint = 0;
     this.fx.dim.value = this.fx.vignette.value = this.fx.flash.value = 0;
     this.fx.flashTint.value.set(0.25, 0.8, 1);
+    this.blink(false);
     void x;
     if (this.view && this.throwT < 0) this.rest(this.view);
     if (this.thrower && this.throwT < 0) this.rest(this.thrower);
@@ -420,7 +514,8 @@ export class LiftView {
       this.dot.position.addScaledVector(this.world, Math.max(0, 1 - s / 5));
       const along = s / Math.max(1, n - 1);
       this.ndc.copy(this.dot.position).project(x.camera);
-      const size = (0.1 + 0.07 * Math.min(1, s / 3)) * (1 - 0.5 * along) * (1 - ss(0.9, 1, along)) * (1 - ss(0.82, 0.92, this.ndc.y));
+      if (this.ndc.x < -0.98 || this.ndc.x > 0.98 || this.ndc.z > 1) continue;
+      const size = (0.1 + 0.07 * Math.min(1, s / 3)) * (1 - 0.5 * along) * (1 - ss(0.9, 1, along)) * (1 - ss(0.78, 0.86, this.ndc.y));
       if (size < 0.01) continue;
       this.dot.scale.setScalar(size * 1.7);
       this.dot.updateMatrix();
@@ -435,7 +530,9 @@ export class LiftView {
     const w = x.match.currentWeapon;
     const e = (n - 1) * 3;
     this.landing.position.set(p[e], p[e + 1], p[e + 2]).addScaledVector(x.landNormal, 0.12);
-    this.landing.quaternion.setFromUnitVectors(Z, x.landNormal);
+    // (tipped a little towards the view: never seen edge-on)
+    this.world.copy(x.camera.position).sub(this.landing.position).normalize();
+    this.landing.quaternion.setFromUnitVectors(Z, this.top.copy(x.landNormal).addScaledVector(this.world, 0.35).normalize());
     this.landing.scale.setScalar(w.blastRadius * (0.96 + 0.04 * Math.sin(x.seconds * 5)));
   }
 
@@ -460,16 +557,17 @@ export class LiftView {
     let fov: number;
     if (shot === 0) {
       const k = ss(0, TEAR, rise);
-      yaw = 100 - 30 * k;
-      el = 10 - 4 * k;
-      dist = (5.4 - 0.7 * k) * r;
+      yaw = 100 - 30 * k + this.yawA;
+      el = 10 - 4 * k + this.elA;
+      // (from higher up, a little closer: what is round the hole drops out of the picture)
+      dist = (5.4 - 0.7 * k) * r * (this.elA > 0 ? 0.88 : 1);
       fov = 42;
       look.copy(this.at).addScaledVector(this.up, -0.1 * r).addScaledVector(this.front, 1.7 * r);
     } else if (shot === 1) {
       const k = (rise - TEAR) / CLOSE;
-      yaw = 58 + 6 * k;
-      el = 3;
-      dist = (4.4 - 0.4 * k) * r;
+      yaw = this.yawB + 6 * k;
+      el = 3 + this.elB;
+      dist = (4.4 - 0.4 * k) * r * (this.elB > 0 ? 0.88 : 1);
       fov = 52;
       look.copy(this.at).addScaledVector(this.up, (-0.4 + 0.9 * k) * r).addScaledVector(this.front, 2.3 * r);
     } else {
@@ -477,16 +575,21 @@ export class LiftView {
       const dip = this.sag(rise);
       // (a fast push in as its knees give, then still)
       const push = dip;
-      yaw = 24 + 4 * k;
+      yaw = 24 + 4 * k + this.heroYaw;
       el = 0;
       // (once it holds it up: back to the whole of it, its legs on the ground line)
       const top = ss(SAG + SAG_DOWN + SAG_UP, SAG + SAG_DOWN + SAG_UP + 0.06, rise);
-      dist = (5.6 - 0.4 * k - 0.45 * push + 1.9 * top) * r;
       fov = 62;
-      // (it looks up at the block as it goes up: the block in the top of the picture, its legs in the bottom)
+      // (all of it in the picture, its feet to the block's top, as the block goes up: the middle of that looked at, from
+      // as far as it needs inside the bars; a quick push in as its knees give)
+      void top;
+      const high = Math.max(1.6 * r, (this.blockAt.x - this.at.x) * this.up.x + (this.blockAt.y - this.at.y) * this.up.y + (this.blockAt.z - this.at.z) * this.up.z + 0.75 * r);
+      const span = high + 1.05 * r;
+      // (wider while it swings it up, the block nearer the view)
+      dist = Math.max(5 * r, span / (0.68 + 0.18 * k)) * (1 - 0.08 * push) * (1 - 0.04 * k);
       look
         .copy(this.at)
-        .addScaledVector(this.up, (0.6 + 2.1 * ss(0.36, SAG, rise) - 0.35 * dip - 0.9 * top) * r)
+        .addScaledVector(this.up, (high - 1.05 * r) / 2 - 0.2 * dip * r)
         .addScaledVector(this.front, 0.6 * r * (1 - ss(0.36, 0.7, rise)));
       // (from the ground: the camera just over it, under the ant's middle)
       const yawR = (yaw * Math.PI) / 180;
@@ -494,7 +597,7 @@ export class LiftView {
       place
         .copy(this.at)
         .addScaledVector(this.d, dist)
-        .addScaledVector(this.up, (-0.7 - 0.15 * dip) * r);
+        .addScaledVector(this.up, (-0.7 - 0.15 * dip + this.heroUp) * r);
       // (the ant on one third, the way it will throw open on the other)
       this.d.copy(look).sub(place).cross(this.up).normalize();
       look.addScaledVector(this.d, 1.2 * r * ss(TEAR + CLOSE, 0.5, rise));
@@ -527,7 +630,36 @@ export class LiftView {
     this.place.lerp(this.want, e);
     this.look.lerp(this.wantLook, e);
     if (cut) x.camera.fov = fov;
+    if (shot === 2) {
+      this.look.addScaledVector(this.up, this.heroRaise);
+      // (backing off along the ground, away from it; never under what is drawn there)
+      this.backAt.copy(this.place);
+      this.world.copy(this.place).sub(this.look);
+      this.world.addScaledVector(this.up, -this.world.dot(this.up));
+      const away = this.world.length();
+      if (away > 1e-4) this.place.addScaledVector(this.world, this.heroBack);
+      this.keepAbove(x.ground, x.view.species.radius);
+    }
     this.apply(x, fov);
+    if (shot === 2) {
+      // (as it is on the screen: the block's top under the top bar and its feet over the bottom one, with room; the look
+      // goes after whichever is out, and the view backs off when both are)
+      const r = x.view.species.radius;
+      this.ndc.copy(this.blockAt).addScaledVector(this.up, 0.75 * r).project(x.camera);
+      const over = this.ndc.y > 0.74;
+      this.ndc.copy(this.at).addScaledVector(this.up, -0.95 * r).project(x.camera);
+      const under = this.ndc.y < -0.74;
+      if (over && under) this.heroBack = Math.min(0.6, this.heroBack + 0.02);
+      else if (!over && !under) this.heroBack = Math.max(0, this.heroBack - 0.008);
+      if (over && !under) this.heroRaise = Math.min(3 * r, this.heroRaise + 0.12 * r);
+      else if (under && !over) this.heroRaise = Math.max(-1.2 * r, this.heroRaise - 0.12 * r);
+      else if (!over && !under) this.heroRaise *= 0.97;
+      this.place.copy(this.backAt);
+      this.look.addScaledVector(this.up, -this.heroRaise);
+    } else {
+      this.heroRaise = 0;
+      this.heroBack = 0;
+    }
   }
 
   /** While it aims: behind its shoulder, low, the block over the picture, looking where it aims. */
@@ -544,19 +676,24 @@ export class LiftView {
     if (this.stanceT === 0 || Math.floor(this.stanceT * 4) !== Math.floor((this.stanceT - x.dt) * 4)) {
       let best = -1;
       for (const side of [this.side, -this.side])
-        for (let k = 0; k < AIM_UP.length; k++) {
-          this.aimPlace(pivot, side, AIM_UP[k], power, r, this.want);
+        for (let k = 0; k < AIM_UP.length * AIM_ROUND.length; k++) {
+          const up = AIM_UP[k % AIM_UP.length];
+          const round = AIM_ROUND[Math.floor(k / AIM_UP.length)];
+          this.aimPlace(pivot, side, up, power, r, this.want, round);
           const far = this.want.distanceTo(pivot);
           this.clear(pivot, this.want, x.ground);
-          const score = this.want.distanceTo(pivot) / far - k * 0.06 - (side === this.side ? 0 : 0.1);
+          // (room: none taken by what is between; and what stands right behind it would fill the picture)
+          const room = this.want.distanceTo(pivot) / far;
+          const score = (room > 0.92 ? 1 : room * 0.8) - (k % AIM_UP.length) * 0.05 - Math.floor(k / AIM_UP.length) * 0.07 - (side === this.side ? 0 : 0.08);
           if (score > best + 0.02) {
             best = score;
             this.aimSide = side;
-            this.aimUp = AIM_UP[k];
+            this.aimUp = up;
+            this.aimRound = round;
           }
         }
     }
-    this.aimPlace(pivot, this.aimSide, this.aimUp, power, r, this.want);
+    this.aimPlace(pivot, this.aimSide, this.aimUp, power, r, this.want, this.aimRound);
     this.clear(pivot, this.want, x.ground);
     // (a cut to it from the lift's last shot, then held firm)
     const cut = this.shot !== 7;
@@ -576,6 +713,30 @@ export class LiftView {
     this.apply(x, 58 - 8 * ss(0.8, 1, power));
   }
   private aimSide = 1;
+  /** The close shot at the tear: how far round from its front (degrees), one that sees the hole. */
+  private yawB = 58;
+  /** The grip's shot: turned this far (degrees) from its usual, to see the hole. */
+  private yawA = 0;
+  /** The hero shot raised this much (radii) where something close would hide its feet. */
+  private heroUp = 0;
+  /** The hero shot turned this far (degrees) round it, to see its feet. */
+  private heroYaw = 0;
+  /** The hero shot's look raised this much (radii) to keep the block's top under the bars. */
+  private heroRaise = 0;
+  /** The hero shot backed off this much (of its distance) where the block and its feet do not both fit. */
+  private heroBack = 0;
+  private readonly backAt = new THREE.Vector3();
+
+  /** The camera kept over what is drawn under it (a little above it), never in or under a part. */
+  private keepAbove(ground: DrawnGround, r: number): void {
+    this.top.copy(this.place).addScaledVector(this.up, 6 * r);
+    const t = ground.rest(this.top.x, this.top.y, this.top.z, -this.up.x, -this.up.y, -this.up.z, 12 * r);
+    if (t < 0) return;
+    const above = 6 * r - t;
+    if (above < 0.35 * r) this.place.addScaledVector(this.up, 0.35 * r - above);
+  }
+  private elA = 0;
+  private elB = 0;
   private readonly top = new THREE.Vector3();
 
   /** The highest point of the throw's way over `from` (into `top`); false: no way. */
@@ -593,13 +754,17 @@ export class LiftView {
   private readonly flat = new THREE.Vector3();
   private aimUp = 0.6;
 
-  private aimPlace(pivot: THREE.Vector3, side: number, up: number, power: number, r: number, out: THREE.Vector3): void {
+  /** Behind it, `round` degrees off the throw's line to one side (25: over its shoulder), `up` radii higher. */
+  private aimPlace(pivot: THREE.Vector3, side: number, up: number, power: number, r: number, out: THREE.Vector3, round = 25): void {
+    const a = (round * Math.PI) / 180;
+    const back = (11 - 1.5 * power) * r;
     out
       .copy(pivot)
-      .addScaledVector(this.flat, -(10 - 1.5 * power) * r)
-      .addScaledVector(this.d, 3.4 * r * side)
-      .addScaledVector(this.up, (up + 0.6 - 1.0 * power) * r);
+      .addScaledVector(this.flat, -Math.cos(a) * back)
+      .addScaledVector(this.d, Math.sin(a) * back * side)
+      .addScaledVector(this.up, (up + 0.6 - 1.3 * power) * r);
   }
+  private aimRound = 25;
 
   /**
    * The release: a cut to behind its shoulder, three-quarters, the ant on one side and the way it throws open on the
@@ -610,6 +775,7 @@ export class LiftView {
     if (this.shot !== 9) {
       this.shot = 9;
       this.panMost = 0.6;
+      this.lowered = 0;
       this.shake = Math.max(this.shake, 0.7);
       // (dust from its feet as it throws)
       for (const s of [1, -1]) {
@@ -625,8 +791,8 @@ export class LiftView {
         .copy(this.at)
         .addScaledVector(this.flat, -8 * r)
         .addScaledVector(this.d, 4.2 * r * this.aimSide)
-        .addScaledVector(this.up, 3.6 * r);
-      this.wantLook.copy(this.at).addScaledVector(this.up, 2.4 * r).addScaledVector(this.flat, 4 * r).addScaledVector(this.d, -1.6 * r * this.aimSide);
+        .addScaledVector(this.up, 3.0 * r);
+      this.wantLook.copy(this.at).addScaledVector(this.up, 1.7 * r).addScaledVector(this.flat, 4 * r).addScaledVector(this.d, -1.6 * r * this.aimSide);
       this.clear(this.wantLook, this.place, x.ground);
       this.look.copy(this.wantLook);
       this.releaseLook.copy(this.wantLook);
@@ -651,7 +817,14 @@ export class LiftView {
     this.apply(x, 56);
     // (the ant's head kept in the picture: the view turns up after the block no further than that)
     this.ndc.copy(this.at).addScaledVector(this.up, 0.6 * r).project(x.camera);
-    if (this.ndc.y < -0.62) this.panMost = Math.max(0, Math.min(this.panMost, 0.6 * ss(0.1, 0.55, this.throwT)) - 0.05);
+    if (this.ndc.y < -0.62) {
+      this.panMost = Math.max(0, Math.min(this.panMost, 0.6 * ss(0.1, 0.55, this.throwT)) - 0.05);
+      // (still under the line with no turn up at all: the view looks lower)
+      if (this.panMost === 0 && this.lowered < 3 * r) {
+        this.releaseLook.addScaledVector(this.up, -0.2 * r);
+        this.lowered += 0.2 * r;
+      }
+    }
   }
 
   private apply(x: LiftContext, fov: number): void {
@@ -664,10 +837,75 @@ export class LiftView {
     }
     c.up.set(0, 1, 0);
     c.lookAt(this.look);
+    this.lastCamera.copy(c.position);
     if (Math.abs(c.fov - fov) > 0.001) {
       c.fov += (fov - c.fov) * (1 - Math.exp(-x.dt * 10));
       c.updateProjectionMatrix();
     }
+  }
+
+  /** How well `place` sees the hole: one for each of its middle and four points round its crack in sight, one if nothing pushes it in (6: all). */
+  private seesHole(place: THREE.Vector3, look: THREE.Vector3, ground: DrawnGround): number {
+    const back = look.distanceTo(place);
+    this.ndc.copy(place);
+    this.clear(look, this.ndc, ground);
+    let seen = this.ndc.distanceTo(look) < back * 0.9 ? 0 : 1;
+    for (let i = 0; i < 5; i++) {
+      const a = (i * Math.PI) / 2;
+      this.top.copy(this.surface).addScaledVector(this.up, 0.3);
+      if (i > 0) this.top.addScaledVector(this.front, Math.cos(a) * 1.6).addScaledVector(this.beside, Math.sin(a) * 1.6);
+      this.world.copy(this.top).sub(place);
+      const l = this.world.length();
+      this.world.divideScalar(l);
+      if (ground.raycast(place.x, place.y, place.z, this.world.x, this.world.y, this.world.z, l - 0.4) < 0) seen++;
+    }
+    if (!this.bottomClear(place, look, ground)) seen -= 2;
+    // (the hole's far side, seen over the block that stands in it: from high enough, the hole shows beside it)
+    this.world.copy(this.surface).sub(place);
+    this.world.addScaledVector(this.up, -this.world.dot(this.up)).normalize();
+    this.top.copy(this.surface).addScaledVector(this.world, 1.4).addScaledVector(this.up, 0.1);
+    this.flat.copy(this.surface).addScaledVector(this.up, 0.7);
+    if (this.segmentFrom(place, this.top, this.flat) > 1.25) seen += 2;
+    return seen;
+  }
+
+  /** How many of its feet (where they stand when it rears up) are in sight from `place`. */
+  private feetSeen(place: THREE.Vector3, r: number, ground: DrawnGround): number {
+    let hidden = 0;
+    for (const [f, s] of [[0.6, 1], [0.6, -1], [-0.6, 1], [-0.6, -1], [0.45, 1.75], [0.45, -1.75]]) {
+      this.top.copy(this.at).addScaledVector(this.up, -0.75 * r).addScaledVector(this.front, f * r).addScaledVector(this.beside, s * r);
+      this.world.copy(this.top).sub(place);
+      const l = this.world.length();
+      this.world.divideScalar(l);
+      if (ground.raycast(place.x, place.y, place.z, this.world.x, this.world.y, this.world.z, l - 1.1 * r) >= 0) hidden++;
+    }
+    return 6 - hidden;
+  }
+
+  /** How far `point` is from the segment from `a` to `b`. */
+  private segmentFrom(a: THREE.Vector3, b: THREE.Vector3, point: THREE.Vector3): number {
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const abz = b.z - a.z;
+    const l2 = abx * abx + aby * aby + abz * abz || 1;
+    const k = Math.max(0, Math.min(1, ((point.x - a.x) * abx + (point.y - a.y) * aby + (point.z - a.z) * abz) / l2));
+    const dx = a.x + abx * k - point.x;
+    const dy = a.y + aby * k - point.y;
+    const dz = a.z + abz * k - point.z;
+    return Math.sqrt(dx * dx + dy * dy + dz * dz);
+  }
+
+  /** The bottom of the picture, left, middle and right: nothing close in front of the lens there. */
+  private bottomClear(place: THREE.Vector3, look: THREE.Vector3, ground: DrawnGround): boolean {
+    this.top.copy(look).sub(place);
+    const along = this.top.length();
+    this.flat.crossVectors(this.top, this.up).normalize();
+    for (const s of [-1, 0, 1]) {
+      this.world.copy(this.top).addScaledVector(this.up, -along * 0.3).addScaledVector(this.flat, s * along * 0.45).normalize();
+      const hit = ground.raycast(place.x, place.y, place.z, this.world.x, this.world.y, this.world.z, along * 0.8);
+      if (hit >= 0 && hit < along * 0.65) return false;
+    }
+    return true;
   }
 
   /** Pull `place` in front of anything solid between it and `look`. */
@@ -702,7 +940,12 @@ export class LiftView {
     this.light.color.copy(WARM);
     const goal = this.throwT >= 0 ? 10 * (1 - ss(0, RELEASE, this.throwT)) : stance ? 16 + 8 * power : hero ? 26 : 6 + 18 * ss(0.05, 0.3, rise);
     this.light.intensity += (goal - this.light.intensity) * ease;
-    if (this.throwT < 0) {
+    if (rise < TEAR + CLOSE && this.throwT < 0 && !stance) {
+      // (the hole and its crack lit from just over it, on the camera's side: they read on a dark ground too)
+      this.rim.color.copy(WARM);
+      this.rim.position.copy(this.surface).addScaledVector(this.up, 0.5 * r).addScaledVector(this.d, -1.1 * r);
+      this.rim.intensity += (50 * ss(0.02, 0.1, rise) * (1 - ss(TEAR - 0.02, TEAR + 0.05, rise)) - this.rim.intensity) * ease;
+    } else if (this.throwT < 0) {
       // a cool light behind the block and its head, away from the camera: their outline against the dark
       this.rim.color.copy(COOL);
       this.rim.position.copy(this.at).addScaledVector(this.up, (OVERHEAD + 1.4) * r).addScaledVector(this.d, 2.6 * r);
@@ -714,7 +957,9 @@ export class LiftView {
     this.fx.vignette.value = Math.min(0.8, this.fx.dim.value * 0.85);
     this.fx.subject.value = x.camera.position.distanceTo(this.at) + BLOCK;
     const tear = rise >= TEAR ? Math.exp(-(rise - TEAR) * 40) * 0.035 : 0;
-    const go = this.throwT >= 0 ? (this.releaseAt < 0.035 ? 0.5 : Math.exp(-this.throwT * 45) * 0.06) : 0;
+    const go = this.throwT >= 0 ? (this.releaseAt < 0.035 ? 0.12 : Math.exp(-this.throwT * 45) * 0.04) : 0;
+    // (the instant it lets go: the whole picture warm for a frame)
+    this.blink(this.throwT >= 0 && this.releaseAt >= 0 && this.releaseAt < 0.035);
     this.fx.flashTint.value.set(1, 0.78, 0.5);
     this.fx.flash.value = Math.max(tear, go);
   }
@@ -783,28 +1028,36 @@ export class LiftView {
       // (its hands where it is, in the model's frame)
       b.copy(this.world).sub(view.root.position).applyQuaternion(this.inverse.copy(view.root.quaternion).invert());
     }
-    pose.grip.set(b.x + 0.95 - 0.2 * under, b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
-    pose.nock.set(b.x - (0.95 - 0.2 * under), b.y - 0.15 - 0.6 * under, b.z - 0.1).divideScalar(r);
+    // (its hands right under the slab's broken underside)
+    pose.grip.set(b.x + 0.95 - 0.1 * under, b.y - 0.15 - 0.32 * under, b.z - 0.1).divideScalar(r);
+    pose.nock.set(b.x - (0.95 - 0.1 * under), b.y - 0.15 - 0.32 * under, b.z - 0.1).divideScalar(r);
     this.blockAt.copy(this.world);
-    this.projectiles.hold(rise < 0.09 ? null : this.world, rise);
+    // (held up, tipped a little towards the view: its top, the ground's face, shows)
+    this.d.copy(this.lastCamera).sub(this.world);
+    this.d.addScaledVector(this.up, -this.d.dot(this.up));
+    if (this.d.lengthSq() > 1e-6) this.d.normalize();
+    this.tilt.setFromUnitVectors(this.up, this.ndc.copy(this.up).addScaledVector(this.d, 0.38 * ss(0.5, SAG, rise)).normalize());
+    this.projectiles.hold(rise < 0.09 ? null : this.world, rise, this.tilt);
     // (dark with soil as it comes out, its own colour as it clears the ground)
     const clean = 0.35 + 0.65 * ss(0.1, 0.42, rise);
-    this.projectiles.tint(this.soil[0] * clean, this.soil[1] * clean, this.soil[2] * clean);
+    this.block.clean.value = clean;
   }
 
   /** The throw's follow-through: forward, its front legs after the block, then down on all six. */
   private follow(view: BugView, k: number): void {
     const pose = view.pose;
     const r = view.species.radius;
-    pose.weight = 1 - ss(0.6, 1, k);
+    // (in seconds of the real clock: the span is THROW)
+    const s = k * THROW;
+    pose.weight = 1 - ss(0.95, THROW, s);
     pose.brace = pose.weight;
     pose.quake = 0;
-    pose.sink = 0.25 * Math.sin(Math.PI * ss(0.1, 0.45, k));
-    // (over forward as it lets go, then back on its legs; its head comes up to watch the block go)
-    pose.stoop = 0.8 * ss(0, 0.1, k) * (1 - ss(0.16, 0.38, k));
-    pose.lean = -0.55 * ss(0, 0.1, k) * (1 - ss(0.16, 0.38, k));
-    pose.look = 0.8 * ss(0.15, 0.32, k);
-    const f = ss(0, 0.18, k);
+    pose.sink = 0.25 * Math.sin(Math.PI * ss(0.08, 0.36, s));
+    // (over forward as it lets go, then back on its legs; its head comes up to watch the block go, and stays up)
+    pose.stoop = 0.8 * ss(0, 0.08, s) * (1 - ss(0.13, 0.3, s));
+    pose.lean = -0.55 * ss(0, 0.08, s) * (1 - ss(0.13, 0.3, s));
+    pose.look = 0.8 * ss(0.12, 0.26, s);
+    const f = ss(0, 0.14, s);
     pose.grip.set(0.6, 1.85 - 1.3 * f, 0.2 + 2.0 * f).divideScalar(r);
     pose.nock.set(-0.6, 1.85 - 1.3 * f, 0.2 + 2.0 * f).divideScalar(r);
     if (k >= 1) this.rest(view);

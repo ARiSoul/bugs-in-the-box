@@ -45,7 +45,7 @@ export class ProjectileViews {
       if (!mesh) {
         mesh =
           p.weapon.kind === 'lift'
-            ? (new THREE.Mesh(rockGeometry, rockMaterial) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
+            ? (new THREE.Mesh(this.blockGeometry, this.blockMaterials) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
             : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, new THREE.MeshBasicMaterial({ color: p.weapon.color }));
         mesh.castShadow = p.weapon.kind === 'lift';
         this.scene.add(mesh);
@@ -63,24 +63,27 @@ export class ProjectileViews {
     }
     for (const [id, mesh] of this.meshes) {
       if (this.seen.has(id)) continue;
-      if (mesh.material !== (rockMaterial as unknown)) mesh.material.dispose();
+      if (mesh.material !== (this.blockMaterials as unknown) && mesh.material !== (rockMaterial as unknown)) mesh.material.dispose();
       this.scene.remove(mesh);
       this.meshes.delete(id);
     }
   }
 
   /** The block an ant holds: where it is (null: none), and how far the lift is (0..1), which turns it a little. */
-  hold(at: THREE.Vector3 | null, rise: number): void {
+  hold(at: THREE.Vector3 | null, rise: number, tilt?: THREE.Quaternion): void {
     if (!this.held) {
-      this.held = new THREE.Mesh(rockGeometry, rockMaterial);
+      this.held = new THREE.Mesh(this.blockGeometry, this.blockMaterials);
       this.held.castShadow = true;
       this.scene.add(this.held);
     }
+    this.held.geometry = this.blockGeometry;
+    this.held.material = this.blockMaterials;
     this.held.visible = at !== null;
     if (!at) return;
     const k = rise * rise * (3 - 2 * rise);
     this.held.position.copy(at);
     this.held.rotation.set(0.3 * (1 - k), 0.6 * k, 0.15 * Math.sin(rise * 9) * (1 - k));
+    if (tilt) this.held.quaternion.premultiply(tilt);
   }
 
   /** The colour of the ground the next block is torn from (it keeps it as it flies). */
@@ -88,6 +91,15 @@ export class ProjectileViews {
     rockMaterial.color.setRGB(r, g, b);
   }
   private held: THREE.Mesh | null = null;
+  /** The block's shape and materials: its top of the ground's face, the rest of its broken inside (set by a lift). */
+  private blockGeometry: THREE.BufferGeometry = rockGeometry;
+  private blockMaterials: THREE.Material | THREE.Material[] = rockMaterial;
+
+  /** The next block: its shape (its groups: 0 its top, 1 the rest) and materials. */
+  setBlock(geometry: THREE.BufferGeometry, materials: THREE.Material[]): void {
+    this.blockGeometry = geometry;
+    this.blockMaterials = materials;
+  }
 
   /** Position of the first projectile still flying, for the camera. */
   first(out: THREE.Vector3): boolean {

@@ -29,6 +29,8 @@ const NONE = -1e9;
 export class DrawnGround {
   /** After `rest`: how far what is drawn lies above the density's surface (negative: below it). */
   offset = 0;
+  /** After `rest`: the drawn part it came to (null: the density's own surface). */
+  part: THREE.Mesh | null = null;
 
   private nx = 0;
   private ny = 0;
@@ -140,6 +142,7 @@ export class DrawnGround {
   /** Distance along a ray (unit direction) to what a foot rests on: the density, or what is drawn near it. */
   rest(ox: number, oy: number, oz: number, dx: number, dy: number, dz: number, maxT: number): number {
     this.offset = 0;
+    this.part = null;
     const t = this.terrain.raycast(ox, oy, oz, dx, dy, dz, maxT);
     if (t <= 0 || this.count === 0) return t;
     // below the density's surface there is only something to see where that surface itself is hidden
@@ -177,6 +180,7 @@ export class DrawnGround {
     const k1 = Math.min(nz - 1, Math.floor(Math.max(az, bz) / CELL));
     let best = to;
     let found = false;
+    let which = -1;
     for (let k = k0; k <= k1; k++)
       for (let j = j0; j <= j1; j++)
         for (let i = i0; i <= i1; i++)
@@ -212,7 +216,9 @@ export class DrawnGround {
             if (this.carved(ox + dx * t, oy + dy * t, oz + dz * t)) continue;
             best = t;
             found = true;
+            which = this.owner[tri];
           }
+    if (found) this.part = this.parts[which].mesh;
     return found ? best : NONE;
   }
 

@@ -207,6 +207,8 @@ export class BuildViews {
   private field: TerrainField | null = null;
   private readonly bits: { at: THREE.Vector3; v: THREE.Vector3; t: number; life: number; size: number }[] = [];
   private nextBit = 0;
+  /** Where the camera is (set each frame): what flies there is not drawn. */
+  lens: THREE.Vector3 | null = null;
   private readonly m = new THREE.Matrix4();
   private readonly q = new THREE.Quaternion();
   private readonly p = new THREE.Vector3();
@@ -1294,7 +1296,12 @@ export class BuildViews {
         b.at.addScaledVector(b.v, dt);
         n++;
       }
-      const k = b.t < b.life ? b.size * Math.min(1, (1 - b.t / b.life) * 3) : 0;
+      let k = b.t < b.life ? b.size * Math.min(1, (1 - b.t / b.life) * 3) : 0;
+      // (none right at the lens: a crumb there would fill the picture, sharp)
+      if (k > 0 && this.lens) {
+        const d = b.at.distanceTo(this.lens);
+        if (d < 2.4) k *= Math.max(0, (d - 1.2) / 1.2);
+      }
       this.q.setFromEuler(this.e.set(i + b.t * 9, i * 2 + b.t * 7, i));
       this.flakes.setMatrixAt(i, this.m.compose(b.at, this.q, this.s.set(k, k * 0.45, k * 0.8)));
     });

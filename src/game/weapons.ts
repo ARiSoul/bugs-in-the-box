@@ -336,7 +336,7 @@ export const TITAN_LIFT: Weapon = {
   name: 'Titan Lift',
   kind: 'lift',
   species: 'ant',
-  maxSpeed: 23,
+  maxSpeed: 26,
   gravityFactor: 1.15,
   blastRadius: 5,
   damage: 55,

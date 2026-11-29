@@ -8,6 +8,11 @@ import type { Terrain } from '../terrain/Terrain';
 export interface TerrainLook {
   material: THREE.Material;
   setSharp(sharp: boolean): void;
+  /** What the map is made of inside, broken open (shader uniforms of its colours: the scenario sets them). */
+  insideCore: unknown;
+  insideLine: unknown;
+  /** Compile what `object` needs to be drawn in the world, in the background. */
+  compile(object: THREE.Object3D): Promise<void>;
 }
 
 /** Reads GPU time per frame where the renderer can (WebGPU timestamp queries). */

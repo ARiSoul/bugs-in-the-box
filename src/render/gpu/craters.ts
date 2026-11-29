@@ -21,11 +21,10 @@ import { CRATER_MAX, CRATER_MIN, CRATER_ROUGH, CRATER_WEIGHTS, craterShape } fro
  * What a map is made of inside, broken open (the scenario sets `core` and `line`): grainy, with coarse chips of
  * lighter and darker stuff, and thin layers along the level on steep walls (as a board, a tile or a moulding is made).
  */
-export function brokenInside(core: THREE.Node<'vec3'>, line: THREE.Node<'vec3'>): THREE.Node<'vec3'> {
-  const p = positionWorld;
+export function brokenInside(core: THREE.Node<'vec3'>, line: THREE.Node<'vec3'>, p: THREE.Node<'vec3'> = positionWorld, n: THREE.Node<'vec3'> = normalWorld): THREE.Node<'vec3'> {
   const band = p.y.mul(2.2).add(mx_noise_float(p.mul(0.45)).mul(1.4)).fract();
   const thin = smoothstep(0.55, 0.62, band).mul(smoothstep(0.9, 0.83, band)).mul(smoothstep(0, 0.3, mx_noise_float(p.mul(0.9).add(5.3))));
-  const steep = smoothstep(0.75, 0.45, abs(normalWorld.y));
+  const steep = smoothstep(0.75, 0.45, abs(n.y));
   const grit = float(0.9).add(mx_noise_float(p.mul(1.6)).mul(0.22)).add(mx_noise_float(p.mul(5.1)).mul(0.1));
   // (chips: coarse flecks, some lighter, some darker)
   const chip = mx_noise_float(p.mul(3.3).add(11.7));

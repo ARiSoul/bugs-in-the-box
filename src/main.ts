@@ -46,6 +46,7 @@ import { ProjectileViews } from './render/projectiles';
 import { BurrowViews } from './render/burrows';
 import { BUILT, COLLIDER, MATERIAL_RGB } from './terrain/materials';
 import { castLess, dress, type Face } from './render/gpu/heroDress';
+import { LiftBlock } from './render/liftBlock';
 import { LiftView } from './render/liftView';
 import { ITEM_LOOKS } from './render/gpu/itemLooks';
 import { ItemViews } from './render/gpu/itemViews';
@@ -285,6 +286,14 @@ burrows.groundColor = (x, y, z) => {
   return [0.3, 0.27, 0.24];
 };
 burrows.rest = (ox, oy, oz, dx, dy, dz, maxT) => ground.rest(ox, oy, oz, dx, dy, dz, maxT);
+/** The terrain's material under a place: the first solid cell down from it. */
+function groundMaterial(x: number, y: number, z: number): number {
+  const i = Math.round(x);
+  const k = Math.round(z);
+  if (i < 0 || k < 0 || i >= terrain.sx || k >= terrain.sz) return 0;
+  for (let j = Math.min(terrain.sy - 1, Math.round(y) + 1); j >= 0; j--) if (terrain.sample(i, j, k) < 0) return terrain.material[terrain.idx(i, j, k)];
+  return 0;
+}
 /** A camera shake left (s): an ant breaking out of the ground. */
 let shake = 0;
 /** After an ant is out of its burrow: how long the view still holds both holes (s), and its way. */
@@ -298,7 +307,7 @@ const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
-const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene);
+const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.look.compile), groundMaterial);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
 const flock = new FlockScene(stage.scene, stage.fx, bow.light);
@@ -2208,6 +2217,7 @@ function frame(now: number): void {
   for (const u of match.units) if (u.bug.floating > 0 && u.bug.alive) buildViews.trail(bugViews[u.id].view.root.position);
   itemViews.reveal = !notMine() && match.phase === 'aim' && match.passive(match.activeUnit.team, 'scent') > 0;
   itemViews.update(match, scaled, now / 1000);
+  buildViews.lens = stage.camera.position;
   buildViews.update(match, bugViews.map((v) => v.view), !notMine() && !debugCamera && !inMenu && !menus.over ? placing : null, scaled, now / 1000);
   webViews.update(match, ground, (i, out) => out.copy(bugViews[i].view.root.position), now);
   const active = bugViews[match.active];

@@ -570,7 +570,8 @@ export class BugView {
         // (its elbows out to the sides, the same on both)
         pole.lerp(this.foot.set(s * 1.2, 0.05, 0.1), this.pose.tie);
         // (holding a weight: its elbows out, the same on both)
-        pole.lerp(this.foot.set(s * 1.3, -0.1, 0.35), this.pose.brace);
+        // (its elbows well out: its forelegs frame its face, not cross it)
+        pole.lerp(this.foot.set(s * 1.9, -0.25, 0.1), this.pose.brace);
       } else if (pair === 1 && this.pose.brace > 0) {
         // (bearing a weight: down on the ground to its sides, a little forward)
         goal.set(s * 1.75 * r, -0.95 * r, 0.45 * r);

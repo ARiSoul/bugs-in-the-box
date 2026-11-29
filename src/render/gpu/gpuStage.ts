@@ -402,13 +402,38 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   const tracking = (renderer.backend as unknown as { trackTimestamp?: boolean }).trackTimestamp === true;
   const timer: GpuTimer | null = tracking ? createTimer(renderer) : null;
 
+  /** Compiling one thing at a time: three's compileAsync keeps its state while it waits, so two at once break it. */
+  let compiling: Promise<void> = Promise.resolve();
+  const queue = (job: () => Promise<unknown>): Promise<void> => {
+    const done = compiling.then(job).then(() => undefined);
+    compiling = done.catch(() => undefined);
+    return done;
+  };
+
   return {
     backend: isGPU ? 'WebGPU' : 'WebGL2 (no WebGPU)',
     scene,
     hud,
     camera,
     controls,
-    look: { material: look.material, setSharp: (on) => (look.sharp.value = on ? 1 : 0) },
+    look: {
+      material: look.material,
+      setSharp: (on) => (look.sharp.value = on ? 1 : 0),
+      insideCore: look.insideCore,
+      insideLine: look.insideLine,
+      compile: (object) =>
+        queue(async () => {
+          // (on its own, under the world's lights: a scene of the world's that holds it for the while)
+          const was = object.parent;
+          scene.add(object);
+          try {
+            await renderer.compileAsync(object, camera, scene);
+          } finally {
+            if (was) was.add(object);
+            else scene.remove(object);
+          }
+        }),
+    },
     gpuTimer: timer,
     resize,
     // (the turntable keeps its own craters, in its own frame: they turn with it)
@@ -464,7 +489,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       dust?.setTop(top);
       fitShadow(sun, layout, top);
     },
-    async warm() {
+    warm: () => queue(async () => {
       holding = true;
       if (!pipeline) firstPipeline();
       await scenePass.compileAsync(renderer);
@@ -501,7 +526,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       }
       holding = false;
       softFrames = SOFT_FRAMES;
-    },
+    }),
     render(seconds: number, dt: number) {
       if (holding) {
         // (the world's shaders are being compiled: the world is not drawn, but the menus go on over the dark; the pass
@@ -550,7 +575,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       scene: menuScene,
       camera: menuCamera,
       ...menu,
-      warm: () => menuPass.compileAsync(renderer),
+      warm: () => queue(() => menuPass.compileAsync(renderer)),
       show(on: boolean) {
         if (on === menuOn) return;
         menuOn = on;
