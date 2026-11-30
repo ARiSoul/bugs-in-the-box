@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import { float, mx_noise_float, normalLocal, positionLocal, sin, smoothstep, uniform, vec3 } from 'three/tsl';
 import { GLOW_GRAIN, MATERIAL_PBR, MATERIAL_RGB } from '../terrain/materials';
 import { brokenInside } from './gpu/craters';
+import { PreparedCache } from './preparedCache';
 
 /**
  * The block a Titan Lift tears out, of the very stuff it comes from (render only): its top is the ground's face (the
@@ -16,10 +17,24 @@ export class LiftBlock {
   private readonly inside: THREE.MeshStandardNodeMaterial;
   private readonly plain: THREE.MeshStandardNodeMaterial;
   private readonly grain: THREE.MeshStandardNodeMaterial;
-  /** A drawn part's material, as the block's top: its own, without the craters' cut (it would cut the block). */
-  private readonly drawn = new Map<THREE.Material, THREE.Material>();
+  /**
+   * A drawn part's material, as the block's top: its own, without the craters' cut (it would cut the block). Its shaders
+   * are compiled in the background (`prepare`); until then the block shows the terrain's plain top in its colour.
+   */
+  private readonly drawn = new PreparedCache<THREE.Material, THREE.Material>((m) => m.dispose());
+  /** The materials the block in hand (and in flight) is drawn with: one array, so a top that comes ready is swapped in. */
+  private current: THREE.Material[] | null = null;
 
-  constructor(insideCore: unknown, insideLine: unknown) {
+  constructor(
+    insideCore: unknown,
+    insideLine: unknown,
+    /** Compile objects that are not in the world yet, in the background (false: it did not run). */
+    private readonly prepare: (objects: readonly THREE.Object3D[], stale?: () => boolean) => Promise<boolean>,
+    /** Counts the maps made (a job for an older one is stale). */
+    private readonly epoch: () => number,
+    /** For a few frames a missing pipeline is made in the background. */
+    private readonly soften: (frames: number) => void,
+  ) {
     this.geometry = shape();
     const p = positionLocal.mul(1.7);
     this.inside = new THREE.MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0, flatShading: true });
@@ -71,15 +86,47 @@ export class LiftBlock {
   materials(part: THREE.Mesh | null, id: number): THREE.Material[] {
     let top: THREE.Material;
     const was = part && !Array.isArray(part.material) ? part.material : null;
+    const mine: THREE.Material[] = [this.plain, this.inside];
+    this.current = mine;
     if (was) {
-      let mine = this.drawn.get(was);
-      if (!mine) {
-        mine = was.clone();
-        (mine as THREE.NodeMaterial).maskNode = null;
-        mine.side = THREE.FrontSide;
-        this.drawn.set(was, mine);
+      const entry = this.drawn.ensure(
+        was,
+        () => {
+          const clone = was.clone();
+          (clone as THREE.NodeMaterial).maskNode = null;
+          clone.side = THREE.FrontSide;
+          return clone;
+        },
+        this.epoch(),
+        (e) => {
+          // (as the block will be drawn: its top, and its inside; compiled against the world's scene, never in it)
+          const sample = new THREE.Mesh(this.geometry, [e.value, this.inside]);
+          sample.castShadow = true;
+          return this.prepare([sample], () => this.epoch() !== e.epoch);
+        },
+        (e) => {
+          // (compiled: if this block is still the one in hand or in flight, its top is the part's own now; the clone's
+          // shadow pipeline may differ from the plain top's, and is made in the background)
+          if (import.meta.env.DEV) performance.mark(this.current === mine ? 'lift:swap' : 'lift:ready-late');
+          if (this.current === mine) {
+            mine[0] = e.value;
+            this.soften(30);
+          }
+        },
+      );
+      if (entry.ready) {
+        mine[0] = entry.value;
+        return mine;
       }
-      top = mine;
+      // (not yet: the plain top, in the part's colour and finish)
+      const m = was as THREE.MeshStandardMaterial;
+      const rgb = MATERIAL_RGB[id] ?? [0.3, 0.27, 0.24];
+      const pbr = MATERIAL_PBR[id] ?? [0.9, 0, 0];
+      if (m.color) this.color.value.copy(m.color);
+      else this.color.value.setRGB(rgb[0], rgb[1], rgb[2]);
+      this.rough.value = typeof m.roughness === 'number' ? m.roughness : Math.min(1, pbr[0]);
+      this.metal.value = typeof m.metalness === 'number' ? m.metalness : Math.max(0, pbr[1]);
+      return mine;
     } else {
       const rgb = MATERIAL_RGB[id] ?? [0.3, 0.27, 0.24];
       const pbr = MATERIAL_PBR[id] ?? [0.9, 0, 0];
@@ -88,7 +135,14 @@ export class LiftBlock {
       this.metal.value = Math.max(0, pbr[1]);
       top = Math.abs(pbr[2] - GLOW_GRAIN) < 0.15 ? this.grain : this.plain;
     }
-    return [top, this.inside];
+    mine[0] = top;
+    return mine;
+  }
+
+  /** A new map: what was made for the old one goes (a clone still compiling is disposed when its job ends). */
+  reset(): void {
+    this.current = null;
+    this.drawn.reset();
   }
 }
 
