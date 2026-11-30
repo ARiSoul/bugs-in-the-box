@@ -27,3 +27,6 @@ Thumbs.db
 
 # visual review captures (dev server)
 captures/
+
+# performance script outputs
+scripts/perf/out/

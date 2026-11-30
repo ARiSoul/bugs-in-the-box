@@ -2560,6 +2560,8 @@ const debugApi = {
   terrain,
   ground,
   stage,
+  /** Dev: pipelines made in a drawn frame (`sync`, each also warned about in the console) and in the background. */
+  pipelines: stage.pipelines,
   chunks,
   controls,
   layout,

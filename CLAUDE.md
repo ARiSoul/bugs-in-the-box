@@ -24,6 +24,10 @@ npm run bench       # CPU benchmark of the terrain pipeline (no rendering)
 npm run golden      # rewrite the golden replays (only when the game is meant to change)
 npm run balance     # the computer plays itself: who wins, each weapon's use (LEVELS=3,3, SPECIALS=wing-storm)
 npm run crosscheck  # the same matches in Node and in a headless Chrome, bit for bit (dev server running)
+npm run perf:map -- 5174 "Desk,Tower Case" 0   # map changes in the menu: frames, long tasks, pipelines (dev server on 5174, headless Chrome, muted)
+npm run perf:double -- 5174 Desk "Car Dashboard" 1500   # two map changes in quick succession
+npm run perf:lift -- 5174 desk 4 0   # a Titan Lift played with real keys, twice (desk, pc-case or car)
+npm run perf:steady -- 5174 menu pc-case   # 8 s of the idle menu or of a standing match (`match desk ant,spider,cockroach,bee`)
 npm run server      # the room server for online play (ws://localhost:8787)
 ```
 

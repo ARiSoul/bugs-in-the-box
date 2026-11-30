@@ -43,6 +43,8 @@ export interface Stage {
   controls: OrbitControls;
   look: TerrainLook;
   gpuTimer: GpuTimer | null;
+  /** Dev: render pipelines made in a drawn frame (`sync`) and in the background (`async`); `pending`: background ones in flight. */
+  pipelines: { sync: number; async: number; pending: number };
   resize(): void;
   /** A new map: the scenario's look and the generator's render-only layout. */
   setScenario(sc: Scenario, layout: SceneLayout): void;

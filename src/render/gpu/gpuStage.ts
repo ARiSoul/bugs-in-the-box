@@ -148,6 +148,31 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   }
   // (for the debug tools: its caches of shaders and pipelines, counted in reviews)
   (globalThis as { __renderer?: unknown }).__renderer = renderer;
+  // (dev only: a pipeline made in a drawn frame, which stops the frame until it is built, is logged and counted; the ones
+  // made on purpose, inside `allowSync`, are not)
+  const pipelineStats = { sync: 0, async: 0, pending: 0 };
+  let syncAllowed = 0;
+  const allowSync = <T>(fn: () => T): T => {
+    syncAllowed++;
+    try {
+      return fn();
+    } finally {
+      syncAllowed--;
+    }
+  };
+  if (import.meta.env.DEV) {
+    type Made = { material: THREE.Material; object: THREE.Object3D };
+    const backend = renderer.backend as unknown as { createRenderPipeline(o: Made, promises: unknown[] | null): unknown };
+    const made = backend.createRenderPipeline.bind(backend);
+    backend.createRenderPipeline = (o, promises): unknown => {
+      if (promises !== null) pipelineStats.async++;
+      else if (syncAllowed === 0) {
+        pipelineStats.sync++;
+        console.warn('[warm] pipeline made in a drawn frame:', o.material.type, o.material.name, o.object.name || o.object.type);
+      }
+      return made(o, promises);
+    };
+  }
   const isGPU = (renderer.backend as unknown as { isWebGPUBackend?: boolean }).isWebGPUBackend === true;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.2;
@@ -288,7 +313,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     scene.add(bit);
     const view = camera.clone();
     view.layers.set(BIT_LAYER);
-    renderer.render(scene, view);
+    allowSync(() => renderer.render(scene, view));
     scene.remove(bit);
     pipeline = buildPipeline();
     camera.layers.enable(POST_LAYER);
@@ -300,6 +325,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   let holding = false;
   /** The menus alone, over the dark: drawn while the world's shaders are compiled. */
   let menuOnly: THREE.RenderPipeline | null = null;
+  let menuOnlyMade = false;
   /**
    * The shadows' pass's own material: three sets it on the scene while it draws the shadows, and keys its pipelines by
    * it (a material like it compiles the same shader but not the same pipelines); so it is taken as three sets it.
@@ -435,6 +461,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
         }),
     },
     gpuTimer: timer,
+    pipelines: pipelineStats,
     resize,
     // (the turntable keeps its own craters, in its own frame: they turn with it)
     craters: {
@@ -543,7 +570,13 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
           p.outputNode = withMenu(vec4(0, 0, 0, 1));
           return p;
         })();
-        menuOnly.render();
+        const only = menuOnly;
+        // (its first pipelines are made here, on purpose: the world is not drawn)
+        if (menuOnlyMade) only.render();
+        else {
+          allowSync(() => only.render());
+          menuOnlyMade = true;
+        }
         renderer.setRenderTarget(target);
         renderer.setMRT(mrt);
         renderer.contextNode = context;

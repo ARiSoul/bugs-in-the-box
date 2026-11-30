@@ -19,6 +19,10 @@
     "golden": "tsx scripts/golden.ts",
     "balance": "tsx scripts/balance.ts",
     "crosscheck": "tsx scripts/crosscheck.ts",
+    "perf:map": "node scripts/perf/mapchange.mjs",
+    "perf:double": "node scripts/perf/doublechange.mjs",
+    "perf:lift": "node scripts/perf/liftperf.mjs",
+    "perf:steady": "node scripts/perf/steady.mjs",
     "server": "tsx server/index.ts"
   },
   "dependencies": {
