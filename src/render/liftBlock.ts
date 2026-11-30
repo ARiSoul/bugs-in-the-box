@@ -19,7 +19,7 @@ export class LiftBlock {
   /** A drawn part's material, as the block's top: its own, without the craters' cut (it would cut the block). */
   private readonly drawn = new Map<THREE.Material, THREE.Material>();
 
-  constructor(insideCore: unknown, insideLine: unknown, private readonly compile: (o: THREE.Object3D) => Promise<void>) {
+  constructor(insideCore: unknown, insideLine: unknown) {
     this.geometry = shape();
     const p = positionLocal.mul(1.7);
     this.inside = new THREE.MeshStandardNodeMaterial({ roughness: 0.92, metalness: 0, flatShading: true });
@@ -43,8 +43,21 @@ export class LiftBlock {
       .mul(this.clean.mul(0.65).add(0.35));
     this.grain.roughnessNode = this.rough;
     this.grain.metalnessNode = this.metal;
-    // (compiled now, in the background: the first lift shows no hitch)
-    for (const top of [this.plain, this.grain]) void this.warm(top);
+  }
+
+  private sampleMeshes: THREE.Mesh[] | null = null;
+  /**
+   * Meshes made like the block's, for the map's warm-up to compile (what a lift shows is drawn with these materials and
+   * this shadow flag, so the pipelines are there before the first lift).
+   */
+  samples(): THREE.Mesh[] {
+    this.sampleMeshes ??= [this.plain, this.grain].map((top) => {
+      const m = new THREE.Mesh(this.geometry, [top, this.inside]);
+      m.castShadow = true;
+      m.visible = false;
+      return m;
+    });
+    return this.sampleMeshes;
   }
 
   private readonly color = uniform(new THREE.Color(0.3, 0.27, 0.24));
@@ -53,7 +66,7 @@ export class LiftBlock {
 
   /**
    * The materials of a block torn from under `part` (a drawn part, or null: the terrain's face, of material `id`).
-   * Starts compiling what it needs at once; it shows a little later, when the ant has it out of the ground.
+   * It shows a little later, when the ant has it out of the ground.
    */
   materials(part: THREE.Mesh | null, id: number): THREE.Material[] {
     let top: THREE.Material;
@@ -65,7 +78,6 @@ export class LiftBlock {
         (mine as THREE.NodeMaterial).maskNode = null;
         mine.side = THREE.FrontSide;
         this.drawn.set(was, mine);
-        void this.warm(mine);
       }
       top = mine;
     } else {
@@ -77,13 +89,6 @@ export class LiftBlock {
       top = Math.abs(pbr[2] - GLOW_GRAIN) < 0.15 ? this.grain : this.plain;
     }
     return [top, this.inside];
-  }
-
-  private warm(top: THREE.Material): Promise<void> {
-    const m = new THREE.Mesh(this.geometry, [top, this.inside]);
-    m.position.set(0, -600, 0);
-    m.castShadow = true;
-    return this.compile(m).catch(() => undefined);
   }
 }
 

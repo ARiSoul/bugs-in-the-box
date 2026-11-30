@@ -131,7 +131,7 @@ export class LiftView {
     private readonly groundColor: (x: number, y: number, z: number) => readonly [number, number, number],
     scene: THREE.Scene,
     /** The block, of the stuff it is torn from. */
-    private readonly block: LiftBlock,
+    readonly block: LiftBlock,
     /** The terrain's material id under a place. */
     private readonly groundMaterial: (x: number, y: number, z: number) => number,
   ) {
@@ -194,6 +194,10 @@ export class LiftView {
     this.haze.visible = false;
     // (in the world, behind the ant: the picture's dimming takes some of it, so it is drawn brighter)
     scene.add(this.haze);
+  }
+  /** Everything this scene shows, hidden now: for the map's warm-up to compile (the real meshes). */
+  warmables(): THREE.Object3D[] {
+    return [this.guide, this.halo, this.landing, this.crack, this.crackCore, this.haze];
   }
   private readonly landing: THREE.Mesh;
   private readonly halo: THREE.InstancedMesh;
@@ -319,8 +323,12 @@ export class LiftView {
   }
 
   /** A lift starts: where its block comes from, the colour of that ground, and which side the view goes round. */
+  /** Called as a lift scene starts (the stage makes any pipeline still missing in the background for a while). */
+  onBegin: (() => void) | null = null;
+
   private begin(id: number, view: BugView, x: LiftContext): void {
     this.end(x);
+    this.onBegin?.();
     this.shooter = id;
     this.view = view;
     this.camera.active = true;

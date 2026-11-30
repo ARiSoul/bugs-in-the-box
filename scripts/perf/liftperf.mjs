@@ -21,6 +21,8 @@ console.log('== loaded:', JSON.stringify(boot));
 console.log('   made at load for the canvas context (samples 1, rgba16float):', await c.run(`JSON.stringify(__pf.gpu.filter(e => e.k !== "module" && e.samples === 1 && e.targets === "rgba16float").map(e => [e.k, Math.round(e.t), e.label]))`));
 // per frame: the match's state
 await c.run(`(() => { window.__ls = []; const f = () => { const m = __debug.match(); __ls.push([+performance.now().toFixed(1), m.phase, m.specialTicks, m.stance ? 1 : 0, m.charging ? 1 : 0, m.projectiles.length]); requestAnimationFrame(f); }; requestAnimationFrame(f); })()`);
+// (the dev check's warnings, with their time)
+await c.run(`(window.__w = [], (() => { const w = console.warn; console.warn = (...a) => { __w.push([+performance.now().toFixed(0), a.map(String).join(' ')]); w.apply(console, a); }; })(), 1)`);
 const all = { boot, lifts: [] };
 for (let use = 1; use <= 2; use++) {
   console.log(`\n==== lift ${use} (${use === 1 ? 'first use in the match' : 'second use, the other team'})`);
@@ -28,7 +30,7 @@ for (let use = 1; use <= 2; use++) {
   await c.run(`(__debug.match().testAll(), 1)`);
   await sleep(1500);
   // a second of plain play first: the frame lengths the scene is compared with
-  await c.run(`(__pf.frames.length = 0, __pf.long.length = 0, __pf.gpu.length = 0, __pf.res.length = 0, __ls.length = 0, __pf.keepFrames = true, 1)`);
+  await c.run(`(__pf.frames.length = 0, __pf.long.length = 0, __pf.gpu.length = 0, __pf.res.length = 0, __w.length = 0, __ls.length = 0, __pf.keepFrames = true, 1)`);
   if (profile) await c.profStart(100);
   await sleep(1000);
   // (picking the special starts its scene at once)
@@ -44,7 +46,7 @@ for (let use = 1; use <= 2; use++) {
   await c.key('KeyQ', { down: false });
   await sleep(4000);
   const prof = profile ? await c.profStop() : null;
-  const r = JSON.parse(await c.run(`JSON.stringify({ frames: __pf.frames, long: __pf.long, gpu: __pf.gpu, res: __pf.res, ls: __ls })`));
+  const r = JSON.parse(await c.run(`JSON.stringify({ warns: __w, frames: __pf.frames, long: __pf.long, gpu: __pf.gpu, res: __pf.res, ls: __ls })`));
   await c.run(`(__pf.keepFrames = false, 1)`);
   const rel = (t) => +(t - t0).toFixed(0);
   const frames = r.frames.map((f) => [rel(f[0]), f[1]]);
@@ -66,6 +68,7 @@ for (let use = 1; use <= 2; use++) {
   for (const e of gpu) console.log(`     ${e.k} at ${e.t} ms ${e.k === 'sync' ? '' : 'ready +' + e.done + ' ms'} ${(e.label || '').replace('renderPipeline_', '')} samples ${e.samples} targets ${e.targets} v${e.v} f${e.f}   [${state(e.t)}]`);
   console.log('-- textures and large buffers made, texture uploads (from the pick on):');
   for (const e of r.res) if (rel(e[0]) >= -50) console.log(`     at ${rel(e[0])} ms ${e.slice(1).join(' ')}   [${state(rel(e[0]))}]`);
+  for (const w of r.warns) console.log(`   [warn] at ${rel(w[0])} ms: ${w[1]}`);
   console.log('-- long tasks:', JSON.stringify(r.long.map((l) => [rel(l[0]), l[1]]).filter((l) => l[0] > -50)));
   all.lifts.push({ use, t0, tAim: rel(tAim), tCharge: rel(tCharge), tRelease: rel(tRelease), frames, gpu, long: r.long.map((l) => [rel(l[0]), l[1]]), ls: r.ls.map((l) => [rel(l[0]), ...l.slice(1)]) });
   if (prof) {

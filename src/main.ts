@@ -307,7 +307,11 @@ const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
-const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.look.compile), groundMaterial);
+const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine), groundMaterial);
+// (everything a Titan Lift shows is compiled with the map)
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.liftWarmables()]);
+// (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
+lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
 const brood = new BroodScene(stage.scene, stage.fx, bow.light);
 const flock = new FlockScene(stage.scene, stage.fx, bow.light);

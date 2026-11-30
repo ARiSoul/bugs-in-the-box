@@ -364,6 +364,11 @@ export class BuildViews {
   // ---------------------------------------------------------------- the match
 
   /** A new map: nothing is built on it. */
+  /** What a lift's crumbs draw (the real mesh), for the map's warm-up to compile. */
+  liftWarmables(): THREE.Object3D[] {
+    return [this.flakes];
+  }
+
   raze(): void {
     for (const b of this.built) this.remove(b.mesh);
     this.built.length = 0;

@@ -34,7 +34,21 @@ export class ProjectileViews {
   private readonly meshes = new Map<number, THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>();
   private readonly seen = new Set<number>();
 
-  constructor(private readonly scene: THREE.Scene) {}
+  constructor(private readonly scene: THREE.Scene) {
+    // (made at once and hidden: the block an ant holds)
+    this.held = new THREE.Mesh(this.blockGeometry, this.blockMaterials);
+    this.held.castShadow = true;
+    this.held.visible = false;
+    scene.add(this.held);
+  }
+
+  /** Meshes made like the ones a flight draws, for the map's warm-up to compile (the default block). */
+  samples(): THREE.Mesh[] {
+    const block = new THREE.Mesh(rockGeometry, rockMaterial);
+    block.castShadow = true;
+    block.visible = false;
+    return [block];
+  }
 
   /** `alpha` interpolates between the previous and the current tick; a grenade lies on what is drawn (`ground`). */
   sync(projectiles: readonly Projectile[], alpha: number, ground: DrawnGround): void {
@@ -71,11 +85,6 @@ export class ProjectileViews {
 
   /** The block an ant holds: where it is (null: none), and how far the lift is (0..1), which turns it a little. */
   hold(at: THREE.Vector3 | null, rise: number, tilt?: THREE.Quaternion): void {
-    if (!this.held) {
-      this.held = new THREE.Mesh(this.blockGeometry, this.blockMaterials);
-      this.held.castShadow = true;
-      this.scene.add(this.held);
-    }
     this.held.geometry = this.blockGeometry;
     this.held.material = this.blockMaterials;
     this.held.visible = at !== null;
@@ -90,7 +99,7 @@ export class ProjectileViews {
   tint(r: number, g: number, b: number): void {
     rockMaterial.color.setRGB(r, g, b);
   }
-  private held: THREE.Mesh | null = null;
+  private readonly held: THREE.Mesh;
   /** The block's shape and materials: its top of the ground's face, the rest of its broken inside (set by a lift). */
   private blockGeometry: THREE.BufferGeometry = rockGeometry;
   private blockMaterials: THREE.Material | THREE.Material[] = rockMaterial;

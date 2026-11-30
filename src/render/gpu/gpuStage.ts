@@ -182,7 +182,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       if (promises !== null) pipelineStats.async++;
       else if (syncAllowed === 0) {
         pipelineStats.sync++;
-        console.warn('[warm] pipeline made in a drawn frame:', o.material.type, o.material.name, o.object.name || o.object.type);
+        const path: string[] = [];
+        for (let n: THREE.Object3D | null = o.object; n !== null && path.length < 4; n = n.parent) path.push(n.name || n.type);
+        const verts = (o.object as THREE.Mesh).geometry?.getAttribute('position')?.count;
+        console.warn('[warm] pipeline made in a drawn frame:', o.material.type, o.material.name, path.join(' < '), verts === undefined ? '' : `${verts} vertices`);
       }
       return made(o, promises);
     };
@@ -326,11 +329,18 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     const bit = new THREE.Mesh(new THREE.PlaneGeometry(0.01, 0.01), new THREE.MeshStandardNodeMaterial());
     bit.layers.set(BIT_LAYER);
     bit.receiveShadow = true;
+    // (it casts too, and the key light's shadow pass is drawn once, with it alone: that makes the shadow map and the
+    // shadow pass's material, which the warm-up needs to compile the map's shadows; else the first warm-up skips them)
+    bit.castShadow = true;
     bit.frustumCulled = false;
     scene.add(bit);
     const view = camera.clone();
     view.layers.set(BIT_LAYER);
+    sun.shadow.needsUpdate = true;
+    // (the key light is on the bit's layer for this one draw, else it is not in the bit's lights and no shadow pass runs)
+    sun.layers.enable(BIT_LAYER);
     allowSync(() => renderer.render(scene, view));
+    sun.layers.disable(BIT_LAYER);
     scene.remove(bit);
     pipeline = buildPipeline();
     camera.layers.enable(POST_LAYER);
@@ -540,18 +550,6 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       setSharp: (on) => (look.sharp.value = on ? 1 : 0),
       insideCore: look.insideCore,
       insideLine: look.insideLine,
-      compile: (object) =>
-        jobs.run('background', async () => {
-          // (on its own, under the world's lights: a scene of the world's that holds it for the while)
-          const was = object.parent;
-          scene.add(object);
-          try {
-            await renderer.compileAsync(object, camera, scene);
-          } finally {
-            if (was) was.add(object);
-            else scene.remove(object);
-          }
-        }).then(() => undefined),
     },
     gpuTimer: timer,
     pipelines: pipelineStats,
