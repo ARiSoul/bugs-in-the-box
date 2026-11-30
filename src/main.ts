@@ -601,6 +601,8 @@ function placeSight(): void {
 const at = new THREE.Vector3();
 const at2 = new THREE.Vector3();
 /** Where a full-charge throw goes, for the Titan Lift's guide (x, y, z in turn). */
+/** A special attack's scene has the names and damage numbers hidden (they come back when it is over). */
+let hudByScene = false;
 const liftPath: number[] = [];
 const liftNormal = new THREE.Vector3(0, 1, 0);
 const liftN: [number, number, number] = [0, 1, 0];
@@ -2204,8 +2206,16 @@ function frame(now: number): void {
   // (a Titan Lift's throw is a cut: the bars and the HUD at once)
   document.body.classList.toggle('snap', sceneNow === lift && lift.releasing);
   document.body.classList.toggle('special', sceneNow !== null && (!match.stance || sceneNow === flock) && !debugCamera);
-  if (sceneNow) stage.hud.visible = (match.stance && sceneNow !== brood) || (sceneNow.hitFor > 0.5 && sceneNow.names) || (sceneNow === antColumn && antColumn.swarming && antColumn.names) || (sceneNow === flock && flock.flies);
-  else if (wasSpecial) stage.hud.visible = true;
+  // (the names and the damage numbers: a scene may hide them; once no scene has the view they are back. The scene is
+  // asked again here: one that ended earlier in this frame, as the lift's does, must not keep them hidden)
+  const sceneHud = inScene();
+  if (sceneHud) {
+    stage.hud.visible = (match.stance && sceneHud !== brood) || (sceneHud.hitFor > 0.5 && sceneHud.names) || (sceneHud === antColumn && antColumn.swarming && antColumn.names) || (sceneHud === flock && flock.flies);
+    hudByScene = true;
+  } else if (hudByScene) {
+    stage.hud.visible = true;
+    hudByScene = false;
+  }
   if (!sceneNow || sceneNow.hitFor > (sceneNow === flock ? 1.35 : 0.8)) {
     // (the damage of a special attack shows when its flash is over)
     // (one after the other, a little apart)
