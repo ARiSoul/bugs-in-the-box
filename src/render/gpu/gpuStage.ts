@@ -457,6 +457,33 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   /** Compiling one thing at a time (three's compileAsync keeps its state while it waits, so two at once break it), and the world's holds. */
   const jobs = new CompileQueue();
 
+  /**
+   * The menus alone over the dark (drawn while the world is held). The pass being compiled holds the renderer's target
+   * while it waits, so they are drawn round it. Its first pipelines are made here, on purpose: the world is not drawn.
+   */
+  const drawMenuOnly = (): void => {
+    const target = renderer.getRenderTarget();
+    const mrt = renderer.getMRT();
+    const context = renderer.contextNode;
+    renderer.setRenderTarget(null);
+    renderer.setMRT(null);
+    renderer.contextNode = baseContext;
+    menuOnly ??= ((): THREE.RenderPipeline => {
+      const p = new THREE.RenderPipeline(renderer);
+      p.outputNode = withMenu(vec4(0, 0, 0, 1));
+      return p;
+    })();
+    const only = menuOnly;
+    if (menuOnlyMade) only.render();
+    else {
+      allowSync(() => only.render());
+      menuOnlyMade = true;
+    }
+    renderer.setRenderTarget(target);
+    renderer.setMRT(mrt);
+    renderer.contextNode = context;
+  };
+
   /** A map's shaders, side by side on the GPU's own threads (the world is held by the caller). */
   const warmJob = async (): Promise<void> => {
     if (!pipeline) firstPipeline();
@@ -539,6 +566,53 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       )
       .catch(() => false);
 
+  /**
+   * A new map's look, in steps (the menu's map change runs one a frame: the parts' builders alone are 100 ms or more).
+   * Run them in order; `setScenario` runs them all at once.
+   */
+  const scenarioSteps = (sc: Scenario, layout: SceneLayout): (() => void)[] => [
+    () => {
+      epoch++;
+      document.body.style.background = sc.sky.css;
+      // (the map may have another size now)
+      sun.target.position.set(terrain.W / 2, 0, terrain.D / 2);
+      sunOffset.copy(SUN_OFFSET);
+      if (sc.sun) sunOffset.set(...sc.sun);
+      sun.color.setHex(sc.sunColor ?? 0xffb878);
+      sun.intensity = sc.sunIntensity ?? 3.9;
+      scene.environmentIntensity = sc.environment ?? 0.4;
+      raysAmount.value = sc.rays ?? RAYS;
+      look.insideCore.value.setRGB(...(sc.inside?.core ?? [0.17, 0.15, 0.125]));
+      look.insideLine.value.setRGB(...(sc.inside?.line ?? [0.3, 0.28, 0.25]));
+      sun.position.copy(sun.target.position).add(sunOffset);
+      sunDir.copy(sunOffset).normalize();
+      atmosphere.clear.value = sc.sky.fogClear ?? 40;
+      atmosphere.span.value = sc.sky.fogSpan ?? 110;
+      atmosphere.cornerDark.value = sc.sky.cornerDark ?? 0.75;
+      if (sc.sky.backdrop !== undefined) atmosphere.backdropColor.value.setHex(sc.sky.backdrop);
+      else atmosphere.backdropColor.value.setHex(0x1a1d24).multiplyScalar(0.55);
+      atmosphere.sunDir.value.copy(sunDir);
+      glow.setLayout(layout);
+      atmosphere.setLayout(layout, sc.sky.fog);
+      heat.setLayout(layout);
+      leds.setLayout(layout);
+      craters.clear();
+      overlays.setLayout(layout);
+    },
+    ...heroes.setLayoutSteps(layout),
+    () => speakerParts.setLayout(layout),
+    () => microwaveParts.setLayout(layout),
+    () => deskParts.setLayout(layout),
+    ...carParts.setLayoutSteps(layout),
+    () => {
+      dust?.setLayout(layout, layout.floorY);
+      // the top of the scene: the glass, or (an open scene) the top of the inner box
+      const top = layout.glassY > 0 ? layout.glassY : layout.inner[4];
+      dust?.setTop(top);
+      fitShadow(sun, layout, top);
+    },
+  ];
+
   return {
     backend: isGPU ? 'WebGPU' : 'WebGL2 (no WebGPU)',
     scene,
@@ -577,43 +651,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     },
     setTurntable: (turns: number) => microwaveParts.setTurns(turns),
     setScenario(sc: Scenario, layout: SceneLayout) {
-      document.body.style.background = sc.sky.css;
-      // (the map may have another size now)
-      sun.target.position.set(terrain.W / 2, 0, terrain.D / 2);
-      sunOffset.copy(SUN_OFFSET);
-      if (sc.sun) sunOffset.set(...sc.sun);
-      sun.color.setHex(sc.sunColor ?? 0xffb878);
-      sun.intensity = sc.sunIntensity ?? 3.9;
-      scene.environmentIntensity = sc.environment ?? 0.4;
-      raysAmount.value = sc.rays ?? RAYS;
-      look.insideCore.value.setRGB(...(sc.inside?.core ?? [0.17, 0.15, 0.125]));
-      look.insideLine.value.setRGB(...(sc.inside?.line ?? [0.3, 0.28, 0.25]));
-      sun.position.copy(sun.target.position).add(sunOffset);
-      sunDir.copy(sunOffset).normalize();
-      atmosphere.clear.value = sc.sky.fogClear ?? 40;
-      atmosphere.span.value = sc.sky.fogSpan ?? 110;
-      atmosphere.cornerDark.value = sc.sky.cornerDark ?? 0.75;
-      if (sc.sky.backdrop !== undefined) atmosphere.backdropColor.value.setHex(sc.sky.backdrop);
-      else atmosphere.backdropColor.value.setHex(0x1a1d24).multiplyScalar(0.55);
-      atmosphere.sunDir.value.copy(sunDir);
-      glow.setLayout(layout);
-      atmosphere.setLayout(layout, sc.sky.fog);
-      heat.setLayout(layout);
-      leds.setLayout(layout);
-      craters.clear();
-      overlays.setLayout(layout);
-      heroes.setLayout(layout);
-      speakerParts.setLayout(layout);
-      microwaveParts.setLayout(layout);
-      deskParts.setLayout(layout);
-      carParts.setLayout(layout);
-      dust?.setLayout(layout, layout.floorY);
-      epoch++;
-      // the top of the scene: the glass, or (an open scene) the top of the inner box
-      const top = layout.glassY > 0 ? layout.glassY : layout.inner[4];
-      dust?.setTop(top);
-      fitShadow(sun, layout, top);
+      for (const step of scenarioSteps(sc, layout)) step();
     },
+    setScenarioSteps: scenarioSteps,
+    hold: () => jobs.hold(),
     // (the world is held from this call, not from the job: a frame drawn before the job starts would make every pipeline
     // of the new map on the spot; the hold is lowered after the job, whatever came of it)
     warm: () => {
@@ -628,27 +669,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
         // (the world's shaders are being compiled: the world is not drawn, but the menus go on over the dark; the pass
         // being compiled holds the renderer's target while it waits, so the menus are drawn round it)
         if (!menuOn) return;
-        const target = renderer.getRenderTarget();
-        const mrt = renderer.getMRT();
-        const context = renderer.contextNode;
-        renderer.setRenderTarget(null);
-        renderer.setMRT(null);
-        renderer.contextNode = baseContext;
-        menuOnly ??= ((): THREE.RenderPipeline => {
-          const p = new THREE.RenderPipeline(renderer);
-          p.outputNode = withMenu(vec4(0, 0, 0, 1));
-          return p;
-        })();
-        const only = menuOnly;
-        // (its first pipelines are made here, on purpose: the world is not drawn)
-        if (menuOnlyMade) only.render();
-        else {
-          allowSync(() => only.render());
-          menuOnlyMade = true;
-        }
-        renderer.setRenderTarget(target);
-        renderer.setMRT(mrt);
-        renderer.contextNode = context;
+        drawMenuOnly();
         return;
       }
       glow.update(seconds);
@@ -685,7 +706,14 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       scene: menuScene,
       camera: menuCamera,
       ...menu,
-      warm: () => jobs.run('urgent', () => menuPass.compileAsync(renderer)).then(() => undefined),
+      // (and the menus-only pipeline is made now, behind the loading sign: its first frame in a map change was 270-660 ms)
+      warm: () =>
+        jobs
+          .run('urgent', async () => {
+            await menuPass.compileAsync(renderer);
+            drawMenuOnly();
+          })
+          .then(() => undefined),
       show(on: boolean) {
         if (on === menuOn) return;
         menuOn = on;

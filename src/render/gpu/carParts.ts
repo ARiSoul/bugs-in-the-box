@@ -6,7 +6,7 @@ import {
   carScale, DASH_X0, DASH_X1, dashFace, dashTop, GLASS, glassFoot, GLOVE, GLOVE_THINGS, GRILLE, grilleHalf, grilleMid, HOLDER, OPENING, openingNorm, PHONE, pillarA, pillarB, PLATE, SECTION_LEN,
   SECTION_SUB, section, STACK, STACK_ITEMS, SWITCH, VENT_BACK, VENT_DEPTH, VENTS, WHEEL, type Leaning,
 } from '../../terrain/generators/carPlan';
-import type { SceneLayout } from '../../terrain/generators/types';
+import type { Feature, SceneLayout } from '../../terrain/generators/types';
 import {
   arrow, brushedTexture, canvasTexture, climateFront, clusterTextures, dialAngle, DIALS, emblem, glassStreaks, garage, labelTexture, mirrorView, paperTexture, phoneMap, radioFront, radioScreen,
   SEAM, signTexture, skinTextures, stalkTexture, surround,
@@ -88,6 +88,50 @@ export class CarParts {
   }
 
   setLayout(layout: SceneLayout): void {
+    for (const step of this.setLayoutSteps(layout)) step();
+  }
+
+  /** The same, in steps to run in order (the menu's map change runs one a frame): clear, each part, merge. */
+  setLayoutSteps(layout: SceneLayout): (() => void)[] {
+    let car: Feature | undefined;
+    const when = (f: () => void) => (): void => {
+      if (car) f();
+    };
+    return [
+      () => {
+        car = this.clear(layout);
+      },
+      when(() => this.skin()),
+      when(() => this.seams()),
+      when(() => this.opening()),
+      when(() => this.cluster()),
+      when(() => {
+        for (const v of VENTS) this.vent(v.x, v.y, v.z, v.R, v.silver);
+      }),
+      when(() => this.demisters()),
+      when(() => this.defroster()),
+      when(() => this.stack()),
+      when(() => this.phone()),
+      when(() => this.wheel()),
+      when(() => this.lightSwitch()),
+      when(() => this.badge()),
+      when(() => this.gloveBox()),
+      when(() => this.tunnel()),
+      when(() => this.windscreen()),
+      when(() => this.sides()),
+      when(() => this.footwell()),
+      when(() => this.outside()),
+      when(() => this.sunBlinds()),
+      when(() => {
+        // (fewer draws: what never moves, merged by material; the needles turn)
+        const turning = new Set(this.needles.map((n) => n.pivot));
+        mergeStatic(this.group, this.pieces, (o) => turning.has(o));
+      }),
+    ];
+  }
+
+  /** What was built goes; the car's feature, placed (undefined: this map has no car). */
+  private clear(layout: SceneLayout): Feature | undefined {
     for (const p of this.pieces) {
       this.group.remove(p);
       p.traverse((o) => {
@@ -101,32 +145,11 @@ export class CarParts {
     this.flashing = [];
     this.needles = [];
     const f = layout.features.find((q) => q.kind === 'car');
-    if (!f) return;
+    if (!f) return undefined;
     const { s, ox, oz } = carScale(f.path[0], f.path[1], f.path[2]);
     this.group.scale.setScalar(s);
     this.group.position.set(ox, 0, oz);
-    this.skin();
-    this.seams();
-    this.opening();
-    this.cluster();
-    for (const v of VENTS) this.vent(v.x, v.y, v.z, v.R, v.silver);
-    this.demisters();
-    this.defroster();
-    this.stack();
-    this.phone();
-    this.wheel();
-    this.lightSwitch();
-    this.badge();
-    this.gloveBox();
-    this.tunnel();
-    this.windscreen();
-    this.sides();
-    this.footwell();
-    this.outside();
-    this.sunBlinds();
-    // (fewer draws: what never moves, merged by material; the needles turn)
-    const turning = new Set(this.needles.map((n) => n.pivot));
-    mergeStatic(this.group, this.pieces, (o) => turning.has(o));
+    return f;
   }
 
   /** The flashing lamps, the needles' tremble (seconds of the render's clock). */

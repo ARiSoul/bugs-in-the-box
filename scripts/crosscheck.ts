@@ -36,7 +36,7 @@ const setups: MatchSetup[] = SCENARIOS.map((sc, i) => {
 
 async function browser(): Promise<{ run: <T>(expr: string) => Promise<T>; close: () => void }> {
   const cdp = 9400 + Math.floor(Math.random() * 400);
-  const p = spawn(chrome, ['--headless=new', `--remote-debugging-port=${cdp}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'cross-'))}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', 'about:blank'], { stdio: 'ignore' });
+  const p = spawn(chrome, ['--headless=new', '--mute-audio', `--remote-debugging-port=${cdp}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'cross-'))}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', 'about:blank'], { stdio: 'ignore' });
   let ws: WebSocket | null = null;
   for (let i = 0; i < 60 && !ws; i++) {
     await sleep(250);

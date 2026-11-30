@@ -10,6 +10,8 @@ import { mergeStatic } from './mergeStatic';
 
 /** Pieces each tube is built from (shorter geometry, finer frustum culling). */
 const TUBE_PIECES = 10;
+/** Features built in one step of a map change. */
+const FEATURE_BATCH = 24;
 /** Radians per second of the light stripe on the fan blades. */
 const FAN_SPIN = 2.4;
 
@@ -72,30 +74,47 @@ export class HeroOverlays {
   }
 
   setLayout(layout: SceneLayout): void {
-    for (const p of this.pieces) {
-      this.group.remove(p);
-      p.traverse((o) => {
-        if (o instanceof THREE.Mesh && o.geometry !== this.beadGeometry && o.geometry !== this.tuftGeometry) o.geometry.dispose();
+    for (const step of this.setLayoutSteps(layout)) step();
+  }
+
+  /** The same, in steps to run in order (the menu's map change runs one a frame): clear, the features in batches, merge. */
+  setLayoutSteps(layout: SceneLayout): (() => void)[] {
+    const features = layout.features;
+    const steps: (() => void)[] = [
+      () => {
+        for (const p of this.pieces) {
+          this.group.remove(p);
+          p.traverse((o) => {
+            if (o instanceof THREE.Mesh && o.geometry !== this.beadGeometry && o.geometry !== this.tuftGeometry) o.geometry.dispose();
+          });
+        }
+        this.pieces.length = 0;
+      },
+    ];
+    for (let from = 0; from < features.length; from += FEATURE_BATCH) {
+      steps.push(() => {
+        for (let i = from; i < Math.min(features.length, from + FEATURE_BATCH); i++) this.addFeature(features[i]);
       });
     }
-    this.pieces.length = 0;
-    for (const f of layout.features) {
-      if (f.kind === 'tube') this.addTube(f);
-      else if (f.kind === 'fan') this.addRotor(f);
-      else if (f.kind === 'pump') this.addCap(f);
-      else if (f.kind === 'capacitor') this.addCapacitor(f);
-      else if (f.kind === 'grommet') this.addGrommet(f);
-      else if (f.kind === 'pad') this.addPad(f);
-      else if (f.kind === 'connector') this.addConnector(f);
-      else if (f.kind === 'dust') this.addDust(f);
-      else if (f.kind === 'trace') this.addTrace(f);
-      else if (f.kind === 'ramBody') this.addBlock(f.box, this.ramBody, 0.6);
-      else if (f.kind === 'part') this.addPart(f);
-      else if (f.kind === 'screw') this.addScrew(f);
-      else if (f.kind === 'wire') this.addWire(f);
-    }
     // (fewer draws: what never moves, merged by material)
-    mergeStatic(this.group, this.pieces);
+    steps.push(() => mergeStatic(this.group, this.pieces));
+    return steps;
+  }
+
+  private addFeature(f: Feature): void {
+    if (f.kind === 'tube') this.addTube(f);
+    else if (f.kind === 'fan') this.addRotor(f);
+    else if (f.kind === 'pump') this.addCap(f);
+    else if (f.kind === 'capacitor') this.addCapacitor(f);
+    else if (f.kind === 'grommet') this.addGrommet(f);
+    else if (f.kind === 'pad') this.addPad(f);
+    else if (f.kind === 'connector') this.addConnector(f);
+    else if (f.kind === 'dust') this.addDust(f);
+    else if (f.kind === 'trace') this.addTrace(f);
+    else if (f.kind === 'ramBody') this.addBlock(f.box, this.ramBody, 0.6);
+    else if (f.kind === 'part') this.addPart(f);
+    else if (f.kind === 'screw') this.addScrew(f);
+    else if (f.kind === 'wire') this.addWire(f);
   }
 
   private addTube(f: Feature): void {

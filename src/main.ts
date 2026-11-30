@@ -37,6 +37,8 @@ import { WebViews } from './render/webs';
 import { DrawnGround } from './render/drawnGround';
 import { ChunkRenderer } from './render/ChunkRenderer';
 import { ExplosionFlashes, LineFlashes } from './render/effects';
+import { MapWorker } from './render/MapWorker';
+import { applyGenerated, type GenReply } from './workers/generateProtocol';
 import { Pulses, ScentMarks } from './render/scents';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
@@ -398,9 +400,26 @@ let bugViews: { view: BugView; face: Face; wing: number; hover: number; blink: n
 
 /** New map and new match from one number: the seed is all two players need to share. */
 function newMatch(s: number): void {
+  startMap();
+  groundStep(null, s);
+  stage.setScenario(scenario, layout);
+  finishMap(s);
+}
+
+/** When the map being made was started (for `state.generateMs`). */
+let mapT0 = 0;
+/**
+ * A new map is made in three parts, `newMatch` running them at once and `loadMap` (the menu's map change) a few frames
+ * apart: `startMap` (the last match's record), `groundStep` (the terrain and its meshes), `stage.setScenario`'s steps,
+ * `finishMap` (the views and the teams).
+ */
+function startMap(): void {
   // (the last match's record first, while its map is as it left it)
   keepRecord('left');
-  const t0 = performance.now();
+  mapT0 = performance.now();
+}
+/** The ground of the map: made here (`made` null) or taken from the generation worker's; its meshes are asked for. */
+function groundStep(made: GenReply | null, s: number): void {
   const chunksNow = mapSize(scenario);
   if (chunksNow.join() !== [terrain.cx, terrain.cy, terrain.cz].join()) {
     terrain.resize(...chunksNow);
@@ -409,28 +428,118 @@ function newMatch(s: number): void {
   buildViews.raze();
   lift.block.reset();
   blastSoftened = false;
-  scenario.generate(terrain, s, layout);
-  stage.setScenario(scenario, layout);
-  seeThrough.give(stage.look.material);
-  seeThrough.apply(stage.scene, bugViews.map((v) => v.view.root));
+  if (made) applyGenerated(terrain, layout, made);
+  else scenario.generate(terrain, s, layout);
   chunks.setSharp(scenario.sharpEdges);
-  follow.chaseElevation = scenario.chaseElevation ?? CHASE_ELEVATION;
-  views = viewsFor(scenario.id, terrain, layout);
-  state.generateMs = performance.now() - t0;
   if (workers) {
     workers.reset();
     initialBatch = workers.request(terrain, chunks.sharp);
   } else {
     state.initialMeshMs = chunks.sync(terrain).ms;
   }
+}
+function finishMap(s: number): void {
+  for (const step of finishSteps(s)) step();
+}
+/** The views and the teams of the new map, in steps (the ground's digest and the match are 50 ms each). */
+function finishSteps(s: number): (() => void)[] {
+  return [
+    () => finishViews(),
+    () => {
+      made = { seed: s, ground: groundDigest(terrain) };
+    },
+    () => newTeams(s),
+  ];
+}
+function finishViews(): void {
+  seeThrough.give(stage.look.material);
+  seeThrough.apply(stage.scene, bugViews.map((v) => v.view.root));
+  follow.chaseElevation = scenario.chaseElevation ?? CHASE_ELEVATION;
+  views = viewsFor(scenario.id, terrain, layout);
+  state.generateMs = performance.now() - mapT0;
   state.lastExplosionMs = 0;
   state.lastExplosionWorkerMs = 0;
   state.lastExplosionLatencyMs = 0;
   state.lastExplosionChunks = 0;
   state.bench = '';
+}
 
-  made = { seed: s, ground: groundDigest(terrain) };
-  newTeams(s);
+/** The map generation worker (null: the ground is made on this thread). */
+const mapWorker = params.get('mapworker') === '0' ? null : new MapWorker();
+/** Counts the menu's map changes: one that finds a newer number gives way. */
+let mapToken = 0;
+/** The menu's map change is going on: a frame draws only the menus. */
+let mapLoading = false;
+/** A frame of a map change goes on to the next step while it has used less than this. */
+const STEP_BUDGET_MS = 4;
+const nextFrame = (): Promise<void> => new Promise((r) => requestAnimationFrame(() => r()));
+/**
+ * The menu's map change: the ground is made in a worker, then the map is built in steps, one a frame, with the world held
+ * (not drawn): no frame is longer than its biggest step. A newer change takes over at any step.
+ */
+async function loadMap(s: number): Promise<void> {
+  const token = ++mapToken;
+  const sc = scenario;
+  // (an older change is half way: the world stays held between its end and this one's start)
+  const early = mapLoading ? stage.hold() : null;
+  let g: GenReply | null = null;
+  try {
+    g = (await mapWorker?.generate({ id: token, scenario: sc.id, seed: s, size: mapSize(sc) })) ?? null;
+  } catch {
+    g = null;
+  }
+  if (token !== mapToken) {
+    early?.();
+    return;
+  }
+  const release = stage.hold();
+  early?.();
+  mapLoading = true;
+  try {
+    // (dev: how long each part took, in `__mapSteps`)
+    const timed = (name: string, f: () => void): void => {
+      const t = performance.now();
+      f();
+      if (import.meta.env.DEV) ((globalThis as { __mapSteps?: [string, number][] }).__mapSteps ??= []).push([name, Math.round(performance.now() - t)]);
+    };
+    timed('ground', () => {
+      startMap();
+      groundStep(g, s);
+    });
+    // (a frame runs steps while they are quick: a few small ones go together, a big one has a frame of its own)
+    const steps = [...stage.setScenarioSteps(sc, layout), ...finishSteps(s)];
+    for (let i = 0; i < steps.length; ) {
+      await nextFrame();
+      if (token !== mapToken) return;
+      const from = performance.now();
+      do {
+        timed(`step ${i}`, steps[i++]);
+      } while (i < steps.length && performance.now() - from < STEP_BUDGET_MS);
+    }
+    if (import.meta.env.DEV) performance.mark('map:warm');
+    void stage
+      .warm()
+      .catch((e) => console.error(e))
+      .finally(() => {
+        if (token === mapToken) {
+          menus.warm = true;
+          menus.warming = false;
+        }
+      });
+  } catch (e) {
+    // (a step failed: the map is made again here, at once, so the menu still opens)
+    console.error(e);
+    if (token === mapToken) {
+      newMatch(s);
+      void stage.warm().catch((err) => console.error(err)).finally(() => {
+        menus.warm = true;
+        menus.warming = false;
+      });
+    }
+  } finally {
+    if (token === mapToken) mapLoading = false;
+    release();
+  }
 }
 
 /** The map as it was made (its seed, and its ground's digest): a match on it, unchanged, can be made again from the seed. */
@@ -1417,18 +1526,13 @@ function updateMenus(dt: number): void {
         scenario = scenarioById(choice.scenario);
         seed = choice.seed;
         hud.seed.value = String(seed);
-        newMatch(seed);
-        music.choose('menu');
-        // (its shaders are compiled at once: the new map is not drawn before)
+        // (the menu stays shut until the map is made, meshed and its shaders compiled)
         menus.warm = false;
         menus.warming = true;
-        void stage
-          .warm()
-          .catch((e) => console.error(e))
-          .finally(() => {
-            menus.warm = true;
-            menus.warming = false;
-          });
+        void loadMap(seed);
+        music.choose('menu');
+        // (the map's own floor and things in the menu are made now, and drawn at once: their pipelines come in the background)
+        stage.soften(3);
         heroes.stage.setMap(scenario.id);
         introT = -1;
         menus.time = 0;
@@ -1436,6 +1540,7 @@ function updateMenus(dt: number): void {
     } else if (menus.meshed && menus.warm && layer.open.value < 1.4) {
       if (layer.open.value === 0) setup.uncall();
       layer.open.value += dt * (0.35 + layer.open.value * 3.4);
+      if (import.meta.env.DEV && layer.open.value >= 1.4) performance.mark('map:open');
     }
   } else {
     layer.amount.value += (1 - layer.amount.value) * ease;
@@ -2047,6 +2152,12 @@ function frame(now: number): void {
   frameMs[frameCount++ % frameMs.length] = interval;
   lastFrame = now;
 
+  if (mapLoading) {
+    // (the map is being made in steps: the old match, its views and its ground are not touched; the menus go on)
+    updateMenus(dt);
+    stage.render(renderSeconds(now), renderStep(dt));
+    return;
+  }
   const inMenu = menus.setup;
   const intro = !debugCamera && !inMenu && updateIntro(dt);
   // while the player turns the view, the bug faces where it looks (aiming, or walking away after a shot)

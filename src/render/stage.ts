@@ -57,6 +57,10 @@ export interface Stage {
   resize(): void;
   /** A new map: the scenario's look and the generator's render-only layout. */
   setScenario(sc: Scenario, layout: SceneLayout): void;
+  /** The same, in steps to run in order (the menu's map change runs one a frame). */
+  setScenarioSteps(sc: Scenario, layout: SceneLayout): (() => void)[];
+  /** Hold the world: it is not drawn until the returned function is called (it may be called again; it lowers the hold once). */
+  hold(): () => void;
   /** Where gameplay carved the terrain: the render-only parts are cut the same way. */
   craters: {
     /** `rough`: a blast's uneven crater (see `terrain/crater.ts`). */
