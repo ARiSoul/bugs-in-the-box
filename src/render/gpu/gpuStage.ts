@@ -10,6 +10,7 @@ import type { SceneLayout } from '../../terrain/generators/types';
 import type { Scenario } from '../../terrain/scenarios';
 import type { Terrain } from '../../terrain/Terrain';
 import { CompileQueue } from '../compileQueue';
+import { WarmSet } from '../warmSet';
 import { keyLight, sizeOf, startPose, type GpuTimer, type Stage, type StageOptions } from '../stage';
 import { Atmosphere, POST_LAYER } from './atmosphere';
 import { Craters } from './craters';
@@ -137,13 +138,26 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   // (for a while after a map's shaders are compiled, any pipeline still missing is made in the background, and what
   // needs it shows a few frames later: the shadow passes of the parts craters cut are keyed apart from the warm-up's,
   // and made at once they held the first frame of a new map up to two seconds)
+  // (and for as long as one of those background pipelines is still being built: the same soft mode holds, so a second
+  // object that needs it does not make it again on the spot)
   let softFrames = 0;
+  const pipelineStats = { sync: 0, async: 0, pending: 0 };
   const softPromises: Promise<unknown>[] = [];
+  softPromises.push = (...made: Promise<unknown>[]): number => {
+    for (const p of made) {
+      pipelineStats.pending++;
+      const settled = (): void => {
+        pipelineStats.pending--;
+      };
+      p.then(settled, settled);
+    }
+    return Array.prototype.push.apply(softPromises, made);
+  };
   {
     const pipelines = (renderer as unknown as { _pipelines: { updateForRender(o: unknown): void; getForRender(o: unknown, p: Promise<unknown>[] | null): unknown } })._pipelines;
     const own = pipelines.updateForRender.bind(pipelines);
     pipelines.updateForRender = (o: unknown): void => {
-      if (softFrames > 0) pipelines.getForRender(o, softPromises);
+      if (softFrames > 0 || pipelineStats.pending > 0) pipelines.getForRender(o, softPromises);
       else own(o);
     };
   }
@@ -151,7 +165,6 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   (globalThis as { __renderer?: unknown }).__renderer = renderer;
   // (dev only: a pipeline made in a drawn frame, which stops the frame until it is built, is logged and counted; the ones
   // made on purpose, inside `allowSync`, are not)
-  const pipelineStats = { sync: 0, async: 0, pending: 0 };
   let syncAllowed = 0;
   const allowSync = <T>(fn: () => T): T => {
     syncAllowed++;
@@ -181,6 +194,9 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   renderer.shadowMap.type = THREE.PCFShadowMap; // soft: filtered with `shadow.radius` below
 
   const scene = new THREE.Scene();
+  /** What the map's warm-up compiles besides what is drawn (see `WarmSet`). */
+  const warmSet = new WarmSet();
+  scene.add(warmSet.root);
   const hud = new THREE.Scene();
   const camera = new THREE.PerspectiveCamera(55, 1, 0.5, 800);
   const center = new THREE.Vector3();
@@ -433,8 +449,9 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
 
   /** A map's shaders, side by side on the GPU's own threads (the world is held by the caller). */
   const warmJob = async (): Promise<void> => {
+    if (!pipeline) firstPipeline();
+    warmSet.show(scene);
     try {
-      if (!pipeline) firstPipeline();
       await scenePass.compileAsync(renderer);
       // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
       // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
@@ -468,9 +485,49 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
         }
       }
     } finally {
+      // (the samples are hidden again before the hold is lowered: no drawn frame has them)
+      warmSet.restore();
       softFrames = SOFT_FRAMES;
     }
   };
+
+  /** How many times a map was set: a job queued for one map knows when it is for an old one. */
+  let epoch = 0;
+  /**
+   * Compile what is not in the world yet (a material made later, a mesh still to come) against the world's own scene, in
+   * the background, so what draws it later finds its pipelines made. The objects are never in the world scene.
+   * Resolves `false` when it did not run (nothing to key against yet, or `stale` said so).
+   */
+  const prepare = (objects: readonly THREE.Object3D[], stale?: () => boolean): Promise<boolean> =>
+    jobs
+      .run(
+        'background',
+        async () => {
+          if (!pipeline) throw new Error('prepare: no pipeline yet');
+          const g = new THREE.Group();
+          for (const o of objects) {
+            o.traverse((c) => (c.frustumCulled = false));
+            g.add(o);
+          }
+          const target = renderer.getRenderTarget();
+          const mrt = renderer.getMRT();
+          const context = renderer.contextNode;
+          // (as the scene pass is drawn: its target and outputs; three keeps a pipeline by them)
+          if (import.meta.env.DEV && (scenePass as unknown as { contextNode: unknown }).contextNode !== null) console.warn('[warm] the scene pass has a context node: prepare must set it too');
+          renderer.setRenderTarget(scenePass.renderTarget);
+          renderer.setMRT((scenePass as unknown as { getMRT(): THREE.MRTNode | null }).getMRT());
+          try {
+            await renderer.compileAsync(g, camera, scene);
+          } finally {
+            renderer.setRenderTarget(target);
+            renderer.setMRT(mrt);
+            renderer.contextNode = context;
+            g.clear();
+          }
+        },
+        { stale },
+      )
+      .catch(() => false);
 
   return {
     backend: isGPU ? 'WebGPU' : 'WebGL2 (no WebGPU)',
@@ -498,6 +555,12 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     },
     gpuTimer: timer,
     pipelines: pipelineStats,
+    warmup: warmSet,
+    prepare,
+    soften: (frames: number): void => {
+      softFrames = Math.max(softFrames, frames);
+    },
+    epoch: () => epoch,
     resize,
     // (the turntable keeps its own craters, in its own frame: they turn with it)
     craters: {
@@ -547,6 +610,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       deskParts.setLayout(layout);
       carParts.setLayout(layout);
       dust?.setLayout(layout, layout.floorY);
+      epoch++;
       // the top of the scene: the glass, or (an open scene) the top of the inner box
       const top = layout.glassY > 0 ? layout.glassY : layout.inner[4];
       dust?.setTop(top);
@@ -598,16 +662,24 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       aimEye();
       // (every frame while a new map's pipelines come in)
       sun.shadow.needsUpdate = (shadowTurn++ & 1) === 0 || softFrames > 0;
-      if (softFrames > 0) {
-        softFrames--;
-        softPromises.length = 0;
-      }
+      if (softFrames > 0) softFrames--;
+      if (softFrames > 0 || pipelineStats.pending > 0) softPromises.length = 0;
       // (hidden branches are set aside for the frame: three would still update every matrix in them)
       park(scene, 3);
       park(menuScene, 3);
+      // (a compile that waits, `prepare`'s, leaves the renderer set for the scene pass: the frame is drawn to the canvas)
+      const target = renderer.getRenderTarget();
+      const mrt = renderer.getMRT();
+      const context = renderer.contextNode;
+      renderer.setRenderTarget(null);
+      renderer.setMRT(null);
+      renderer.contextNode = baseContext;
       try {
         (pipeline ?? firstPipeline()).render();
       } finally {
+        renderer.setRenderTarget(target);
+        renderer.setMRT(mrt);
+        renderer.contextNode = context;
         unpark();
       }
     },

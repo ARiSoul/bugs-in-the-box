@@ -113,6 +113,7 @@ Details and rationale in `docs/ARCHITECTURE.md`. Plan in `docs/ROADMAP.md`.
 - Scenario parts must be at least ~2 cells thick, with gaps of at least ~2 cells: the grid has one sample per unit, and thinner parts melt into blobs.
 - A new generator = one file in `terrain/generators/` that implements `TerrainGenerator`, starts with `terrain.beginGeneration()` and ends with `terrain.commitGeneration()`, plus an entry in `terrain/scenarios.ts`. It must be deterministic. Prefer SDF stamps (`sdf.ts`) for built shapes: they only touch each shape's bounding box.
 - Any change to the mesher/terrain must keep the integrity tests green (zero open edges, >99% of faces facing outward, no degenerate faces).
+- Anything a match can show is compiled during the map's warm-up. A view that keeps hidden meshes registers them with `stage.warmup.add(() => [...])` (the real objects, or samples with the same geometry, materials and shadow flags). Effects reuse pooled materials and never make a material per use. A material that can only be known later goes through `stage.prepare(...)` with a ready fallback until it resolves. In dev, a pipeline made in a drawn frame logs `[warm] ...` and counts in `__debug.pipelines.sync`; the console must stay clean of it.
 - Do not commit `dist/` or `node_modules/`.
 
 ## Reference numbers (96×64×96, 18 chunks, ~100k triangles)

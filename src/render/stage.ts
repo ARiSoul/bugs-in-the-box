@@ -45,6 +45,17 @@ export interface Stage {
   gpuTimer: GpuTimer | null;
   /** Dev: render pipelines made in a drawn frame (`sync`) and in the background (`async`); `pending`: background ones in flight. */
   pipelines: { sync: number; async: number; pending: number };
+  /**
+   * What the map's warm-up compiles besides what is drawn: a view registers its hidden meshes (the real ones, or samples with
+   * the same geometry, materials and shadow flags); they are shown for the warm-up only. `add` returns the unregister function.
+   */
+  warmup: { add(source: () => readonly THREE.Object3D[]): () => void; root: THREE.Object3D };
+  /** Compile objects that are not in the world yet against the world's scene, in the background; `false`: it did not run. */
+  prepare(objects: readonly THREE.Object3D[], stale?: () => boolean): Promise<boolean>;
+  /** For `frames` frames, a pipeline still missing is made in the background (what needs it shows a few frames later). */
+  soften(frames: number): void;
+  /** Counts every `setScenario`: a job made for one map knows when it is for an old one. */
+  epoch(): number;
   resize(): void;
   /** A new map: the scenario's look and the generator's render-only layout. */
   setScenario(sc: Scenario, layout: SceneLayout): void;

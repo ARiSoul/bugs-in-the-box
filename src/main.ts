@@ -522,7 +522,7 @@ function newTeams(s: number, turns = 0): void {
   honey.clear();
   gameSounds.reset(match, scenario.id);
   indexedTurns = turns;
-  ground.reset(stage.scene, [...bugViews.map((v) => v.view.root), buildViews.root]);
+  ground.reset(stage.scene, [...bugViews.map((v) => v.view.root), buildViews.root, stage.warmup.root]);
   hud.setupMatch(match, WEAPONS, (i) => controls.selectWeapon(i));
   const active = bugViews[match.active];
   active.view.update(match.activeUnit.bug, 1, 0);
@@ -2136,7 +2136,7 @@ function frame(now: number): void {
   // the turntable rests at a new place: so do the things on it
   if (match.turntableTurns !== indexedTurns && match.turntableTurns === prevTurns && match.phase !== 'spin') {
     indexedTurns = match.turntableTurns;
-    ground.reindex(stage.scene, [...bugViews.map((v) => v.view.root), buildViews.root]);
+    ground.reindex(stage.scene, [...bugViews.map((v) => v.view.root), buildViews.root, stage.warmup.root]);
   }
   ground.step(INDEX_MS);
   // (the special attack's scene first: it sets the pose the bug is then drawn in)
