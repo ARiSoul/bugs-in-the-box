@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { Projectile } from '../game/projectile';
+import { DUD, WEAPONS } from '../game/weapons';
 import type { DrawnGround } from './drawnGround';
 
 const RADIUS = 0.4;
@@ -33,8 +34,11 @@ const rockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, flatSh
 export class ProjectileViews {
   private readonly meshes = new Map<number, THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>>();
   private readonly seen = new Set<number>();
+  /** One material per weapon colour, for good: a material made per shot would need a pipeline per shot. */
+  private readonly mats = new Map<number, THREE.MeshBasicMaterial>();
 
   constructor(private readonly scene: THREE.Scene) {
+    for (const w of [...WEAPONS, DUD]) this.material(w.color);
     // (made at once and hidden: the block an ant holds)
     this.held = new THREE.Mesh(this.blockGeometry, this.blockMaterials);
     this.held.castShadow = true;
@@ -42,12 +46,26 @@ export class ProjectileViews {
     scene.add(this.held);
   }
 
-  /** Meshes made like the ones a flight draws, for the map's warm-up to compile (the default block). */
+  private material(color: number): THREE.MeshBasicMaterial {
+    let m = this.mats.get(color);
+    if (!m) {
+      m = new THREE.MeshBasicMaterial({ color });
+      this.mats.set(color, m);
+    }
+    return m;
+  }
+
+  /** Meshes made like the ones a flight draws, for the map's warm-up to compile (the default block, a shot of each colour). */
   samples(): THREE.Mesh[] {
     const block = new THREE.Mesh(rockGeometry, rockMaterial);
     block.castShadow = true;
     block.visible = false;
-    return [block];
+    const shots = [...this.mats.values()].map((m) => {
+      const s = new THREE.Mesh(geometry, m);
+      s.visible = false;
+      return s;
+    });
+    return [block, ...shots];
   }
 
   /** `alpha` interpolates between the previous and the current tick; a grenade lies on what is drawn (`ground`). */
@@ -60,7 +78,7 @@ export class ProjectileViews {
         mesh =
           p.weapon.kind === 'lift'
             ? (new THREE.Mesh(this.blockGeometry, this.blockMaterials) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
-            : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, new THREE.MeshBasicMaterial({ color: p.weapon.color }));
+            : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, this.material(p.weapon.color));
         mesh.castShadow = p.weapon.kind === 'lift';
         this.scene.add(mesh);
         this.meshes.set(p.id, mesh);
@@ -77,7 +95,6 @@ export class ProjectileViews {
     }
     for (const [id, mesh] of this.meshes) {
       if (this.seen.has(id)) continue;
-      if (mesh.material !== (this.blockMaterials as unknown) && mesh.material !== (rockMaterial as unknown)) mesh.material.dispose();
       this.scene.remove(mesh);
       this.meshes.delete(id);
     }

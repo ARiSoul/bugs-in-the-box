@@ -364,9 +364,9 @@ export class BuildViews {
   // ---------------------------------------------------------------- the match
 
   /** A new map: nothing is built on it. */
-  /** What a lift's crumbs draw (the real mesh), for the map's warm-up to compile. */
-  liftWarmables(): THREE.Object3D[] {
-    return [this.flakes];
+  /** What a lift's crumbs and a hit's debris draw (the real meshes), for the map's warm-up to compile. */
+  hitWarmables(): THREE.Object3D[] {
+    return [this.flakes, this.debris];
   }
 
   raze(): void {

@@ -253,6 +253,8 @@ const chunks = new ChunkRenderer(stage.scene, stage.look);
 const ground = new DrawnGround(terrain);
 const flashes = new ExplosionFlashes(stage.scene);
 const lines = new LineFlashes(stage.scene);
+/** The first blast of a map: its debris's shadow pipelines are keyed apart from the warm-up's (see `LiftView.onBegin`), and made in the background. */
+let blastSoftened = false;
 const gales = new GaleView(stage.scene);
 const scents = new ScentMarks(stage.scene);
 /** Bugs a hunter's venom is in: a small green drop over each. */
@@ -309,7 +311,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.liftWarmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -406,6 +408,7 @@ function newMatch(s: number): void {
   }
   buildViews.raze();
   lift.block.reset();
+  blastSoftened = false;
   scenario.generate(terrain, s, layout);
   stage.setScenario(scenario, layout);
   seeThrough.give(stage.look.material);
@@ -686,6 +689,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         hud.box(match.items.list.find((q) => q.id === e.id)?.by ?? 'bee');
         break;
       case 'explosion':
+        if (!blastSoftened) {
+          blastSoftened = true;
+          stage.soften(120);
+        }
         // (a blast takes the glaze off caramel it reaches)
         honey.blast(e.x, e.y, e.z, e.radius);
         // (an ant column digs: no fireball)
