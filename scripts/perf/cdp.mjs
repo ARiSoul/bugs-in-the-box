@@ -1,6 +1,6 @@
 // Shared helper: start a headless Chrome (always muted), connect over CDP, inject the instrumentation.
 import { spawn } from 'node:child_process';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,7 +9,8 @@ export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 export async function open(url, { size = '1600,900', instrument = true } = {}) {
   const port = 9500 + Math.floor(Math.random() * 400);
   const chrome = 'C:/Program Files (x86)/Google/Chrome/Application/chrome.exe';
-  const proc = spawn(chrome, ['--headless=new', '--mute-audio', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'perf-'))}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', `--window-size=${size}`, '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: 'ignore' });
+  const profile = mkdtempSync(join(tmpdir(), 'perf-'));
+  const proc = spawn(chrome, ['--headless=new', '--mute-audio', `--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', `--window-size=${size}`, '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required', 'about:blank'], { stdio: 'ignore' });
   let ws;
   for (let i = 0; i < 60 && !ws; i++) {
     await sleep(250);
@@ -48,7 +49,12 @@ export async function open(url, { size = '1600,900', instrument = true } = {}) {
   };
   const profStart = async (interval = 200) => { await send('Profiler.enable'); await send('Profiler.setSamplingInterval', { interval }); await send('Profiler.start'); };
   const profStop = async () => (await send('Profiler.stop')).result.profile;
-  const close = () => { try { ws.close(); } catch {} proc.kill(); };
+  // (the profile folder holds a shader cache of hundreds of MB: it goes with the browser)
+  const close = () => {
+    try { ws.close(); } catch {}
+    proc.kill();
+    proc.once('exit', () => { try { rmSync(profile, { recursive: true, force: true }); } catch {} });
+  };
   return { send, run, key, profStart, profStop, close };
 }
 /** Self and inclusive times of a CPU profile, optionally only samples inside [from, to] (ms from profile start). */
