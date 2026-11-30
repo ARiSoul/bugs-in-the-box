@@ -9,6 +9,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import type { SceneLayout } from '../../terrain/generators/types';
 import type { Scenario } from '../../terrain/scenarios';
 import type { Terrain } from '../../terrain/Terrain';
+import { CompileQueue } from '../compileQueue';
 import { keyLight, sizeOf, startPose, type GpuTimer, type Stage, type StageOptions } from '../stage';
 import { Atmosphere, POST_LAYER } from './atmosphere';
 import { Craters } from './craters';
@@ -322,7 +323,6 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   const raysAmount = uniform(RAYS);
   // ---- the menus' layer: a pass of its own, in the picture only while a menu is up
   let menuOn = false;
-  let holding = false;
   /** The menus alone, over the dark: drawn while the world's shaders are compiled. */
   let menuOnly: THREE.RenderPipeline | null = null;
   let menuOnlyMade = false;
@@ -428,12 +428,48 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   const tracking = (renderer.backend as unknown as { trackTimestamp?: boolean }).trackTimestamp === true;
   const timer: GpuTimer | null = tracking ? createTimer(renderer) : null;
 
-  /** Compiling one thing at a time: three's compileAsync keeps its state while it waits, so two at once break it. */
-  let compiling: Promise<void> = Promise.resolve();
-  const queue = (job: () => Promise<unknown>): Promise<void> => {
-    const done = compiling.then(job).then(() => undefined);
-    compiling = done.catch(() => undefined);
-    return done;
+  /** Compiling one thing at a time (three's compileAsync keeps its state while it waits, so two at once break it), and the world's holds. */
+  const jobs = new CompileQueue();
+
+  /** A map's shaders, side by side on the GPU's own threads (the world is held by the caller). */
+  const warmJob = async (): Promise<void> => {
+    try {
+      if (!pipeline) firstPipeline();
+      await scenePass.compileAsync(renderer);
+      // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
+      // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
+      const lights: THREE.DirectionalLight[] = [];
+      scene.traverse((o) => {
+        const l = o as THREE.DirectionalLight;
+        if (l.isLight && l.castShadow && l.shadow?.map && shadowPass) lights.push(l);
+      });
+      for (const l of lights) {
+        const target = renderer.getRenderTarget();
+        const mrt = renderer.getMRT();
+        const over = scene.overrideMaterial;
+        const mask = l.shadow.camera.layers.mask;
+        if ((mask & 0xfffffffe) === 0) l.shadow.camera.layers.mask = camera.layers.mask;
+        // (the shadow's material stays on the scene till it is all compiled: three may go through the objects only after
+        // a wait of its own, and each one's shadow takes its own nodes from it then; the world is not drawn meanwhile)
+        // (its camera as the next shadow pass will have it: its frame is only brought up to date as it draws)
+        l.updateMatrixWorld(true);
+        l.target.updateMatrixWorld(true);
+        l.shadow.updateMatrices(l);
+        scene.overrideMaterial = shadowPass;
+        renderer.setRenderTarget(l.shadow.map as THREE.RenderTarget);
+        renderer.setMRT(null);
+        try {
+          await renderer.compileAsync(scene, l.shadow.camera);
+        } finally {
+          scene.overrideMaterial = over;
+          renderer.setRenderTarget(target);
+          renderer.setMRT(mrt);
+          l.shadow.camera.layers.mask = mask;
+        }
+      }
+    } finally {
+      softFrames = SOFT_FRAMES;
+    }
   };
 
   return {
@@ -448,7 +484,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       insideCore: look.insideCore,
       insideLine: look.insideLine,
       compile: (object) =>
-        queue(async () => {
+        jobs.run('background', async () => {
           // (on its own, under the world's lights: a scene of the world's that holds it for the while)
           const was = object.parent;
           scene.add(object);
@@ -458,7 +494,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
             if (was) was.add(object);
             else scene.remove(object);
           }
-        }),
+        }).then(() => undefined),
     },
     gpuTimer: timer,
     pipelines: pipelineStats,
@@ -516,46 +552,17 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       dust?.setTop(top);
       fitShadow(sun, layout, top);
     },
-    warm: () => queue(async () => {
-      holding = true;
-      if (!pipeline) firstPipeline();
-      await scenePass.compileAsync(renderer);
-      // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
-      // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
-      const lights: THREE.DirectionalLight[] = [];
-      scene.traverse((o) => {
-        const l = o as THREE.DirectionalLight;
-        if (l.isLight && l.castShadow && l.shadow?.map && shadowPass) lights.push(l);
-      });
-      for (const l of lights) {
-        const target = renderer.getRenderTarget();
-        const mrt = renderer.getMRT();
-        const over = scene.overrideMaterial;
-        const mask = l.shadow.camera.layers.mask;
-        if ((mask & 0xfffffffe) === 0) l.shadow.camera.layers.mask = camera.layers.mask;
-        // (the shadow's material stays on the scene till it is all compiled: three may go through the objects only after
-        // a wait of its own, and each one's shadow takes its own nodes from it then; the world is not drawn meanwhile)
-        // (its camera as the next shadow pass will have it: its frame is only brought up to date as it draws)
-        l.updateMatrixWorld(true);
-        l.target.updateMatrixWorld(true);
-        l.shadow.updateMatrices(l);
-        scene.overrideMaterial = shadowPass;
-        renderer.setRenderTarget(l.shadow.map as THREE.RenderTarget);
-        renderer.setMRT(null);
-        try {
-          await renderer.compileAsync(scene, l.shadow.camera);
-        } finally {
-          scene.overrideMaterial = over;
-          renderer.setRenderTarget(target);
-          renderer.setMRT(mrt);
-          l.shadow.camera.layers.mask = mask;
-        }
-      }
-      holding = false;
-      softFrames = SOFT_FRAMES;
-    }),
+    // (the world is held from this call, not from the job: a frame drawn before the job starts would make every pipeline
+    // of the new map on the spot; the hold is lowered after the job, whatever came of it)
+    warm: () => {
+      const release = jobs.hold();
+      return jobs
+        .run('urgent', warmJob, { coalesce: 'warm' })
+        .then(() => undefined)
+        .finally(release);
+    },
     render(seconds: number, dt: number) {
-      if (holding) {
+      if (jobs.holds > 0) {
         // (the world's shaders are being compiled: the world is not drawn, but the menus go on over the dark; the pass
         // being compiled holds the renderer's target while it waits, so the menus are drawn round it)
         if (!menuOn) return;
@@ -608,7 +615,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       scene: menuScene,
       camera: menuCamera,
       ...menu,
-      warm: () => queue(() => menuPass.compileAsync(renderer)),
+      warm: () => jobs.run('urgent', () => menuPass.compileAsync(renderer)).then(() => undefined),
       show(on: boolean) {
         if (on === menuOn) return;
         menuOn = on;

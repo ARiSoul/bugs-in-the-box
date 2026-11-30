@@ -1410,10 +1410,13 @@ function updateMenus(dt: number): void {
         // (its shaders are compiled at once: the new map is not drawn before)
         menus.warm = false;
         menus.warming = true;
-        void stage.warm().then(() => {
-          menus.warm = true;
-          menus.warming = false;
-        });
+        void stage
+          .warm()
+          .catch((e) => console.error(e))
+          .finally(() => {
+            menus.warm = true;
+            menus.warming = false;
+          });
         heroes.stage.setMap(scenario.id);
         introT = -1;
         menus.time = 0;
@@ -2448,7 +2451,11 @@ function frame(now: number): void {
 newMatch(seed);
 // (the map's shaders, side by side on the GPU's own threads, before anything is drawn)
 const takeAway = itemViews.samples();
-await stage.warm();
+try {
+  await stage.warm();
+} catch (e) {
+  console.error(e);
+}
 takeAway();
 if (!menuAtStart) document.getElementById('loading')?.remove();
 else {
