@@ -158,7 +158,7 @@ export function dress(view: BugView, side: number): Face {
       }
       for (const o of small) o.visible = step > 1;
     },
-    hidden: () => [...face.hidden, ...small],
+    hidden: () => face.hidden,
     blink: (shut) => face.blink(shut),
     jaws: (open) => face.open(open),
     cry: (on) => face.cry(on),
