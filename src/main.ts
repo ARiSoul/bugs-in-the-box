@@ -3074,8 +3074,10 @@ function frame(now: number): void {
           const l = d.length();
           if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5) break search;
         }
+      // (dropping off an edge: it goes down after it, slower, from higher, so it looks over the edge, not through it)
       const falls = bowled.vy < -5;
-      if (!falls) stage.camera.position.lerp(eye, 1 - Math.exp(-dt * 4));
+      if (falls) eye.y += 3;
+      stage.camera.position.lerp(eye, 1 - Math.exp(-dt * (falls ? 2.5 : 4)));
       // (on its way there, never in the map: over what it meets)
       const cp = stage.camera.position;
       for (let k = 0; k < 12 && terrain.sample(cp.x, cp.y, cp.z) < 1.5; k++) cp.y += 1;
