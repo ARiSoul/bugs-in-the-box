@@ -39,6 +39,8 @@ export interface SetupHooks {
   /** How many teams now (2 to MAX_TEAMS). */
   onTeams?(n: number): void;
   onPlay(): void;
+  /** Play may start the match now (the map under the menu is ready); otherwise the request is ignored. */
+  canPlay?(): boolean;
   /** Play online (make a room, or join one). */
   onOnline?(): void;
   /** The pointer is on a side's fighter. */
@@ -476,13 +478,13 @@ export class SetupScreen {
   }
 
   private start(): void {
-    if (this.root.classList.contains('leave')) return;
+    if (this.root.classList.contains('leave') || this.hooks.canPlay?.() === false) return;
     this.root.classList.add('leave');
     this.hooks.onPlay();
   }
 
   private key(e: KeyboardEvent): void {
-    if (!this.open || e.target instanceof HTMLInputElement) return;
+    if (!this.open || e.target instanceof HTMLInputElement || this.root.classList.contains('leave')) return;
     const i = SCENARIOS.findIndex((s) => s.id === this.choice.scenario);
     const at = (side: number): number => SPECIES.indexOf(this.choice.species[side]);
     if (e.code === 'Enter' && !(e.target instanceof HTMLButtonElement)) this.start();

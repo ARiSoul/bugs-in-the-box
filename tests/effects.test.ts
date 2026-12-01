@@ -50,10 +50,22 @@ describe('effects pools', () => {
     const scene = new THREE.Scene();
     const lines = new LineFlashes(scene);
     const before = materialsOf(scene);
+    const geometries = new Set(lines.warmables().map((o) => (o as THREE.Line).geometry));
     let now = 1000;
     for (let i = 0; i < 20; i++) {
       if (i % 2) lines.arc(new THREE.Vector3(0, 0, 0), new THREE.Vector3(10, 4, 0));
       else lines.beam(new THREE.Vector3(0, 0, 0), new THREE.Vector3(5, 0, 5));
+      // (the line drawn is this use's: its range is its own count, and its points are its own, not an older bolt's)
+      const used = lines.warmables().filter((o) => o.visible) as THREE.Line[];
+      expect(used.length).toBe(1);
+      const pos = used[0].geometry.getAttribute('position');
+      if (i % 2) {
+        expect(used[0].geometry.drawRange.count).toBeGreaterThan(2);
+        expect(pos.getX(used[0].geometry.drawRange.count - 1)).toBe(10);
+      } else {
+        expect(used[0].geometry.drawRange.count).toBe(2);
+        expect([pos.getX(0), pos.getX(1), pos.getZ(1)]).toEqual([0, 5, 5]);
+      }
       lines.update(now);
       now += 600;
       lines.update(now);
@@ -62,6 +74,9 @@ describe('effects pools', () => {
     expect(after.size).toBe(before.size);
     for (const m of after) expect(before.has(m)).toBe(true);
     expect(scene.children.length).toBe(8);
+    const geometriesAfter = lines.warmables().map((o) => (o as THREE.Line).geometry);
+    expect(geometriesAfter.length).toBe(geometries.size);
+    for (const g of geometriesAfter) expect(geometries.has(g)).toBe(true);
   });
 
   it('more shots at once than the pool grows it by what is needed', () => {

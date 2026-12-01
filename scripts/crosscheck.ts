@@ -4,7 +4,7 @@
  * bit for bit. Needs the dev server running (`npm run dev`): `npm run crosscheck -- [port] [ticks] [chrome path]`.
  */
 import { spawn } from 'node:child_process';
-import { mkdtempSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { computerGrowth } from '../src/game/progress';
@@ -34,9 +34,10 @@ const setups: MatchSetup[] = SCENARIOS.map((sc, i) => {
   };
 });
 
-async function browser(): Promise<{ run: <T>(expr: string) => Promise<T>; close: () => void }> {
+async function browser(): Promise<{ run: <T>(expr: string) => Promise<T>; close: () => Promise<void> }> {
   const cdp = 9400 + Math.floor(Math.random() * 400);
-  const p = spawn(chrome, ['--headless=new', '--mute-audio', `--remote-debugging-port=${cdp}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'cross-'))}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', 'about:blank'], { stdio: 'ignore' });
+  const profile = mkdtempSync(join(tmpdir(), 'cross-'));
+  const p = spawn(chrome, ['--headless=new', '--mute-audio', `--remote-debugging-port=${cdp}`, `--user-data-dir=${profile}`, '--use-angle=d3d11', '--enable-unsafe-webgpu', 'about:blank'], { stdio: 'ignore' });
   let ws: WebSocket | null = null;
   for (let i = 0; i < 60 && !ws; i++) {
     await sleep(250);
@@ -74,7 +75,22 @@ async function browser(): Promise<{ run: <T>(expr: string) => Promise<T>; close:
     if (r.result?.exceptionDetails) throw new Error(JSON.stringify(r.result.exceptionDetails).slice(0, 600));
     return r.result?.result?.value as T;
   };
-  return { run, close: () => (sock.close(), p.kill()) };
+  // (the profile folder holds a shader cache of hundreds of MB: it goes with the browser, once the browser has let go of it)
+  const close = (): Promise<void> =>
+    new Promise((done) => {
+      sock.close();
+      const finish = (): void => {
+        // (a folder still in use is retried by `rmSync`)
+        try {
+          rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
+        } catch {}
+        done();
+      };
+      p.once('exit', finish);
+      setTimeout(finish, 5000).unref();
+      p.kill();
+    });
+  return { run, close };
 }
 
 const b = await browser();
@@ -97,6 +113,6 @@ for (const setup of setups) {
     `${ok ? 'same' : 'DIFFERS'}  ${setup.scenario.padEnd(10)} ${node.ticks} ticks, ${node.inputs.length} inputs, ${node.checkpoints.length} checkpoints · Node again ${self.same ? 'same' : `differs at ${self.firstDiff}`} · browser plays Node's ${there.same ? 'same' : `differs at ${there.firstDiff}`} · Node plays the browser's ${back.same ? 'same' : `differs at ${back.firstDiff}`} · records ${sameRecord ? 'identical' : 'differ'} · ${Math.round(performance.now() - t0)} ms`,
   );
 }
-b.close();
+await b.close();
 console.log(bad ? `${bad} of ${setups.length} differ` : `all ${setups.length} the same, bit for bit`);
 process.exit(bad ? 1 : 0);

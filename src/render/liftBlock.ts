@@ -122,7 +122,10 @@ export class LiftBlock {
       const m = was as THREE.MeshStandardMaterial;
       const rgb = MATERIAL_RGB[id] ?? [0.3, 0.27, 0.24];
       const pbr = MATERIAL_PBR[id] ?? [0.9, 0, 0];
-      if (m.color) this.color.value.copy(m.color);
+      // (a part coloured by a texture, a node or vertex colours has a base colour that is not what it shows: the material's own)
+      const m2 = m as THREE.MeshStandardMaterial & { colorNode?: unknown };
+      const painted = !!m2.map || !!m2.colorNode || !!m2.vertexColors;
+      if (m.color && !painted) this.color.value.copy(m.color);
       else this.color.value.setRGB(rgb[0], rgb[1], rgb[2]);
       this.rough.value = typeof m.roughness === 'number' ? m.roughness : Math.min(1, pbr[0]);
       this.metal.value = typeof m.metalness === 'number' ? m.metalness : Math.max(0, pbr[1]);

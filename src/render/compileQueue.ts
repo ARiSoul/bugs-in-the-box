@@ -25,6 +25,9 @@ export class CompileQueue {
   private pumping = false;
   private readonly idlers: (() => void)[] = [];
 
+  /** `timeoutMs`: a job that has not settled by then is given up (its promise rejects) and the queue goes on. */
+  constructor(private readonly timeoutMs = 30000) {}
+
   /**
    * Queue a job. It resolves `true` when the job ran, `false` when a stale background job was skipped, and rejects
    * with the job's own error (the queue goes on either way).
@@ -93,12 +96,18 @@ export class CompileQueue {
       } catch (e) {
         started = Promise.reject(e);
       }
-      started
+      // (a job that never settles must not hold the queue, and so the world, for ever)
+      let watchdog: ReturnType<typeof setTimeout> | undefined;
+      const guard = new Promise<void>((_, rej) => {
+        watchdog = setTimeout(() => rej(new Error(`compile job timed out after ${this.timeoutMs} ms`)), this.timeoutMs);
+      });
+      Promise.race([started, guard])
         .then(
           () => job.resolve(true),
           (e) => job.reject(e),
         )
         .finally(() => {
+          clearTimeout(watchdog);
           this.running = null;
           this.next();
         });

@@ -55,7 +55,7 @@ export async function open(url, { size = '1600,900', instrument = true } = {}) {
     proc.kill();
     // (the scripts end with process.exit: a small detached job removes the folder once the browser has let go of it)
     proc.once('exit', () => { try { rmSync(profile, { recursive: true, force: true }); } catch {} });
-    spawn('node', ['-e', `setTimeout(() => { try { require('fs').rmSync(${JSON.stringify(profile)}, { recursive: true, force: true }); } catch {} }, 4000)`], { detached: true, stdio: 'ignore' }).unref();
+    spawn(process.execPath, ['-e', `setTimeout(() => { try { require('fs').rmSync(${JSON.stringify(profile)}, { recursive: true, force: true }); } catch {} }, 4000)`], { detached: true, stdio: 'ignore' }).unref();
   };
   return { send, run, key, profStart, profStop, close };
 }

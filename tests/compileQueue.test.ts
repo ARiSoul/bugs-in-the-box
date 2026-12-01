@@ -156,4 +156,18 @@ describe('CompileQueue', () => {
     await expect(bad).rejects.toThrow('sync boom');
     expect(await ok).toBe(true);
   });
+
+  it('gives up a job that never settles, and goes on', async () => {
+    const q = new CompileQueue(20);
+    const log: string[] = [];
+    const a = manual(log, 'a');
+    const b = manual(log, 'b');
+    const pa = q.run('urgent', a.job);
+    const pb = q.run('urgent', b.job);
+    await expect(pa).rejects.toThrow(/timed out/);
+    await tick();
+    expect(log).toEqual(['start a', 'start b']);
+    b.done();
+    expect(await pb).toBe(true);
+  });
 });

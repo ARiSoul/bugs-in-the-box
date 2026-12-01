@@ -60,6 +60,7 @@ import { scenarioById, type Scenario } from './terrain/scenarios';
 import { Terrain } from './terrain/Terrain';
 import { HAND, Hud, type HudState } from './ui/hud';
 import { EndScreen, SetupScreen, type SetupChoice } from './ui/setup';
+import { canStartMatch } from './ui/menuGate';
 import { setupKeysMenu } from './ui/keys';
 import { SoundMenu } from './ui/sound';
 import { PauseMenu, PauseReserve } from './ui/pause';
@@ -431,6 +432,8 @@ function groundStep(made: GenReply | null, s: number): void {
   if (made) applyGenerated(terrain, layout, made);
   else scenario.generate(terrain, s, layout);
   chunks.setSharp(scenario.sharpEdges);
+  // (a batch of an older map change may still come: only this map's first batch says it is meshed)
+  menus.meshed = workers === null;
   if (workers) {
     workers.reset();
     initialBatch = workers.request(terrain, chunks.sharp);
@@ -1257,6 +1260,7 @@ const setup = new SetupScreen(choice, {
     // (the new sides' fighters drop in; the others move apart)
     for (let i = 0; i < n; i++) if (!heroes.has(i)) heroes.set(i, choice.species[i], 0.1);
   },
+  canPlay: () => canStartMatch(menus, mapLoading),
   onPlay: () => {
     menus.starting = 0;
     heroes.charge();
@@ -2580,8 +2584,15 @@ try {
   console.error(e);
 }
 takeAway();
-if (!menuAtStart) document.getElementById('loading')?.remove();
-else {
+if (!menuAtStart) {
+  // (the menus-only pipeline too: the pause menu's first map change would make it in a drawn frame)
+  try {
+    await stage.menu.warm();
+  } catch (e) {
+    console.error(e);
+  }
+  document.getElementById('loading')?.remove();
+} else {
   // (the fighters' shaders first: nothing stalls when they are picked)
   heroes.warm(SPECIES, scenario.id);
   await stage.menu.warm();

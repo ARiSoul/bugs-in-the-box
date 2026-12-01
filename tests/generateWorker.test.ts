@@ -20,7 +20,7 @@ describe('map generation in a worker', () => {
         thereLayout.glassY = 77;
         thereLayout.features.push({ kind: 'dust', x: 1, y: 1, z: 1, axis: 1, facing: 1, radius: 1, color: 0, box: [0, 0, 0, 0, 0, 0], path: [] });
         const features = thereLayout.features;
-        applyGenerated(there, thereLayout, generateMap({ id: 1, scenario: sc.id, seed, size: [...size] }));
+        applyGenerated(there, thereLayout, structuredClone(generateMap({ id: 1, scenario: sc.id, seed, size: [...size] })));
         expect(groundDigest(there)).toBe(groundDigest(here));
         expect(thereLayout).toEqual(hereLayout);
         expect(thereLayout.features).toBe(features);

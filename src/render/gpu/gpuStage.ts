@@ -487,8 +487,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   /** A map's shaders, side by side on the GPU's own threads (the world is held by the caller). */
   const warmJob = async (): Promise<void> => {
     if (!pipeline) firstPipeline();
-    warmSet.show(scene);
     try {
+      warmSet.show(scene);
       await scenePass.compileAsync(renderer);
       // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
       // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
@@ -564,7 +564,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
         },
         { stale },
       )
-      .catch(() => false);
+      .catch((e) => {
+        if (import.meta.env.DEV) console.error('[warm] prepare failed', e);
+        return false;
+      });
 
   /**
    * A new map's look, in steps (the menu's map change runs one a frame: the parts' builders alone are 100 ms or more).
