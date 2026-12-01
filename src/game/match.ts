@@ -2748,12 +2748,6 @@ export class Match {
         return;
       }
     }
-    // (it faces the way it goes)
-    const fl = Math.sqrt(b.vx * b.vx + b.vz * b.vz);
-    if (fl > 1) {
-      b.fx = b.vx / fl;
-      b.fz = b.vz / fl;
-    }
     if (s.went > 3) this.swingBite(s, u);
   }
 

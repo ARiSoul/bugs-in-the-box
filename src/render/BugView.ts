@@ -115,6 +115,8 @@ export class BugView {
   /** It fights off a swarm, sinking under it (0..1); it tumbles, its legs thrown up (0..1). */
   struggle = 0;
   tumble = 0;
+  /** Hanging from a thread (0..1): its legs spread wide. */
+  splay = 0;
   /** It plays dead: on its back (1), its legs curled up and twitching; eased in and out. */
   onBack = 0;
   private backNow = 0;
@@ -431,6 +433,8 @@ export class BugView {
       const bend = stands && ground ? this.bendToGround(leg, ground) : 0;
       leg.bend += (bend - leg.bend) * (1 - Math.exp(-dt * 25));
       leg.pivot.rotation.z = leg.side * (leg.bend + (stands ? Math.max(0, Math.cos(a)) * swingAmp * 0.5 : 0.35));
+      // (hanging from a thread: legs spread wide)
+      if (this.splay > 0.01) leg.pivot.rotation.z -= leg.side * 0.6 * this.splay;
     }
     if (this.struggle > 0.01) {
       // two legs at a time are torn loose, and stamped down again

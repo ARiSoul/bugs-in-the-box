@@ -301,6 +301,63 @@ function groundMaterial(x: number, y: number, z: number): number {
   for (let j = Math.min(terrain.sy - 1, Math.round(y) + 1); j >= 0; j--) if (terrain.sample(i, j, k) < 0) return terrain.material[terrain.idx(i, j, k)];
   return 0;
 }
+/**
+ * A Silk Swing seen side-on: from across the plane it swings in, far enough for the whole arc (where it holds at the top,
+ * its low point at the bottom), a little above; of a few ways round, the one least hidden by the map, chosen as it is shot.
+ */
+function swingView3(dt: number): void {
+  if (!swingWay) return;
+  const spider = bugViews[match.active].view.root.position;
+  swingLow.copy(swingHold).setY(swingHold.y - swingRope);
+  // (what it looks at: between the middle of the arc and the spider; off its thread, the spider as it falls)
+  if (match.swing && !match.swing.free) swingAim.copy(swingHold).lerp(swingLow, 0.55).lerp(spider, 0.45);
+  else swingAim.lerp(spider, 1 - Math.exp(-dt * 4));
+  swingPush = Math.max(0, swingPush - dt * 1.6);
+  const far0 = Math.min(34, Math.max(14, 1.3 * swingRope + 4)) * (1 - 0.08 * swingPush);
+  if (!swingEyeSet) {
+    swingEyeSet = true;
+    let best = -1;
+    for (const side of [1, -1])
+      for (const off of [0, 0.35, -0.35, 0.7, -0.7])
+        for (const e of [0.21, 0.55]) {
+          const nx = -swingWay[1] * side;
+          const nz = swingWay[0] * side;
+          const c = Math.cos(off);
+          const sn = Math.sin(off);
+          const dx = nx * c - nz * sn;
+          const dz = nx * sn + nz * c;
+          swingCam.set(dx * Math.cos(e), Math.sin(e), dz * Math.cos(e));
+          const eye = at.copy(swingAim).addScaledVector(swingCam, far0);
+          let clear = 0;
+          for (const q of [swingHold, swingLow, spider]) {
+            const d = at2.copy(q).sub(eye);
+            const l = d.length();
+            if (terrain.raycast(eye.x, eye.y, eye.z, d.x / l, d.y / l, d.z / l, l - 1) < 0) clear++;
+          }
+          // (inside the map's ground, or the ground between it and the spider near it: no view)
+          if (terrain.sample(eye.x, eye.y, eye.z) < 1) clear -= 3;
+          const room = terrain.raycast(swingAim.x, swingAim.y, swingAim.z, swingCam.x, swingCam.y, swingCam.z, far0);
+          // (room for the view: as far out as it means to be, or the first solid on the way)
+          const free = room < 0 ? 1 : room / far0;
+          const score = clear * 10 + free * 18 - Math.abs(off) * 3 - (e > 0.3 ? 4 : 0);
+          if (score > best) {
+            best = score;
+            swingEye.copy(swingCam);
+          }
+        }
+  }
+  const k = 1 - Math.exp(-dt * 6);
+  stage.controls.target.lerp(swingAim, 1 - Math.exp(-dt * 8));
+  // (never in the ground, nor right against it: no further out than the first solid along the way, less a margin)
+  const t = stage.controls.target;
+  const hit = terrain.raycast(t.x, t.y, t.z, swingEye.x, swingEye.y, swingEye.z, far0 + 4);
+  const far = hit >= 0 ? Math.max(5, Math.min(far0, hit - 4)) : far0;
+  stage.camera.position.lerp(at.copy(t).addScaledVector(swingEye, far), k);
+  // (and not through it on the way there)
+  const c = stage.camera.position;
+  if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(swingEye, far);
+}
+
 /** A camera shake left (s): an ant breaking out of the ground. */
 let shake = 0;
 /** After an ant is out of its burrow: how long the view still holds both holes (s), and its way. */
@@ -314,9 +371,25 @@ const swingView = new SwingView(stage.scene);
 /** A Silk Swing: the way it swings (on the level), seen side-on; till when the view stays so (a tick). */
 let swingWay: [number, number] | null = null;
 let swingUntil = -1;
-const hangQ = new THREE.Quaternion();
-const hangUp = new THREE.Vector3(0, 1, 0);
-const hangNone = new THREE.Quaternion();
+const hangPose = new THREE.Quaternion();
+const hangM = new THREE.Matrix4();
+const hangF = new THREE.Vector3();
+const hangU = new THREE.Vector3();
+const hangS = new THREE.Vector3();
+/** How far the spider has turned to hang from its thread (0..1). */
+let hangBlend = 0;
+/** The swing's view: where the thread holds, how long it was last, the way the view looks from (chosen as it is shot), a push in at the bite. */
+const swingHold = new THREE.Vector3();
+let swingRope = 10;
+const swingEye = new THREE.Vector3();
+let swingEyeSet = false;
+let swingPush = 0;
+/** When the swing last bit (ms; -1: not this turn): the spider tumbles off it till it lands, and its name is hidden a moment. */
+let swingBitAt = -1;
+let swingTumbles = false;
+const swingAim = new THREE.Vector3();
+const swingCam = new THREE.Vector3();
+const swingLow = new THREE.Vector3();
 const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
@@ -631,6 +704,7 @@ function newTeams(s: number, turns = 0): void {
   pauseReserve.left = match.tuning.get(RULE.pauseMatch);
   webViews.clear();
   swingView.clear();
+  swingBitAt = -1;
   swingWay = null;
   swingUntil = -1;
   itemViews.clear();
@@ -1022,15 +1096,18 @@ function handleEvents(events: readonly MatchEvent[]): void {
         shake = Math.max(shake, 0.15);
         break;
       case 'swing': {
-        swingView.shoot(e.x, e.y, e.z, performance.now());
+        swingView.shoot(e.x, e.y, e.z, lastFrame);
         const b = match.units[e.unit].bug;
         const l = Math.hypot(e.x - b.x, e.z - b.z);
         swingWay = l > 0.5 ? [(e.x - b.x) / l, (e.z - b.z) / l] : [b.fx, b.fz];
         swingUntil = Number.MAX_SAFE_INTEGER;
+        swingHold.set(e.x, e.y, e.z);
+        swingRope = match.swing?.target ?? Math.max(4, e.y - b.y);
+        swingEyeSet = false;
         break;
       }
       case 'swingEnd':
-        swingView.letGo(bugViews[e.unit].view.root.position, e.why === 'cut', performance.now());
+        swingView.letGo(bugViews[e.unit].view.root.position, e.why === 'cut', lastFrame);
         break;
       case 'swingHit': {
         const q = match.units[e.target].bug;
@@ -1039,7 +1116,9 @@ function handleEvents(events: readonly MatchEvent[]): void {
         const hard = swingHarm(e.speed);
         wordOver(e.target, hard > 0.85 ? 'swung into!' : 'bitten!', 0xe8f0f4);
         shake = Math.max(shake, 0.18 + 0.3 * hard);
-        swingView.bit(performance.now(), hard, at.set(q.x, q.y, q.z), q.vx, q.vz);
+        swingView.bit(lastFrame, hard, at.set(q.x, q.y, q.z), q.vx, q.vz);
+        swingPush = 1;
+        swingBitAt = lastFrame;
         break;
       }
       case 'pounceHit':
@@ -2441,11 +2520,28 @@ function frame(now: number): void {
   {
     const u = match.activeUnit;
     const aimsSwing = !notMine() && match.phase === 'aim' && match.stance && match.currentWeapon.kind === 'swing' && u.bug.alive && !inMenu && !menus.over;
-    const hang = swingView.update(match, bugViews[match.active].view.root.position, aimsSwing, now);
-    if (hang && u.bug.alive) {
-      hangQ.setFromUnitVectors(hangUp, hang);
-      const root = bugViews[match.active].view.root;
-      root.quaternion.premultiply(hangQ.slerp(hangNone, 0.25));
+    const hang = swingView.update(match, bugViews[match.active].view.root.position, aimsSwing, now, stage.camera.position);
+    const view = bugViews[match.active].view;
+    hangBlend = hang && u.bug.alive ? Math.min(1, hangBlend + scaled / 0.15) : Math.max(0, hangBlend - scaled / 0.25);
+    view.splay = hangBlend;
+    if (hang && u.bug.alive && swingWay) {
+      // (it hangs from its spinnerets: its body along the thread, its head away from where it holds, its belly the way it swings)
+      hangF.copy(hang).negate();
+      hangU.set(-swingWay[0], 0, -swingWay[1]).addScaledVector(hangF, hangF.x * swingWay[0] + hangF.z * swingWay[1]);
+      if (hangU.lengthSq() < 1e-4) hangU.set(0, 1, 0).addScaledVector(hangF, -hangF.y);
+      hangU.normalize();
+      hangS.crossVectors(hangU, hangF);
+      hangPose.setFromRotationMatrix(hangM.makeBasis(hangS, hangU, hangF));
+      view.root.quaternion.slerp(hangPose, hangBlend);
+    }
+    if (match.swing) swingRope = match.swing.rope;
+    // (thrown off its bite: it tumbles till it lands)
+    if (!hang && swingBitAt >= 0 && u.bug.alive && !u.bug.grounded && now - swingBitAt < 1500) {
+      view.tumble = 1;
+      swingTumbles = true;
+    } else if (swingTumbles) {
+      view.tumble = 0;
+      swingTumbles = false;
     }
     if (swingUntil === Number.MAX_SAFE_INTEGER && !match.swing) swingUntil = match.tick + Math.round(1.1 * TICK_RATE);
   }
@@ -2580,7 +2676,7 @@ function frame(now: number): void {
     const holding = under !== null || (burrowAfter > 0 && burrowPath.length === 12);
     const sweeping = tracking && hit.on && hit.unit < 0 && match.tick < hit.until && match.tick < galeLook + 6;
     // (a Silk Swing: from aside, so its arc runs across the view, a little above it)
-    const swinging = tracking && swingWay !== null && match.tick < swingUntil;
+    const swinging = tracking && swingWay !== null && match.tick < swingUntil && match.activeUnit.bug.alive;
     const burrowing = tracking && ((match.phase === 'aim' && match.currentWeapon.kind === 'burrow') || holding) && match.activeUnit.bug.alive;
     if (burrowing) {
       const p = under ? under.path : holding ? burrowPath : match.burrowPath(match.activeUnit, match.charging ? match.power : 0, burrowWay);
@@ -2592,7 +2688,7 @@ function frame(now: number): void {
         else target.lerp(at.set(p[9], p[10], p[11]), 0.45);
       }
     }
-    if (tracking) follow.update(target, dt);
+    if (tracking && !swinging) follow.update(target, dt);
     // (under the ground: from high above, so little stands between the view and the bug)
     // (aiming it: the view does not turn after the ant, which turns with the view; digging: it turns to the way it digs)
     if (burrowing) follow.overlook(holding ? 1.25 : 0.85, holding ? 29 : 21, dt, holding ? match.activeUnit.bug.hx : 0, holding ? match.activeUnit.bug.hz : 0);
@@ -2601,7 +2697,7 @@ function frame(now: number): void {
     else if (tracking && match.inTunnel) follow.overlook(1.25, 21, dt, match.inTunnel.ax * match.inTunnel.dir, match.inTunnel.az * match.inTunnel.dir);
     // (a gale going out: from above and aside, so it runs across the view and all it throws is seen)
     else if (sweeping) follow.overlook(0.5, 32, dt, galeWay[0], galeWay[1], 1.35);
-    else if (swinging && swingWay) follow.overlook(0.22, 27, dt, swingWay[0], swingWay[1], 1.42);
+    else if (swinging && swingWay) swingView3(dt);
     // (out of the ground again, out of the tunnel, or the gale gone: back behind the bug, looking where it walks)
     // (and while the view goes with the bug the gale threw, it stays where it was, not behind the shooter)
     const above = burrowing || (tracking && match.inTunnel !== null) || sweeping || swinging || (hit.on && match.tick < galeAfter);
@@ -2638,7 +2734,7 @@ function frame(now: number): void {
       follow.chase(terrain, active.view.root.position, b.fx, b.fz, 1.1);
     }
     stage.controls.update();
-    follow.avoid(terrain, dt);
+    if (!(swingWay !== null && match.tick < swingUntil)) follow.avoid(terrain, dt);
   }
   {
     // (the way to where the aim goes is kept free too, and all of it is wider looking up)
@@ -2827,7 +2923,9 @@ function placeLabels(): void {
     // (a narrow lens, as a special attack's scene has, brings it nearer)
     const seen = dist * (Math.tan((stage.camera.fov * Math.PI) / 360) / LENS);
     v.face.near(seen < 60, seen);
-    v.label.update(v.view.root.position, v.height * v.view.root.scale.y, u.bug.health, u.bug.alive, dist, u.bug.alive && occluded(v.view.root.position, dist), i === match.active);
+    // (a Silk Swing's bite: the spider's own name is hidden a moment, so the one it bit reads)
+    const bitNow = swingBitAt >= 0 && i === match.active && lastFrame - swingBitAt < 1200;
+    v.label.update(v.view.root.position, v.height * v.view.root.scale.y, u.bug.health, u.bug.alive && !bitNow, dist, u.bug.alive && occluded(v.view.root.position, dist), i === match.active);
     // (its own name is in the way of what it points at)
     if (i === match.active && (antColumn.camera.active || flock.camera.active)) v.label.sprite.visible = false;
     if (match.underground?.unit === i) v.label.sprite.visible = false;
