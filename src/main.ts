@@ -424,9 +424,10 @@ function broodView3(dt: number): void {
   for (const t of new Set([...broodTargets, ...broodHurt.keys()])) {
     if (!match.units[t]?.bug.alive) continue;
     const q = at3.copy(bugViews[t].view.root.position).project(stage.camera);
-    if (q.z < 1 && (Math.abs(q.x) > 0.8 || Math.abs(q.y) > 0.75)) edge = true;
+    // (the minimap's corner and the HUD's band at the top count as out of it)
+    if (q.z < 1 && (Math.abs(q.x) > 0.8 || Math.abs(q.y) > 0.72 || (q.x < -0.62 && q.y > 0.3))) edge = true;
   }
-  broodWide = edge ? Math.min(1.3, broodWide + dt * 1.2) : Math.max(1, broodWide - dt * 0.15);
+  broodWide = edge ? Math.min(1.45, broodWide + dt * 1.5) : Math.max(1, broodWide - dt * 0.15);
   const far0 = Math.min(34, Math.max(14, spread * 1.5 + 7) * broodWide) * (1 - 0.25 * broodNear);
   // (the way it looks from, picked at the burst; picked again if the map comes between as the scene moves on, as when
   // the brood goes off an edge to those below: a lid over them would fill the picture)
@@ -1327,7 +1328,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
         const n = e.targets.filter((t) => t >= 0).length;
         // (over it in the picture, seen from high or low: up the view's own up, as well as the world's)
-        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 2.5, e.z).addScaledVector(at2.set(0, 1, 0).applyQuaternion(stage.camera.quaternion), 3.5), 1.3, 1, false);
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 2.5, e.z).addScaledVector(at2.set(0, 1, 0).applyQuaternion(stage.camera.quaternion), 4.8), 1.3, 1, false);
         shake = Math.max(shake, 0.16);
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
