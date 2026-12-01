@@ -187,8 +187,10 @@ export interface MatchInput {
   fire: boolean;
   /** Weapon index to select, or -1 to keep the current one. */
   weapon: number;
-  /** In a stance: raise the aim by this much (radians; the view's, while the player turns it). */
+  /** Raise the aim by this much (radians): the mouse, in a stance or with the aim button held. */
   pitch?: number;
+  /** Call off the shot being charged: nothing is fired, the turn goes on. */
+  cancel?: boolean;
   /** In a brood's stance: the spot under the player's pointer. */
   mark?: readonly [number, number, number] | null;
   /**
@@ -1062,7 +1064,8 @@ export class Match {
       return IDLE;
     }
     if (this.stance && !unit.bug.grounded) this.leaveStance();
-    if (this.stance && input.pitch) this.tilt(unit, input.pitch > PITCH_MAX ? PITCH_MAX : input.pitch < -PITCH_MAX ? -PITCH_MAX : input.pitch);
+    // (the mouse raises and lowers the aim: in a stance, and with the aim button held outside one)
+    if (input.pitch) this.tilt(unit, input.pitch > PITCH_MAX ? PITCH_MAX : input.pitch < -PITCH_MAX ? -PITCH_MAX : input.pitch);
     if (input.aim !== 0) this.tilt(unit, input.aim * AIM_RATE * ramp(this.aimHeld) * DT * (this.stance ? STANCE_RATE : 1));
     this.turnTicks--;
     if (input.item !== undefined && input.item >= 0 && input.item < ITEM_KINDS.length && !this.charging) this.useItem(unit, ITEM_KINDS[input.item]);
@@ -1076,6 +1079,12 @@ export class Match {
       return this.going ? this.goHide(unit) : IDLE;
     }
     if (this.stance && marked(w) && input.mark) this.setMark(unit, input.mark, w);
+    if (this.charging && input.cancel) {
+      // (called off: no shot, no cost; a held fire key starts no new charge till it is let go and pressed again)
+      this.charging = false;
+      this.power = 0;
+      return this.stance ? this.onTheSpot(input) : IDLE;
+    }
     if (this.charging) {
       if (input.fire) this.power += 1 / CHARGE_TICKS;
       const cap = this.chargeCap(unit);

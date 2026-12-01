@@ -1,17 +1,47 @@
 import * as THREE from 'three';
-import type { Match } from '../game/match';
+import { GRAVITY } from '../game/bug';
+import { MIN_POWER, type Match } from '../game/match';
+import { aimArc } from './aimArc';
 
-/** Length of the aim pointer. Fixed on purpose: it shows the direction only, never the range. */
-const LENGTH = 3.2;
+/**
+ * How much of a shot's way the aim's guide shows (units along it). Fixed on purpose: it shows how the shot leaves (its
+ * direction, its drop, the wind), never where it lands.
+ */
+const LENGTH = 7;
+/** The guide's dots. */
+const ARC = 15;
+/** A dot's size (its radius, units), and the way between two dots. */
+const DOT = 0.2;
+const SPACING = 0.62;
+/** How fast the guide comes and goes (a second: 1 / this). */
+const FADE = 9;
 /** Dots along where a burrow would go. */
 const DOTS = 42;
 
 /**
- * Aim helpers: a short pointer from the active bug along the aim direction (no trajectory, so it
- * does not suggest where the shot lands) and a bobbing marker above the bug whose turn it is.
+ * Aim helpers: the guide, a short arc of dots with a head, along the start of the shot's way (shown only while the
+ * player aims or charges: `show`), and a bobbing marker above the bug whose turn it is.
+ * While it charges the arc is the way of a shot of that power, so it straightens and reaches as the power grows, and
+ * its dots light up to the power; else it is the way of a full shot, plain.
  */
 export class AimView {
   private readonly pointer = new THREE.Group();
+  /** The guide's dots, a dark halo behind each, and its head. */
+  private readonly arc: THREE.InstancedMesh;
+  private readonly halo: THREE.InstancedMesh;
+  private readonly head: THREE.Mesh;
+  /** While it charges: the full shot's way, faint, under the lit one. */
+  private readonly ghost: THREE.InstancedMesh;
+  /** The way's shadow on the ground: flat dark dots under it, so its height reads. */
+  private readonly shade: THREE.InstancedMesh;
+  private readonly stem: THREE.Mesh;
+  private readonly way: number[] = [];
+  private readonly full: number[] = [];
+  /** How far the guide is shown (0..1). */
+  private shown = 0;
+  private last = 0;
+  private readonly q = new THREE.Quaternion();
+  private readonly at = new THREE.Vector3();
   private readonly marker: THREE.Mesh;
   private readonly dir = new Float64Array(3);
   private readonly v = new THREE.Vector3();
@@ -27,12 +57,25 @@ export class AimView {
   private readonly c = new THREE.Color();
 
   constructor(scene: THREE.Scene) {
-    const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.85, depthTest: false });
-    // Built along +Y from the origin, then oriented with a quaternion each frame.
-    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, LENGTH - 0.6, 6).translate(0, (LENGTH - 0.6) / 2, 0), mat);
-    const tip = new THREE.Mesh(new THREE.ConeGeometry(0.22, 0.6, 10).translate(0, LENGTH - 0.3, 0), mat);
-    shaft.renderOrder = tip.renderOrder = 10; // drawn over the terrain, so it never hides in a wall
-    this.pointer.add(shaft, tip);
+    // (drawn over the terrain, so it never hides in a wall; each dot has its own colour, there from the start, so the
+    // pipeline compiled with the map is the one drawn)
+    const ball = new THREE.SphereGeometry(1, 12, 8);
+    this.halo = new THREE.InstancedMesh(ball, new THREE.MeshBasicMaterial({ color: 0x0a0705, transparent: true, opacity: 0.85, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), ARC);
+    this.arc = new THREE.InstancedMesh(ball, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), ARC);
+    for (let i = 0; i < ARC; i++) this.arc.setColorAt(i, this.c.setRGB(1, 1, 1));
+    this.head = new THREE.Mesh(new THREE.ConeGeometry(0.2, 0.5, 14).translate(0, 0.25, 0), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
+    this.ghost = new THREE.InstancedMesh(ball, new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.25, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), ARC);
+    // (the way's shadow: over the ground whatever is drawn there, so it always shows; and a thin stem from the way's
+    // end down to it: the gap between the two is its height)
+    this.shade = new THREE.InstancedMesh(new THREE.CircleGeometry(1, 14).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), ARC);
+    this.stem = new THREE.Mesh(new THREE.CylinderGeometry(0.03, 0.006, 1, 6).translate(0, -0.5, 0), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.22, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
+    this.shade.renderOrder = 7;
+    this.stem.renderOrder = 8;
+    this.halo.renderOrder = this.ghost.renderOrder = 9;
+    this.arc.renderOrder = this.head.renderOrder = 10;
+    this.halo.frustumCulled = this.arc.frustumCulled = this.ghost.frustumCulled = this.shade.frustumCulled = false;
+    this.pointer.add(this.shade, this.stem, this.ghost, this.halo, this.arc, this.head);
+    this.pointer.visible = false;
     scene.add(this.pointer);
 
     this.marker = new THREE.Mesh(
@@ -75,16 +118,30 @@ export class AimView {
     this.pointer.visible = this.marker.visible = this.dots.visible = this.ring.visible = this.start.visible = this.cross.visible = false;
   }
 
-  /** `bugPosition`: interpolated render position of the active bug. */
-  update(match: Match, bugPosition: THREE.Vector3, labelHeight: number, now: number, cameraDistance: number): void {
+  /** What the map's warm-up compiles: the guide, hidden until the player aims. */
+  warmables(): THREE.Object3D[] {
+    return [this.shade, this.stem, this.ghost, this.halo, this.arc, this.head];
+  }
+
+  /**
+   * `bugPosition`: interpolated render position of the active bug. `show`: the player aims or charges now (the guide
+   * comes; else it goes).
+   */
+  update(match: Match, bugPosition: THREE.Vector3, labelHeight: number, now: number, cameraDistance: number, show = true): void {
     const unit = match.activeUnit;
     const aiming = match.phase === 'aim' && unit.bug.alive && match.underground === null && match.inTunnel === null;
+    const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
+    this.last = now;
     // (a special attack has a view and a sight of its own)
     if (aiming && match.currentWeapon.sceneTicks > 0) {
       this.pointer.visible = this.marker.visible = false;
+      this.shown = 0;
       return;
     }
-    this.pointer.visible = aiming;
+    const want = aiming && show && match.currentWeapon.kind !== 'burrow' ? 1 : 0;
+    this.shown += (want - this.shown) * Math.min(1, dt * FADE);
+    if (!aiming) this.shown = 0;
+    this.pointer.visible = this.shown > 0.02;
     // (a burrow: where it goes, not which way it points; longer as it is charged)
     const burrow = aiming && match.currentWeapon.kind === 'burrow';
     this.dots.visible = this.ring.visible = this.start.visible = burrow;
@@ -96,13 +153,113 @@ export class AimView {
     // (near enough, it needs no mark)
     this.marker.visible = aiming && cameraDistance > 24;
     if (!aiming) return;
-
-    match.aimDirection(unit, this.dir);
-    this.v.set(this.dir[0], this.dir[1], this.dir[2]);
-    this.pointer.quaternion.setFromUnitVectors(AimView.UP, this.v);
-    this.pointer.position.copy(bugPosition).addScaledVector(this.v, unit.bug.species.radius * 0.6);
+    if (this.pointer.visible) this.showArc(match, bugPosition, now);
 
     this.marker.position.set(bugPosition.x, bugPosition.y + labelHeight + 1.4 + Math.sin(now / 180) * 0.25, bugPosition.z);
+  }
+
+  /** The guide: dots along the start of the shot's way, flowing out, and a head at its end. */
+  private showArc(match: Match, drawn: THREE.Vector3, now: number): void {
+    const u = match.activeUnit;
+    const w = match.currentWeapon;
+    match.aimDirection(u, this.dir);
+    const [dx, dy, dz] = this.dir;
+    const r = u.bug.species.radius;
+    // (what is thrown has a way that drops; anything else goes straight along the aim)
+    const thrown = w.maxSpeed > 0;
+    // (a weak shot's way is drawn as no weaker than a quarter: below that it would fold back onto the bug)
+    const power = match.charging ? Math.max(MIN_POWER, 0.25, match.power) : 1;
+    const out = r + 0.5;
+    const g = thrown ? GRAVITY * w.gravityFactor : 0;
+    const wx = thrown ? match.windX * w.windFactor : 0;
+    const wz = thrown ? match.windZ * w.windFactor : 0;
+    // (charging: the full shot's way stays, faint, so the player sees what more power would give)
+    this.ghost.visible = match.charging && thrown;
+    if (this.ghost.visible) {
+      aimArc(this.full, drawn.x + dx * out, drawn.y + dy * out, drawn.z + dz * out, dx, dy, dz, w.maxSpeed, g, wx, wz, LENGTH, ARC + 1);
+      for (let i = 0; i < ARC; i++) {
+        const size = DOT * 0.55 * (1 - 0.25 * (i / ARC)) * Math.min(1, i / 1.2) * this.shown;
+        this.m.makeScale(size, size, size).setPosition(this.full[i * 3], this.full[i * 3 + 1], this.full[i * 3 + 2]);
+        this.ghost.setMatrixAt(i, this.m);
+      }
+      this.ghost.instanceMatrix.needsUpdate = true;
+    }
+    // (the dots keep their distance: a shorter way has fewer of them)
+    // (aimed steeply, a shorter one: it stays in the picture, under the HUD at its top)
+    const steep = Math.min(1, Math.max(0, (dy - 0.8) / 0.15));
+    const long = (thrown ? Math.max(3, LENGTH * (0.45 + 0.55 * power)) : LENGTH * 0.8) * (1 - 0.24 * steep);
+    let n = Math.max(4, Math.min(ARC, Math.round(long / SPACING)));
+    aimArc(
+      this.way,
+      drawn.x + dx * out,
+      drawn.y + dy * out,
+      drawn.z + dz * out,
+      dx,
+      dy,
+      dz,
+      thrown ? w.maxSpeed * power : 0,
+      g,
+      wx,
+      wz,
+      long,
+      n + 1,
+    );
+    const p = this.way;
+    const flow = (now / 700) % 1;
+    // (a weak charge: no further than the top of its way; past it the dots would lie over one another on the screen)
+    const weak = match.charging && match.power < 0.4;
+    if (weak) {
+      let top = 1;
+      while (top < n && p[(top + 1) * 3 + 1] > p[top * 3 + 1]) top++;
+      n = Math.max(3, Math.min(n, top));
+    }
+    this.arc.count = this.halo.count = this.shade.count = n;
+    // (charging: lit up to the power, from warm yellow to hot; the rest dim. Else all plain)
+    const lit = match.charging ? match.power : -1;
+    for (let i = 0; i < n; i++) {
+      const a = i * 3;
+      const x = p[a] + (p[a + 3] - p[a]) * flow;
+      const y = p[a + 1] + (p[a + 4] - p[a + 1]) * flow;
+      const z = p[a + 2] + (p[a + 5] - p[a + 2]) * flow;
+      const k = (i + flow) / n;
+      // (charging, the whole of it is lit: it is the way of this very power; the full shot's is the ghost under it)
+      const size = (DOT * 0.6 + DOT * 0.4 * Math.min(1, (i + flow) / 3)) * (1 - 0.25 * k) * Math.min(1, (i + flow) / 1.2) * (lit < 0 ? 1 : weak ? 0.8 : 1.15) * this.shown;
+      this.m.makeScale(size, size, size).setPosition(x, y, z);
+      this.arc.setMatrixAt(i, this.m);
+      // (a dark rim round each)
+      this.m.makeScale(size * 1.32, size * 1.32, size * 1.32).setPosition(x, y, z);
+      this.halo.setMatrixAt(i, this.m);
+      // (charging: from amber to hot orange with the power; these are linear values of #ffc400 and #ff5a1f)
+      if (lit < 0) this.c.setRGB(1, 0.93, 0.8);
+      else this.c.setRGB(1, 0.5 - 0.4 * lit, 0.0 + 0.012 * lit);
+      this.arc.setColorAt(i, this.c);
+      // its shadow on the ground under it
+      const t = match.field.raycast(x, y, z, 0, -1, 0, 40);
+      // (wider than the dot over it, and none under the bug itself)
+      const flat = t >= 0 && (i + flow) * SPACING > 1 ? size * 1.9 : 0;
+      this.m.makeScale(flat, flat, flat).setPosition(x, y - (t >= 0 ? t : 0) + 0.05, z);
+      this.shade.setMatrixAt(i, this.m);
+    }
+    this.shade.instanceMatrix.needsUpdate = true;
+    this.arc.instanceMatrix.needsUpdate = this.halo.instanceMatrix.needsUpdate = true;
+    if (this.arc.instanceColor) this.arc.instanceColor.needsUpdate = true;
+    // its head, along the way's end
+    const e = n * 3;
+    this.at.set(p[e], p[e + 1], p[e + 2]);
+    // (the stem: from the way's end straight down to the ground)
+    const drop = match.field.raycast(p[e], p[e + 1], p[e + 2], 0, -1, 0, 40);
+    this.stem.visible = drop > 0.4;
+    this.stem.position.copy(this.at);
+    this.stem.scale.set(this.shown, Math.max(0.01, drop), this.shown);
+    // (faint, of the arc's own colour: a hint of its height, not a second guide)
+    (this.stem.material as THREE.MeshBasicMaterial).color.copy(lit < 0 ? this.c.setRGB(1, 0.93, 0.8) : this.c.setRGB(1, 0.5 - 0.4 * lit, 0.012 * lit));
+    this.v.set(p[e] - p[e - 3], p[e + 1] - p[e - 2], p[e + 2] - p[e - 1]).normalize();
+    this.head.position.copy(this.at);
+    this.head.quaternion.copy(this.q.setFromUnitVectors(AimView.UP, this.v));
+    // (no head on a weak charge: it would point down at the bug; at full power it beats)
+    const beat = lit >= 0.98 ? 1.25 + 0.2 * Math.sin(now / 55) : 1;
+    this.head.scale.setScalar(lit >= 0 && lit < 0.25 ? 0 : this.shown * 1.6 * beat);
+    (this.head.material as THREE.MeshBasicMaterial).color.copy(lit < 0 ? this.c.setRGB(1, 0.93, 0.8) : this.c.setRGB(1, 0.5 - 0.4 * lit, 0.012 * lit));
   }
 
   private showBurrow(match: Match, now: number, drawn: THREE.Vector3): void {

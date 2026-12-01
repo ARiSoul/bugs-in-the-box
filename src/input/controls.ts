@@ -50,6 +50,7 @@ export function keepKeysIn(settings: { get<T>(name: string): T | undefined; set(
  *   shift        run (held with W / S)      space          jump
  *   ↑ / ↓        aim higher / lower         Q (hold)       charge, release to fire
  *   1–0          pick a weapon              right drag     turn the view; the bug turns with it
+ *   left button  held on the map: aim with the mouse (it fires nothing)   right click   call a charge off
  *
  * The keys can be changed (`rebind`, saved in the browser). On-screen buttons (elements with
  * `data-action`) press the same actions, so mouse and touch play the same game.
@@ -211,6 +212,17 @@ export class Controls {
   }
   private firing = 0;
 
+  /** Call off the shot being charged, on the next tick. */
+  cancel(): void {
+    this.cancelled = true;
+  }
+  private cancelled = false;
+
+  /** An aim key is held right now. */
+  get aimsNow(): boolean {
+    return this.any('aimUp') || this.any('aimDown');
+  }
+
   /** -1, 0 or +1: the walk keys held right now. */
   get moveHeld(): -1 | 0 | 1 {
     return this.any('forward') ? 1 : this.any('back') ? -1 : 0;
@@ -257,6 +269,8 @@ export class Controls {
     this.faceZ = 0;
     this.out.pitch = this.pitch;
     this.pitch = 0;
+    this.out.cancel = this.cancelled || undefined;
+    this.cancelled = false;
     this.out.mark = this.marked;
     this.marked = null;
     this.out.item = this.item;

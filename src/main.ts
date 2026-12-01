@@ -48,6 +48,7 @@ import { ProjectileViews } from './render/projectiles';
 import { BurrowViews } from './render/burrows';
 import { BUILT, COLLIDER, MATERIAL_RGB } from './terrain/materials';
 import { castLess, dress, type Face } from './render/gpu/heroDress';
+import { keyName } from './input/controls';
 import { LiftBlock } from './render/liftBlock';
 import { LiftView } from './render/liftView';
 import { ITEM_LOOKS } from './render/gpu/itemLooks';
@@ -314,7 +315,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -860,6 +861,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         for (let k = 0; k <= 4; k++) ground.dropLoose(e.x1 + ((e.x2 - e.x1) * k) / 4, e.y1 + ((e.y2 - e.y1) * k) / 4, e.z1 + ((e.z2 - e.z1) * k) / 4, e.radius + 2);
         break;
       case 'turn':
+        aimUsed = false;
         chasePending = true;
         deathFocus = -1;
         hit.on = false;
@@ -876,6 +878,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         bowPending = match.currentWeapon.kind === 'arrow';
         break;
       case 'fire':
+        if (aimUsed && !notMine()) aimShots++;
         // (a gale's view, set as it went out, is kept)
         if (match.currentWeapon.kind !== 'gale') hit.on = false;
         if (match.currentWeapon.kind === 'arrow') bow.onFire();
@@ -1801,9 +1804,26 @@ canvas.addEventListener('pointerdown', (e) => {
     } else if (placing.shown && placing.shown.why !== '') texts.spawn(placing.shown.why, 0xff8a6a, at.set(placing.shown.place[0], placing.shown.place[1] + 2, placing.shown.place[2]));
   }
   if (e.button === 2) {
+    // (a charge is called off with it: nothing is fired)
+    if (!notMine() && match.charging) controls.cancel();
     orbiting = true;
     rightFrom.x = e.clientX;
     rightFrom.y = e.clientY;
+  }
+  // (the left button on the map: aim with the mouse while it is held; the pointer is kept, and hidden)
+  if (e.button === 0 && !e.shiftKey && aimsFree()) {
+    aimHeld = true;
+    aimUsed = true;
+    aimDownAt = performance.now();
+    aimMoved = 0;
+    canvas.style.cursor = 'none';
+    try {
+      canvas.setPointerCapture(e.pointerId);
+      // (the mouse is taken while it is held, so the aim does not stop at the screen's edge)
+      void (canvas.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => undefined);
+    } catch {
+      // (no capture or lock: the aim still follows the mouse over the map)
+    }
   }
 });
 /** Where the right button went down: let go there, it drops what is being placed. */
@@ -1819,6 +1839,44 @@ window.addEventListener('pointerup', (e) => {
 });
 /** In a stance the mouse aims (the right button held): turns the bug and raises its aim. */
 const SIGHT_SPEED = 0.0022;
+/**
+ * Outside a stance the left button aims: held on the map, the mouse turns the bug and raises its aim, and the guide
+ * shows. Letting go fires nothing: the shot is the fire key's.
+ */
+let aimHeld = false;
+/** Seconds the guide stays after the player stops aiming. */
+const AIM_LINGER = 0.7;
+let aimShow = 0;
+/** How far the view is round at the bug's shoulder (0..1), and what it was before, to put back after the frame. */
+let shoulder = 0;
+const shoulderFrom = new THREE.Vector3();
+const shoulderQuat = new THREE.Quaternion();
+const shoulderArm = new THREE.Vector3();
+const SHOULDER_TURN = 0.6;
+const SHOULDER_RISE = 0.24;
+/** It also draws back by this much, so the whole guide is under the HUD at the top. */
+const SHOULDER_BACK = 0.16;
+/** The left button may aim now: this player's own aim, with a weapon that is aimed, and nothing else that takes the click. */
+const aimsFree = (): boolean => !notMine() && !debugCamera && !menus.setup && !menus.over && !reading.on && match.phase === 'aim' && !match.stance && !match.going && match.activeUnit.bug.alive && !marking() && !flockAims() && !places();
+/** This turn's aim was set with the mouse; shots fired after aiming so (the hint goes after two). */
+let aimUsed = false;
+let aimShots = 0;
+let aimDownAt = 0;
+let aimMoved = 0;
+/** Seconds the keys' hint flashes (a click that expected a shot). */
+let aimFlash = 0;
+const endAim = (): void => {
+  aimHeld = false;
+  canvas.style.cursor = '';
+  if (document.pointerLockElement === canvas) document.exitPointerLock();
+};
+window.addEventListener('pointerup', (e) => {
+  if (e.button !== 0 || !aimHeld) return;
+  // (a short click with no drag: the player expected a shot; the keys are pointed out)
+  if (performance.now() - aimDownAt < 180 && aimMoved < 4) aimFlash = 0.5;
+  endAim();
+});
+window.addEventListener('blur', endAim);
 /** Where the pointer is, for the spot it marks. */
 const pointer = { clientX: -1, clientY: -1 };
 /** The pointer is on the cards, not on the map. */
@@ -1859,7 +1917,10 @@ canvas.addEventListener('pointermove', (e) => {
     swarmAim.hold = SWARM_HOLD;
     return;
   }
-  if (notMine() || !match.stance || match.phase !== 'aim' || (e.buttons & 3) === 0) return;
+  // (in a stance either button aims; outside one, the left button held)
+  if (aimHeld && (!aimsFree() || (e.buttons & 1) === 0)) endAim();
+  if (aimHeld) aimMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
+  if (notMine() || match.phase !== 'aim' || (match.stance ? (e.buttons & 3) === 0 : !aimHeld)) return;
   const slow = SIGHT_SPEED * (match.charging ? 0.6 : 1);
   const b = match.activeUnit.bug;
   const a = -e.movementX * slow;
@@ -2361,7 +2422,23 @@ function frame(now: number): void {
   buildViews.update(match, bugViews.map((v) => v.view), !notMine() && !debugCamera && !inMenu && !menus.over ? placing : null, scaled, now / 1000);
   webViews.update(match, ground, (i, out) => out.copy(bugViews[i].view.root.position), now);
   const active = bugViews[match.active];
-  aim.update(match, active.view.root.position, active.height, now, stage.camera.position.distanceTo(active.view.root.position));
+  // (the guide shows while the player aims: the aim button held, the aim keys, or a charge; and a moment after)
+  if (aimHeld || match.charging || controls.aimsNow) aimShow = AIM_LINGER;
+  else aimShow = Math.max(0, aimShow - dt);
+  aimFlash = Math.max(0, aimFlash - dt);
+  {
+    const fire = keyName(controls.keysOf('fire')[0]);
+    hud.aimHint = notMine()
+      ? ''
+      : match.charging
+        ? `<kbd>${fire}</kbd>let go: fire<kbd>RMB</kbd>cancel`
+        : aimShots < 2 || aimFlash > 0
+          ? `<span class="${aimFlash > 0 ? 'flash' : aimShots === 0 ? 'first' : ''}"><kbd>LMB</kbd>hold: aim<kbd>${fire}</kbd>hold: charge</span>`
+          : '';
+  }
+  // (while it aims the view goes a little round to its side and up, so the way's height shows; back when it stops)
+  shoulder += ((aimShow > 0 && !inScene() && !debugCamera && !notMine() && match.phase === 'aim' && !match.stance ? 1 : 0) - shoulder) * Math.min(1, dt * 7);
+  aim.update(match, active.view.root.position, active.height, now, stage.camera.position.distanceTo(active.view.root.position), aimShow > 0);
   // (the other player's aim, online, is theirs: this side sees the bug turn, and the shot)
   if (watching()) aim.hide();
   // (a gale being aimed: the cone it would sweep, from the bug as it is drawn)
@@ -2413,7 +2490,7 @@ function frame(now: number): void {
     if (chasePending && match.phase === 'aim' && !inScene()) {
       chasePending = false;
       follow.chase(terrain, active.view.root.position, b.fx, b.fz, 0.9);
-    } else if (chaseUnit === match.active && match.phase === 'aim' && !follow.gliding && !faced && !viewTurns && !inScene()) {
+    } else if (chaseUnit === match.active && match.phase === 'aim' && !follow.gliding && (!faced || aimHeld) && !viewTurns && !inScene()) {
       // (when the view turned the bug, the view is already where it should be)
       let d = yaw - chaseYaw;
       if (d > Math.PI) d -= Math.PI * 2;
@@ -2567,7 +2644,24 @@ function frame(now: number): void {
     stage.camera.position.z += (Math.random() - 0.5) * k;
     shake = Math.max(0, shake - dt);
   }
+  if (shoulder > 0.002) {
+    // (for this frame's picture only: the game's camera stays where the player has it)
+    shoulderFrom.copy(stage.camera.position);
+    shoulderQuat.copy(stage.camera.quaternion);
+    const tg = stage.controls.target;
+    shoulderArm.copy(stage.camera.position).sub(tg);
+    const far = shoulderArm.length();
+    shoulderArm.applyAxisAngle(THREE.Object3D.DEFAULT_UP, -SHOULDER_TURN * shoulder);
+    shoulderArm.multiplyScalar(1 + SHOULDER_BACK * shoulder);
+    shoulderArm.y += far * SHOULDER_RISE * shoulder;
+    stage.camera.position.copy(tg).add(shoulderArm);
+    stage.camera.lookAt(tg);
+  }
   stage.render(renderSeconds(now), renderStep(dt));
+  if (shoulder > 0.002) {
+    stage.camera.position.copy(shoulderFrom);
+    stage.camera.quaternion.copy(shoulderQuat);
+  }
   perf?.record(interval);
   if (now - lastFps > 500) {
     hud.setFrames(frameMs, Math.min(frameCount, frameMs.length));

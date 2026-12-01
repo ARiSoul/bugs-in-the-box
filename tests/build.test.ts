@@ -493,3 +493,62 @@ describe('titan lift', () => {
     expect(m.units[1].bug.health).toBeLessThanOrEqual(h);
   });
 });
+
+describe('aiming with the mouse', () => {
+  it('raises and lowers the aim outside a stance too, by no more than a tick may', () => {
+    const t = plain();
+    const m = new Match(t, [{ name: 'A', species: ANT, color: 0, size: 1 }, { name: 'B', species: ANT, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
+    even(m);
+    m.units[0].bug.drop(t, 20, 32);
+    m.units[1].bug.drop(t, 40, 32);
+    run(m, 60);
+    const u = m.activeUnit;
+    expect(m.phase).toBe('aim');
+    expect(m.stance).toBe(false);
+    const before = Math.atan2(u.aimV, u.aimH);
+    run(m, 1, { pitch: 0.03 });
+    const up = Math.atan2(u.aimV, u.aimH);
+    expect(up - before).toBeCloseTo(0.03, 3);
+    // (more than a tick may turn is cut to that)
+    run(m, 1, { pitch: -1 });
+    expect(up - Math.atan2(u.aimV, u.aimH)).toBeCloseTo(0.06, 3);
+    // (no pitch: the aim stays)
+    const still = Math.atan2(u.aimV, u.aimH);
+    run(m, 5);
+    expect(Math.atan2(u.aimV, u.aimH)).toBe(still);
+  });
+});
+
+describe('calling a shot off', () => {
+  it('ends the charge with nothing fired and nothing spent, and the fire key held starts no new one', () => {
+    const t = plain();
+    const m = new Match(t, [{ name: 'A', species: ANT, color: 0, size: 1 }, { name: 'B', species: ANT, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
+    even(m);
+    m.units[0].bug.drop(t, 20, 32);
+    m.units[1].bug.drop(t, 40, 32);
+    run(m, 60);
+    const who = m.active;
+    run(m, 10, { fire: true });
+    expect(m.charging).toBe(true);
+    expect(m.power).toBeGreaterThan(0);
+    const events = run(m, 1, { fire: true, cancel: true });
+    expect(m.charging).toBe(false);
+    expect(m.power).toBe(0);
+    expect(events.some((e) => e.type === 'fire')).toBe(false);
+    // (still held: no new charge; the turn is still this bug's)
+    run(m, 20, { fire: true });
+    expect(m.charging).toBe(false);
+    expect(m.phase).toBe('aim');
+    expect(m.active).toBe(who);
+    expect(m.projectiles.length).toBe(0);
+    // (let go and pressed again: it charges)
+    run(m, 2);
+    run(m, 3, { fire: true });
+    expect(m.charging).toBe(true);
+    // (a cancel with no charge does nothing)
+    run(m, 30);
+    const before = m.phase;
+    run(m, 1, { cancel: true });
+    expect(m.phase).toBe(before);
+  });
+});

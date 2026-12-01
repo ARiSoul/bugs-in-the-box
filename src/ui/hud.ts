@@ -102,6 +102,8 @@ export class Hud {
   private readonly flock = document.createElement('div');
   private readonly power = make('power', '<u></u><s></s>');
   private readonly aim = make('aim');
+  /** The buttons that aim and fire, as chips (HTML; '': none), set by the owner each frame. */
+  aimHint = '';
   private teams: TeamView[] = [];
   private cards: { root: HTMLButtonElement; key: HTMLElement; index: number }[] = [];
   /** The quick slots and the inventory (set by the game). */
@@ -426,6 +428,8 @@ export class Hud {
     if (aim && match.phase === 'aim' && !match.stance && match.chargeCap(u) < 1) aim = `<b>held in honey</b> walk or jump to pull free · shots charge to ${Math.round(match.chargeCap(u) * 100)}% · ${aim}`;
     if (aim && match.currentWeapon.start !== undefined && !match.currentWeapon.alone && !match.inTunnel) aim = match.going ? `<b>${match.currentWeapon.name}</b> on its way` : `<b>${match.currentWeapon.name}</b> ${match.currentWeapon.kind === 'bridge' ? 'click its near end, then its far one' : match.currentWeapon.kind === 'shelter' ? 'click where it goes to hide' : 'click where it stands · wheel turns it'} · right click drops it · fire key: right here`;
     if (aim && match.built && (match.currentWeapon.kind === 'wall' || match.currentWeapon.kind === 'bridge')) aim += ' · once a turn';
+    // (which buttons aim and fire, till the player has used them; and how to call a shot off while it charges)
+    if (aim && this.aimHint && match.phase === 'aim' && !match.stance && !match.inTunnel && !match.going && match.currentWeapon.start === undefined && match.currentWeapon.kind !== 'burrow') aim += ` <span class="keys">${this.aimHint}</span>`;
     this.showFlock(match, computer);
     this.set('aim', () => (this.aim.innerHTML = aim), aim);
 
