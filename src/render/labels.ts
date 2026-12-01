@@ -110,7 +110,7 @@ export class UnitLabel {
 const SNAP = new THREE.Vector3();
 /** The minimap's corner, about (its right edge and its foot, -1..1 across and up the picture). */
 const MAP_RIGHT = -0.74;
-const MAP_BOTTOM = 0.45;
+const MAP_BOTTOM = 0.36;
 /** The foot of the HUD's strip at the top, in the picture's height (-1..1). */
 const STRIP = 0.85;
 

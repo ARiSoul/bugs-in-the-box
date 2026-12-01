@@ -315,16 +315,13 @@ function swingView3(dt: number): void {
   // (landed: a little over it, so it and the ground it is on sit in the lower part of the picture)
   else if (grounded) swingAim.lerp(at.copy(spider).setY(spider.y + 1.6), 1 - Math.exp(-dt * 8));
   else swingAim.lerp(spider, 1 - Math.exp(-dt * 5));
-  // (the one it bit, while it flies: between the two, so both stay in the picture)
+  // (the one it bit, till the view ends: between the two, so both stay in the picture)
   const victim = swingVictim >= 0 ? match.units[swingVictim].bug : null;
-  if (victim && victim.alive && (!victim.grounded || !grounded)) swingAim.lerp(at.copy(bugViews[swingVictim].view.root.position), 0.5 * (1 - Math.exp(-dt * 6)));
+  if (victim && victim.alive) swingAim.lerp(at.copy(bugViews[swingVictim].view.root.position), 0.5 * (1 - Math.exp(-dt * 6)));
   // (down, and hidden from where the view is: the way round is chosen again, once)
   if (grounded && !swingLanded && !(match.swing && !match.swing.free)) {
     swingLanded = true;
-    const c = stage.camera.position;
-    const d = at2.copy(spider).sub(c);
-    const l = d.length();
-    if (terrain.raycast(c.x, c.y, c.z, d.x / l, d.y / l, d.z / l, l - 1.5) >= 0) {
+    if (swingBlocked(stage.camera.position, spider)) {
       swingHold.copy(spider);
       swingRope = 6;
       swingEyeSet = false;
@@ -380,6 +377,16 @@ function swingView3(dt: number): void {
   // (and not through it on the way there)
   const c = stage.camera.position;
   if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(swingCam, far);
+}
+
+/** Whether the map stands between the view at `c` and the bug at `p` (its middle or its top). */
+function swingBlocked(c: THREE.Vector3, p: THREE.Vector3): boolean {
+  for (const lift of [0, 0.9]) {
+    const d = at2.set(p.x - c.x, p.y + lift - c.y, p.z - c.z);
+    const l = d.length();
+    if (l > 2 && terrain.raycast(c.x, c.y, c.z, d.x / l, d.y / l, d.z / l, l - 1.2) < 0) return false;
+  }
+  return true;
 }
 
 /** A camera shake left (s): an ant breaking out of the ground. */
@@ -1138,6 +1145,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
         swingHold.set(e.x, e.y, e.z);
         swingRope = match.swing?.target ?? Math.max(4, e.y - b.y);
         swingEyeSet = false;
+        // (the thread goes taut: a jolt)
+        shake = Math.max(shake, 0.12);
         swingVictim = -1;
         swingLanded = false;
         break;
@@ -2561,6 +2570,8 @@ function frame(now: number): void {
     const view = bugViews[match.active].view;
     hangBlend = hang && u.bug.alive ? Math.min(1, hangBlend + scaled / 0.15) : Math.max(0, hangBlend - scaled / 0.25);
     view.splay = hangBlend;
+    // (in the swing's view, a faint glow on it: its red holds in a dark map)
+    if (swingWay !== null && match.tick < swingUntil && u.bug.alive) view.flash = Math.max(view.flash, 0.05);
     if (hang && u.bug.alive && swingWay) {
       // (it hangs from its spinnerets: its body along the thread, its head away from where it holds, its belly the way it swings)
       hangF.copy(hang).negate();
@@ -2794,7 +2805,10 @@ function frame(now: number): void {
     // (a bug under the ground is always seen through it: what is drawn over a broken roof hides it too)
     const underGround = match.underground !== null || match.inTunnel !== null;
     // (and round the bug itself there, not round where the view looks)
-    seeThrough.update(underGround ? active.view.root.position : t, lookAhead, up, playing && (follow.hides(terrain) || aheadHidden || underGround), dt, underGround);
+    // (a Silk Swing's view, with the spider behind something: seen through it, round the spider)
+    const sp = active.view.root.position;
+    const swingHides = swingWay !== null && match.tick < swingUntil && !debugCamera && !inMenu && match.activeUnit.bug.alive && swingBlocked(c, sp);
+    seeThrough.update(underGround || swingHides ? sp : t, lookAhead, up, (playing && (follow.hides(terrain) || aheadHidden || underGround)) || swingHides, dt, underGround);
   }
   wasSpecial = inScene() !== null;
   bowState.active = bow.camera.active;
@@ -2976,7 +2990,7 @@ function placeLabels(): void {
     const seen = dist * (Math.tan((stage.camera.fov * Math.PI) / 360) / LENS);
     v.face.near(seen < 60, seen);
     // (a Silk Swing's bite: the spider's own name is hidden a moment, so the one it bit reads)
-    const bitNow = swingBitAt >= 0 && i === match.active && lastFrame - swingBitAt < 1200;
+    const bitNow = swingBitAt >= 0 && i === match.active && lastFrame - swingBitAt < 1200 && !u.bug.grounded;
     v.label.update(v.view.root.position, v.height * v.view.root.scale.y, u.bug.health, u.bug.alive && !bitNow, dist, u.bug.alive && occluded(v.view.root.position, dist), i === match.active);
     // (its own name is in the way of what it points at)
     if (i === match.active && (antColumn.camera.active || flock.camera.active)) v.label.sprite.visible = false;
