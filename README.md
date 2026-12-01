@@ -9,7 +9,7 @@ Turn-based 3D artillery game in the browser. Bugs (ants, spiders, cockroaches, b
 - **Six maps** (Tower Case, Studio Monitor, Mini Fridge, Microwave, Desk, Car Dashboard), each with its own look, sound and music. The same seed gives the same map and the same match.
 - **Four species**, each with its own trait, defences and special attacks:
   - **Ants**: Burrow (a tunnel under the ground); specials Ant Column and Titan Lift.
-  - **Spiders**: Web Shot and a thread to hang by; special Web Bow.
+  - **Spiders**: Web Shot and a thread to hang by; specials Web Bow and Silk Swing (a thread shot up to a ceiling or a ledge: the spider swings on it, reeled in or out, leaned aside and let go, and bites the first enemy it comes to, the harder the faster).
   - **Cockroaches**: Hard Shell (outlives one blow); specials Blackout Swarm and Wing Storm.
   - **Bees**: they fly; specials Queen's Flight and Honey Fall (a comb dropped on a marked spot, carried by the wind as it falls: its honey holds the enemies; the bees' own fire hardens it into caramel round them, and they skip a turn; the others' fire burns it away).
 - **Every bug has 100 health.** What tells the species apart is how hard each is to hurt (its toughness), its speed and its jump.

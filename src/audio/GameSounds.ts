@@ -295,6 +295,21 @@ export class GameSounds {
         engine.play('impact', { at, rate: 1.1, level: 0.8 });
         break;
       }
+      case 'swing':
+        engine.play('thread', { at: match.units[e.unit].bug, rate: 1.25, level: 1.4 });
+        engine.play('spit', { at: match.units[e.unit].bug, rate: 1.1, level: 0.8 });
+        engine.play('lob', { at: match.units[e.unit].bug, rate: 1.3, level: 0.7 });
+        break;
+      case 'swingEnd':
+        if (e.why !== 'landed') engine.play('thread', { at: match.units[e.unit].bug, rate: e.why === 'cut' ? 0.55 : 2, level: 0.8 });
+        break;
+      case 'swingHit': {
+        // (it comes in fast, jaws first)
+        const at = match.units[e.target].bug;
+        engine.play('bite', { at, rate: 0.75, level: 1.4 });
+        engine.play('impact', { at, rate: 0.9 + Math.min(0.5, e.speed / 60), level: 0.7 + Math.min(0.6, e.speed / 40) });
+        break;
+      }
       case 'dragline':
         engine.play('thread', { at: match.units[e.unit].bug, rate: 1.6, level: 1.2 });
         engine.play('spit', { at: match.units[e.unit].bug, rate: 1.4, level: 0.6 });

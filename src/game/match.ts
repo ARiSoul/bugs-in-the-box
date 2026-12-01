@@ -256,6 +256,12 @@ export type MatchEvent =
   /** A hunter leapt at an enemy; it landed on it (hit) or not. */
   | { type: 'pounce'; unit: number; target: number }
   | { type: 'pounceHit'; unit: number; target: number }
+  /** A Silk Swing's thread shot up: where it holds. */
+  | { type: 'swing'; unit: number; x: number; y: number; z: number }
+  /** A swing's bite: whom, how fast the spider went, what it took. */
+  | { type: 'swingHit'; unit: number; target: number; speed: number; amount: number }
+  /** A swing's thread let go of (by the player, or its time ran out), cut (where it held was blown away), or the spider landed on it. */
+  | { type: 'swingEnd'; unit: number; why: 'let go' | 'cut' | 'landed' }
   /** A thread shot to a spot: the bug pulls itself there. */
   | { type: 'dragline'; unit: number; x: number; y: number; z: number }
   /** A scuttler lies on its back (on), or gets up (off). */
@@ -451,6 +457,112 @@ const CARAMEL_ROOM = 0.3;
 /** Caramel settles on the ground found this far under its honey at most (in the crater of the fire that hardens it). */
 const CARAMEL_SEAT = 8;
 
+/** How much of a swing's bite its speed brings: 0 at SWING_SLOW and below, 1 at SWING_FAST and above. */
+export function swingHarm(speed: number): number {
+  return speed <= SWING_SLOW ? 0 : speed >= SWING_FAST ? 1 : (speed - SWING_SLOW) / (SWING_FAST - SWING_SLOW);
+}
+
+/** A Silk Swing from `b` (unit `unit`), its thread held at `at`: it is yanked off its feet, a little along the level of its aim. */
+export function startSwing(b: Bug, unit: number, at: readonly number[], field: TerrainField): Swing {
+  const dx = at[0] - b.x;
+  const dy = at[1] - b.y;
+  const dz = at[2] - b.z;
+  const d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+  // (the ground under where it holds, if any is near enough)
+  const down = field.raycast(at[0], at[1] - 1, at[2], 0, -1, 0, d + 20);
+  const low = down >= 0 ? down + 1 - SWING_SKIM : dy - SWING_CLEAR;
+  const target = Math.max(SWING_SHORTEST, Math.min(d - SWING_LEAST_YANK, low));
+  const h = Math.sqrt(dx * dx + dz * dz);
+  b.grounded = false;
+  b.thread = false;
+  b.flying = false;
+  b.vx = h > 1e-3 ? (dx / h) * SWING_KICK : 0;
+  b.vy = 0;
+  b.vz = h > 1e-3 ? (dz / h) * SWING_KICK : 0;
+  return { unit, x: at[0], y: at[1], z: at[2], rope: d, target, longest: d, ticks: SWING_TICKS, free: false, went: 0, speed: 0 };
+}
+
+/**
+ * A tick on its thread, before the bug's own step: the thread reeled in (`move` 1) or let out (-1), drawn to that
+ * fast; the bug leaned aside (`turn`), across the way it goes; then where gravity takes it, held at the thread's length
+ * (a weight on a rod), as its speed. Its speed is kept in `s.speed`.
+ */
+export function pullSwing(b: Bug, s: Swing, move: number, turn: number, gravity: number): void {
+  s.target -= move * SWING_REEL * DT;
+  if (s.target < SWING_SHORTEST) s.target = SWING_SHORTEST;
+  if (s.target > s.longest) s.target = s.longest;
+  const k = SWING_YANK * DT;
+  s.rope = s.rope > s.target + k ? s.rope - k : s.rope < s.target - k ? s.rope + k : s.target;
+  let vx = b.vx;
+  let vy = b.vy - gravity * DT;
+  let vz = b.vz;
+  const hl = Math.sqrt(vx * vx + vz * vz);
+  if (turn !== 0 && hl > 0.5) {
+    const a = -turn * SWING_LEAN * DT;
+    const sx = -vz / hl;
+    const sz = vx / hl;
+    vx += sx * a;
+    vz += sz * a;
+  }
+  let px = b.x + vx * DT - s.x;
+  let py = b.y + vy * DT - s.y;
+  let pz = b.z + vz * DT - s.z;
+  const l = Math.sqrt(px * px + py * py + pz * pz);
+  if (l > 1e-6) {
+    px *= s.rope / l;
+    py *= s.rope / l;
+    pz *= s.rope / l;
+  }
+  vx = (s.x + px - b.x) / DT;
+  vy = (s.y + py - b.y) / DT;
+  vz = (s.z + pz - b.z) / DT;
+  let v = Math.sqrt(vx * vx + vy * vy + vz * vz);
+  if (v > SWING_TOP) {
+    vx *= SWING_TOP / v;
+    vy *= SWING_TOP / v;
+    vz *= SWING_TOP / v;
+    v = SWING_TOP;
+  }
+  // (its own step takes gravity off again)
+  b.vx = vx;
+  b.vy = vy + gravity * DT;
+  b.vz = vz;
+  b.grounded = false;
+  b.thread = false;
+  b.flying = false;
+  s.speed = v;
+}
+
+/** What a swing's bite at `speed` takes, of a weapon that takes `damage` at full speed. */
+export function swingDamage(damage: number, speed: number): number {
+  return damage * (SWING_LEAST + (1 - SWING_LEAST) * swingHarm(speed));
+}
+
+/** How near (beyond both bodies) a swinging spider bites. */
+export const SWING_BITE = 0.6;
+
+/** A spider on its Silk Swing. */
+export interface Swing {
+  readonly unit: number;
+  /** Where its thread holds. */
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  /** How long its thread is, and what it is drawn to (the player reels it in or out). */
+  rope: number;
+  target: number;
+  /** The longest the player may let it out. */
+  readonly longest: number;
+  /** Ticks left on the thread; then, let go of, ticks it may still fly. */
+  ticks: number;
+  /** Let go of: it flies on (and still bites). */
+  free: boolean;
+  /** Ticks since it set out. */
+  went: number;
+  /** How fast it goes (units/s). */
+  speed: number;
+}
+
 /** How long the bugs a gale threw are looked at, once its front has passed, before the turn goes on. */
 const GALE_LINGER = Math.round(1.5 * TICK_RATE);
 /** A gale lifts what it throws (so it clears what lies low before it): this much up, against its way. */
@@ -485,6 +597,37 @@ const NONE: readonly Tag[] = [];
 const SWARMING: readonly Tag[] = ['swarm'];
 const GALE_TAGS: readonly Tag[] = ['air'];
 const GRIP_TAGS: readonly Tag[] = ['alive'];
+const SWING_TAGS: readonly Tag[] = ['alive'];
+/** A Silk Swing's thread holds only this much above the spider, at least. */
+export const SWING_RISE = 4;
+/**
+ * Yanked up: the thread is drawn in till the lowest of its swing comes this far (its middle) over the ground under where
+ * it holds, so it sweeps across whoever stands there; with no ground under it, this far over where the spider stood. It
+ * is drawn in by SWING_YANK at least, so it is off its feet.
+ */
+const SWING_SKIM = 2;
+const SWING_CLEAR = 1.5;
+const SWING_LEAST_YANK = 2;
+/** How fast its thread is drawn in as it is yanked up, and reeled in or out by the player (units/s). */
+const SWING_YANK = 30;
+const SWING_REEL = 7;
+/** Its thread is never shorter than this. */
+const SWING_SHORTEST = 3;
+/** The push it sets out with, along its aim on the level (units/s), so it swings even under where it holds. */
+const SWING_KICK = 7;
+/** How hard the player leans it aside (units/s²). */
+const SWING_LEAN = 14;
+/** The fastest it goes (units/s). */
+const SWING_TOP = 36;
+/** How long it may swing before it lets go by itself, and how long it may still fly after (ticks). */
+export const SWING_TICKS = 6 * TICK_RATE;
+const SWING_FLY = 4 * TICK_RATE;
+/** Its bite: 40% of the damage at SWING_SLOW and below, all of it at SWING_FAST and above (units/s). */
+export const SWING_SLOW = 8;
+export const SWING_FAST = 24;
+const SWING_LEAST = 0.4;
+/** How long its bite, or where it lands, is looked at before the turn goes on. */
+const SWING_LINGER = Math.round(1.6 * TICK_RATE);
 /** How fast a spider is drawn along its dragline (units/s). */
 const REEL_SPEED = 26;
 /** A glide: how fast it rises as it sets out, how much of gravity still pulls it, how fast it sinks at most (units/s). */
@@ -591,6 +734,8 @@ export class Match {
   readonly alarmed = new Map<number, number>();
   /** A flyer gliding (null: none): its way (level, unit), how many ticks it may still glide. */
   gliding: { unit: number; dx: number; dz: number; ticks: number } | null = null;
+  /** A spider on a Silk Swing (null: none). */
+  swing: Swing | null = null;
   /** A spider pulling itself along its dragline (null: none). */
   reeling: { unit: number; x: number; y: number; z: number; ticks: number; went: number } | null = null;
   /** Enemies marked by scent: by which team, for how many more turns (of any team). */
@@ -902,6 +1047,7 @@ export class Match {
       else if (this.brood) this.broodTick(this.brood, unit);
       else if (this.comb) this.combTick(this.comb, unit);
       else if (this.flock) this.flockTick(this.flock, unit, input);
+      else if (this.swing) this.swingTick(this.swing, input, fireDown);
       else if (this.lingerTicks > 0) {
         // (a special attack's hit is looked at first; then the shooter may walk away)
         if (--this.lingerTicks === 0) this.retreatTicks = this.ticks(RULE.retreat);
@@ -1145,6 +1291,10 @@ export class Match {
       this.events.push({ type: 'noRoom', unit: unit.id, why: unit.web >= 0 ? 'held: it cannot leap' : 'no enemy to leap at the way it faces' });
       return IDLE;
     }
+    if (fireDown && w.kind === 'swing' && !this.swingAt(unit, w)) {
+      this.events.push({ type: 'noRoom', unit: unit.id, why: this.swingWhy(unit, w) });
+      return IDLE;
+    }
     if (fireDown && w.kind === 'melee' && !this.gripTarget(unit, w)) {
       this.events.push({ type: 'noRoom', unit: unit.id, why: 'no enemy right before it' });
       return IDLE;
@@ -1152,7 +1302,7 @@ export class Match {
     if (fireDown && unit.bug.grounded) {
       if (w.kind === 'wall' || w.kind === 'bridge') this.build(unit, w);
       else if (w.kind === 'shelter') this.shelter(unit, w);
-      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || w.kind === 'melee' || w.kind === 'pounce' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
+      else if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'flock' || w.kind === 'gale' || w.kind === 'swing' || w.kind === 'melee' || w.kind === 'pounce' || (marked(w) && this.mark && (w.kind !== 'comb' || this.combLanding(this.mark)))) this.fire(unit, w);
       else if (!marked(w)) {
         this.charging = true;
         this.power = 0;
@@ -2054,6 +2204,7 @@ export class Match {
       this.grip(unit, w);
       this.lingerTicks = GRIP_LINGER;
     } else if (w.kind === 'pounce') this.lingerTicks = this.leap(unit, w) + GRIP_LINGER;
+    else if (w.kind === 'swing') this.setSwinging(unit, w);
     else this.projectiles.push(this.makeProjectile(unit, w, this.power));
     this.phase = 'flight';
     this.retreatTicks = w.sceneTicks > 0 ? 0 : this.ticks(RULE.retreat);
@@ -2529,6 +2680,116 @@ export class Match {
     b.vx = dx * v * 1.12;
     b.vy = dy * v + this.physics.gravity * DT;
     b.vz = dz * v * 1.12;
+  }
+
+  /** Where a Silk Swing of `u`'s would hold: what its aim points at, within its reach, high enough above it (null: nowhere). */
+  swingAt(u: Unit, w: Weapon): [number, number, number] | null {
+    const b = u.bug;
+    if (u.web >= 0 || !b.alive) return null;
+    const [dx, dy, dz] = this.aimDirection(u, aimed);
+    const t = this.field.raycast(b.x, b.y, b.z, dx, dy, dz, w.reach);
+    if (t < b.species.radius + 1.5 || dy * t < SWING_RISE) return null;
+    return [b.x + dx * t, b.y + dy * t, b.z + dz * t];
+  }
+
+  /** Why a Silk Swing of `u`'s would hold nowhere, in a few words. */
+  swingWhy(u: Unit, w: Weapon): string {
+    if (u.web >= 0) return 'held: it cannot go';
+    const b = u.bug;
+    const [dx, dy, dz] = this.aimDirection(u, aimed);
+    const t = this.field.raycast(b.x, b.y, b.z, dx, dy, dz, w.reach);
+    return t >= b.species.radius + 1.5 || dy * w.reach < SWING_RISE ? `aim higher: it must hold at least ${SWING_RISE} above it` : `nothing to hold on to the way it aims (up to ${w.reach})`;
+  }
+
+  /** The spider shoots its thread up and is yanked off its feet, onto its swing. */
+  private setSwinging(u: Unit, w: Weapon): void {
+    const at = this.swingAt(u, w);
+    if (!at) {
+      this.lingerTicks = SWING_LINGER;
+      return;
+    }
+    this.swing = startSwing(u.bug, u.id, at, this.field);
+    // (on its thread from this tick on: it does not touch down again as it sets out)
+    pullSwing(u.bug, this.swing, 0, 0, this.physics.gravity);
+    this.soft.add(u.id);
+    this.events.push({ type: 'swing', unit: u.id, x: at[0], y: at[1], z: at[2] });
+  }
+
+  /**
+   * A tick of a Silk Swing: on its thread the spider goes as a weight on a rod (gravity, the player's lean, its thread
+   * drawn in or let out); let go of, it flies on. It bites the first enemy it comes to; landing, or its time up, ends it.
+   */
+  private swingTick(s: Swing, input: Readonly<MatchInput>, fireDown: boolean): void {
+    const u = this.units[s.unit];
+    const b = u.bug;
+    s.went++;
+    if (!b.alive) {
+      this.swingDone(SWING_LINGER);
+      return;
+    }
+    if (s.went > 3 && b.grounded) {
+      if (!s.free) this.events.push({ type: 'swingEnd', unit: u.id, why: 'landed' });
+      this.swingDone(SWING_LINGER);
+      return;
+    }
+    if (!s.free) {
+      const cut = this.field.sample(s.x, s.y, s.z) > 1;
+      if (fireDown || --s.ticks <= 0 || cut) {
+        s.free = true;
+        s.ticks = SWING_FLY;
+        this.events.push({ type: 'swingEnd', unit: u.id, why: cut ? 'cut' : 'let go' });
+      }
+    }
+    if (!s.free) pullSwing(b, s, input.move, input.turn, this.physics.gravity);
+    else {
+      s.speed = Math.sqrt(b.vx * b.vx + b.vy * b.vy + b.vz * b.vz);
+      if (--s.ticks <= 0) {
+        this.swingDone(SWING_LINGER);
+        return;
+      }
+    }
+    // (it faces the way it goes)
+    const fl = Math.sqrt(b.vx * b.vx + b.vz * b.vz);
+    if (fl > 1) {
+      b.fx = b.vx / fl;
+      b.fz = b.vz / fl;
+    }
+    if (s.went > 3) this.swingBite(s, u);
+  }
+
+  /** The first enemy the swinging spider comes to is bitten, the harder the faster it goes, and knocked along. */
+  private swingBite(s: Swing, u: Unit): void {
+    const b = u.bug;
+    for (const q of this.units) {
+      if (q.team === u.team || !q.bug.alive) continue;
+      const dx = q.bug.x - b.x;
+      const dy = q.bug.y - b.y;
+      const dz = q.bug.z - b.z;
+      const r = b.species.radius + q.bug.species.radius + SWING_BITE;
+      if (dx * dx + dy * dy + dz * dz > r * r) continue;
+      const w = this.currentWeapon;
+      const f = swingHarm(s.speed);
+      const amount = Math.round(swingDamage(w.damage, s.speed) * this.hard);
+      if (!s.free) this.events.push({ type: 'swingEnd', unit: u.id, why: 'let go' });
+      this.events.push({ type: 'swingHit', unit: u.id, target: q.id, speed: s.speed, amount });
+      this.struck(q, amount, SWING_TAGS);
+      // (it is knocked the way the spider went, and up a little; the spider springs back off it)
+      const sl = s.speed > 1e-3 ? s.speed : 1;
+      const push = (w.push ?? 0) * (0.5 + 0.5 * f) * (hasPerk(q.cls, 'clinging') ? this.tuning.get(RULE.clinging) : 1) * (hasPerk(q.cls, 'heavy') ? this.tuning.get(RULE.heavy) : 1);
+      if (q.bug.alive && q.web < 0 && !q.cover) q.bug.push((b.vx / sl) * push, 5 + 3 * f, (b.vz / sl) * push);
+      b.vx *= -0.2;
+      b.vy = 5;
+      b.vz *= -0.2;
+      b.grounded = false;
+      this.swingDone(SWING_LINGER);
+      return;
+    }
+  }
+
+  /** The swing is over: what came of it is looked at a moment, then the turn goes on. */
+  private swingDone(linger: number): void {
+    this.swing = null;
+    this.lingerTicks = linger;
   }
 
   /** Whether a unit lies playing dead (nobody aims at it). */
@@ -3084,6 +3345,7 @@ export class Match {
           this.wires.splice(q, 1);
         }
         this.reeling = null;
+        this.swing = null;
         this.pouncing = null;
         this.gliding = null;
         for (const [id, n] of [...this.alarmed]) {

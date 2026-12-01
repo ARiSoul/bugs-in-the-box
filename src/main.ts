@@ -10,13 +10,14 @@ import { PerfLog } from './debug/perf';
 import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
-import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
+import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, swingHarm, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
 import { openData, type Collections } from './data';
 import { pickTerrain } from './input/picking';
 import { AimView } from './render/aim';
+import { SwingView } from './render/swingView';
 import { BugView } from './render/BugView';
 import { BowScene } from './render/gpu/bowScene';
 import { BroodScene } from './render/gpu/broodScene';
@@ -309,13 +310,20 @@ let overlooked = false;
 let burrowPath: number[] = [];
 const liftUp = new THREE.Vector3();
 const aim = new AimView(stage.scene);
+const swingView = new SwingView(stage.scene);
+/** A Silk Swing: the way it swings (on the level), seen side-on; till when the view stays so (a tick). */
+let swingWay: [number, number] | null = null;
+let swingUntil = -1;
+const hangQ = new THREE.Quaternion();
+const hangUp = new THREE.Vector3(0, 1, 0);
+const hangNone = new THREE.Quaternion();
 const webViews = new WebViews(stage.scene);
 const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -622,6 +630,9 @@ function newTeams(s: number, turns = 0): void {
   reading.key = '';
   pauseReserve.left = match.tuning.get(RULE.pauseMatch);
   webViews.clear();
+  swingView.clear();
+  swingWay = null;
+  swingUntil = -1;
   itemViews.clear();
   buildViews.clear(match.teams.map((t) => t.species.id));
   burrows.clear();
@@ -1010,6 +1021,27 @@ function handleEvents(events: readonly MatchEvent[]): void {
         wordOver(e.unit, 'tripped!', 0xf2f2ee);
         shake = Math.max(shake, 0.15);
         break;
+      case 'swing': {
+        swingView.shoot(e.x, e.y, e.z, performance.now());
+        const b = match.units[e.unit].bug;
+        const l = Math.hypot(e.x - b.x, e.z - b.z);
+        swingWay = l > 0.5 ? [(e.x - b.x) / l, (e.z - b.z) / l] : [b.fx, b.fz];
+        swingUntil = Number.MAX_SAFE_INTEGER;
+        break;
+      }
+      case 'swingEnd':
+        swingView.letGo(bugViews[e.unit].view.root.position, e.why === 'cut', performance.now());
+        break;
+      case 'swingHit': {
+        const q = match.units[e.target].bug;
+        bugViews[e.target].view.flash = 1;
+        bugViews[e.unit].view.flash = 0.5;
+        const hard = swingHarm(e.speed);
+        wordOver(e.target, hard > 0.85 ? 'swung into!' : 'bitten!', 0xe8f0f4);
+        shake = Math.max(shake, 0.18 + 0.3 * hard);
+        swingView.bit(performance.now(), hard, at.set(q.x, q.y, q.z), q.vx, q.vz);
+        break;
+      }
       case 'pounceHit':
         bugViews[e.target].view.flash = 1;
         gales.hit(at.set(match.units[e.target].bug.x, match.units[e.target].bug.y, match.units[e.target].bug.z), 0, 6, 0);
@@ -2296,7 +2328,7 @@ function frame(now: number): void {
   else placing.update(match, match.activeUnit, match.currentWeapon, pointer.clientX < 0 || overHud ? null : pickTerrain(pointer, canvas, stage.camera, terrain, seeThrough.on ? Math.max(0, stage.camera.position.distanceTo(stage.controls.target) - 4) : 0));
   let faced = false;
   // (a special attack slows the match for a moment: the same ticks, later)
-  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale, lift.timeScale);
+  const scaled = dt * Math.min(bow.timeScale, antColumn.timeScale, brood.timeScale, flock.timeScale, honey.timeScale, lift.timeScale, swingView.timeScale(now));
   // (reading: time stands still)
   const readKey = `${match.turnNumber}|${match.active}`;
   if (reading.key !== readKey) {
@@ -2405,6 +2437,18 @@ function frame(now: number): void {
     if (v.hover > 0.001) v.view.root.position.addScaledVector(liftUp.set(u.bug.nx, u.bug.ny, u.bug.nz), v.hover * (1.7 + 0.18 * Math.sin(now * 0.008)));
     v.face.jaws(!u.bug.alive ? 0.3 : i === match.active && match.charging ? match.power : 0.12 + 0.1 * Math.sin(now * 0.002 + i * 2));
   });
+  // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
+  {
+    const u = match.activeUnit;
+    const aimsSwing = !notMine() && match.phase === 'aim' && match.stance && match.currentWeapon.kind === 'swing' && u.bug.alive && !inMenu && !menus.over;
+    const hang = swingView.update(match, bugViews[match.active].view.root.position, aimsSwing, now);
+    if (hang && u.bug.alive) {
+      hangQ.setFromUnitVectors(hangUp, hang);
+      const root = bugViews[match.active].view.root;
+      root.quaternion.premultiply(hangQ.slerp(hangNone, 0.25));
+    }
+    if (swingUntil === Number.MAX_SAFE_INTEGER && !match.swing) swingUntil = match.tick + Math.round(1.1 * TICK_RATE);
+  }
   // (stung: it cries out)
   for (const v of bugViews) v.face.cry?.(sceneNow === flock && flock.cries(v.view));
   // (the small ants go on bugs posed for this frame)
@@ -2535,6 +2579,8 @@ function frame(now: number): void {
     if (burrowAfter > 0) burrowAfter = Math.max(0, burrowAfter - dt);
     const holding = under !== null || (burrowAfter > 0 && burrowPath.length === 12);
     const sweeping = tracking && hit.on && hit.unit < 0 && match.tick < hit.until && match.tick < galeLook + 6;
+    // (a Silk Swing: from aside, so its arc runs across the view, a little above it)
+    const swinging = tracking && swingWay !== null && match.tick < swingUntil;
     const burrowing = tracking && ((match.phase === 'aim' && match.currentWeapon.kind === 'burrow') || holding) && match.activeUnit.bug.alive;
     if (burrowing) {
       const p = under ? under.path : holding ? burrowPath : match.burrowPath(match.activeUnit, match.charging ? match.power : 0, burrowWay);
@@ -2555,9 +2601,10 @@ function frame(now: number): void {
     else if (tracking && match.inTunnel) follow.overlook(1.25, 21, dt, match.inTunnel.ax * match.inTunnel.dir, match.inTunnel.az * match.inTunnel.dir);
     // (a gale going out: from above and aside, so it runs across the view and all it throws is seen)
     else if (sweeping) follow.overlook(0.5, 32, dt, galeWay[0], galeWay[1], 1.35);
+    else if (swinging && swingWay) follow.overlook(0.22, 27, dt, swingWay[0], swingWay[1], 1.42);
     // (out of the ground again, out of the tunnel, or the gale gone: back behind the bug, looking where it walks)
     // (and while the view goes with the bug the gale threw, it stays where it was, not behind the shooter)
-    const above = burrowing || (tracking && match.inTunnel !== null) || sweeping || (hit.on && match.tick < galeAfter);
+    const above = burrowing || (tracking && match.inTunnel !== null) || sweeping || swinging || (hit.on && match.tick < galeAfter);
     if (overlooked && !above && tracking && match.activeUnit.bug.alive && !follow.gliding) {
       const b = match.activeUnit.bug;
       follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 1.1);

@@ -75,6 +75,7 @@ const SPECIAL_ABOUT: Record<string, string> = {
   'titan-lift': 'Tear a block out of the ground, throw it at them',
   'wing-storm': 'Beat up a gale, sweep them off their feet',
   'honey-fall': 'Drop a comb on them, glue them in honey',
+  'silk-swing': 'Swing down on a thread, bite them on the way',
 };
 /** Names to show: a class's, an attribute's, a special's. */
 const CLASS_NAMES: Record<string, string> = Object.fromEntries(['ant', 'spider', 'cockroach', 'bee'].flatMap((s) => classesOf(s).map((q) => [q.id, q.name])));

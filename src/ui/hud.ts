@@ -385,8 +385,17 @@ export class Hud {
                             : sw.kind === 'hum'
                               ? `<b>${sw.name}</b> fire: ${((n) => (n === 0 ? 'nobody near it to push' : n === 1 ? 'pushes 1 bug away' : `pushes ${n} bugs away`))(match.humOf(u, sw).length)}, unhurt${left} · the turn goes on`
                               : '';
+    // (a Silk Swing: aimed, where its thread would hold; on it, what the keys do)
+    const swingAim = match.currentWeapon.kind === 'swing' && match.stance && match.phase === 'aim';
+    const swingHold = swingAim ? match.swingAt(u, match.currentWeapon) : null;
     let aim = computer
       ? ''
+      : match.swing && !match.swing.free && match.swing.unit === u.id
+        ? `<b>${match.currentWeapon.name}</b> W/S reel in or out · A/D lean · Q (or the fire key) let go · ${Math.max(0, Math.ceil(match.swing.ticks / TICK_RATE))} s`
+      : swingAim
+        ? swingHold
+          ? `<b>${match.currentWeapon.name}</b> it holds ${Math.round(swingHold[1] - u.bug.y)} up, ${Math.round(Math.hypot(swingHold[0] - u.bug.x, swingHold[2] - u.bug.z))} along · the dots are its swing, hotter where it bites harder · the fire key: shoot the thread`
+          : `<b>${match.currentWeapon.name}</b> ${match.swingWhy(u, match.currentWeapon)}`
       : gale
         ? `<b>${match.currentWeapon.name}</b> ${inPath === 0 ? 'nobody in its path' : inPath === 1 ? '1 bug in its path' : `${inPath} bugs in its path`} · A/D turn it · the next turn's wind blows its way · its slot again (or Q): beat it up`
       : match.phase === 'aim' && skill

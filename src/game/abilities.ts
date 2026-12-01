@@ -45,6 +45,7 @@ const TARGETS: Readonly<Record<WeaponKind, Target>> = {
   wire: 'aim',
   pounce: 'aim',
   dragline: 'aim',
+  swing: 'aim',
   dead: 'self',
   ward: 'self',
   glide: 'aim',

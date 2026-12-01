@@ -49,6 +49,8 @@ export type WeaponKind =
   | 'pounce'
   /** A thread shot at what the aim points to: the bug pulls itself there, and holds on. The turn goes on. */
   | 'dragline'
+  /** A thread shot up at what the aim points to: the bug swings on it (the player steers, reels and lets go) and bites what it hits. */
+  | 'swing'
   /** The bug lies on its back till its next turn, instead of a shot: nobody aims at it, and the first blow hurts half. */
   | 'dead'
   /** The ally nearest it (within `reach`): the first blow on it till the bug's next turn is taken by the bug instead. The turn goes on. */
@@ -419,7 +421,25 @@ export const ALARM: Weapon = { ...BASE, id: 'alarm', name: 'Alarm', kind: 'alarm
 /** The drone bee's skill: a loud hum that pushes every bug within `reach` away (`push`: how hard, right beside it), unhurt. Twice a match for each drone, once a turn. */
 export const HUM: Weapon = { ...BASE, id: 'hum', name: 'Hum', kind: 'hum', species: 'bee', cls: 'drone', found: true, start: 2, alone: true, reach: 7, push: 15, color: 0xffe07a };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM];
+/**
+ * The spider's second special: a thread shot up to a ceiling or a high wall; the spider is yanked up and swings on it, the
+ * player reels it in or out, leans it aside and lets go, and it bites the first enemy it hits, the harder the faster it
+ * goes (`damage` at SWING_FAST, 40% of it slow). A miss lands softly.
+ */
+export const SILK_SWING: Weapon = {
+  ...BASE,
+  id: 'silk-swing',
+  name: 'Silk Swing',
+  kind: 'swing',
+  species: 'spider',
+  damage: 75,
+  reach: 30,
+  push: 16,
+  sceneTicks: 96,
+  color: 0xe8eef2,
+};
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM, SILK_SWING];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {

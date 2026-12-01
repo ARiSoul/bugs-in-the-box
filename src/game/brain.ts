@@ -5,7 +5,7 @@ import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, type Column, type Match, type MatchInput, type Place, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -85,6 +85,13 @@ const BURROW_AT = WEAPONS.findIndex((w) => w.kind === 'burrow');
 /** How long it follows a bug a gale throws, in its head, to see if it falls off the map; how much higher than straight at it it tries. */
 const GALE_FLIGHT = 200;
 const GALE_UPS = [-0.02, 0.18, 0.34];
+/** A Silk Swing: the heights it shoots its thread at (the sine of the aim), the ticks it tries letting go at (0: it holds on), and how long it follows its flight after. */
+const SWING_UPS = [0.45, 0.6, 0.72, 0.84, 0.94];
+const SWING_LETGO = [12, 20, 28, 36, 46, 58, 72, 90, 110];
+const SWING_AFTER = 200;
+/** The ways round from straight at an enemy it shoots its thread (radians), and how near a swing held on to must come to an enemy for letting go to be tried. */
+const SWING_YAWS = [0, -0.3, 0.3, -0.6, 0.6];
+const SWING_NEAR = 9;
 const BURST_COST = 10;
 const BURST_NEAR = 8;
 const LANDS = 300;
@@ -107,6 +114,8 @@ interface Plan {
   score: number;
   target: number;
   mark: [number, number, number] | null;
+  /** A Silk Swing: the tick it lets go at (none: it holds on till its time is up). */
+  release?: number;
 }
 
 /** A place it could walk to: which way, for how long. */
@@ -188,7 +197,8 @@ export class Brain {
     if (u.bug.species.flight && !u.bug.grounded && !u.bug.flying && u.bug.breath > 0 && u.bug.vy < -FALLS && u.bug.airTicks % 12 === 0) o.jump = true;
     if (u.bug.species.silk && !u.bug.grounded && !u.bug.thread && u.bug.vy < -FALLS && u.bug.airTicks % 12 === 0) o.jump = true;
     if (match.phase === 'flight') {
-      if (match.flock) this.pilot(match, match.flock, u);
+      if (match.swing) this.ride(match.swing);
+      else if (match.flock) this.pilot(match, match.flock, u);
       else if (match.column) this.steer(match, match.column, u);
       else if (match.retreatTicks > 0) this.hide(match, u);
       return o;
@@ -295,6 +305,8 @@ export class Brain {
         for (const e of enemies) this.queue.push(() => this.tryGrip(match, u, w, index, e));
       } else if (w.kind === 'pounce') {
         for (const e of enemies) this.queue.push(() => this.tryPounce(match, u, w, index, e));
+      } else if (w.kind === 'swing') {
+        for (const e of enemies) for (const yaw of SWING_YAWS) this.queue.push(() => this.trySwing(match, u, w, index, e, yaw));
       } else {
         for (const e of enemies) for (let k = 0; k < this.skill.arcs; k++) this.queue.push(() => this.tryArc(match, u, u.bug, bugs, w, index, e, k / this.skill.arcs, this.plans));
       }
@@ -657,6 +669,94 @@ export class Brain {
       p.score += POUNCE_SURE;
       this.plans.push(p);
     }
+  }
+
+  /**
+   * A Silk Swing at enemy `e`, turned `yaw` (radians) from straight at it: its thread shot up that way at a few heights;
+   * each swing played out in its head with the match's own (the first enemy it comes to is bitten, by its speed), held on
+   * to; where that passes near an enemy, let go of at a few times too. The best, if any bites.
+   */
+  private trySwing(match: Match, u: Unit, w: Weapon, index: number, e: Unit, yaw: number): void {
+    const b = u.bug;
+    const ex = e.bug.x - b.x;
+    const ez = e.bug.z - b.z;
+    const l = Math.sqrt(ex * ex + ez * ez);
+    if (l < 1e-3 || l > w.reach * 1.5) return;
+    rotate2(ex / l, ez / l, yaw);
+    const fx = rot[0];
+    const fz = rot[1];
+    const was = [b.fx, b.fz, b.hx, b.hz, u.aimH, u.aimV];
+    let best: Plan | null = null;
+    for (const up of SWING_UPS) {
+      // (where the match would find its hold: turned that way, aimed that high)
+      b.fx = b.hx = fx;
+      b.fz = b.hz = fz;
+      u.aimV = up;
+      u.aimH = Math.sqrt(1 - up * up);
+      const at = match.swingAt(u, w);
+      b.fx = was[0];
+      b.fz = was[1];
+      b.hx = was[2];
+      b.hz = was[3];
+      u.aimH = was[4];
+      u.aimV = was[5];
+      if (!at) continue;
+      // (held on to first: where it bites, or how near it comes to one)
+      const held = this.swingOut(match, u, at, 0, fx, fz);
+      const tries = held.unit ? [0] : held.near < SWING_NEAR ? SWING_LETGO : [];
+      for (const release of tries) {
+        const hit = release === 0 ? held : this.swingOut(match, u, at, release, fx, fz);
+        if (!hit.unit) continue;
+        const score = this.harmScore(u, hit.unit, Math.round(swingDamage(w.damage, hit.speed))) * 0.9;
+        if (score > 0 && (!best || score > best.score)) best = { weapon: index, fx, fz, aimH: Math.sqrt(1 - up * up), aimV: up, charge: 0, score, target: hit.unit.id, mark: null, release };
+      }
+    }
+    if (best) this.plans.push(best);
+  }
+
+  /**
+   * A swing from its hold at `at`, let go of at tick `release` (0: never), played out: the enemy it bites first, and how
+   * fast it went then (none: it bites nobody); and how near it came to an enemy (beyond both bodies).
+   */
+  private swingOut(match: Match, u: Unit, at: readonly number[], release: number, fx: number, fz: number): { unit: Unit | null; speed: number; near: number } {
+    const probe = new Bug(u.bug.species);
+    probe.copy(u.bug);
+    probe.fx = fx;
+    probe.fz = fz;
+    const s: Swing = startSwing(probe, u.id, at, match.field);
+    step.move = step.turn = step.faceX = step.faceZ = 0;
+    step.jump = step.run = false;
+    const g = match.physics.gravity;
+    const last = (release > 0 ? Math.min(release, SWING_TICKS) : SWING_TICKS) + SWING_AFTER;
+    let near = 1e9;
+    // (as the match sets it out: on its thread in the tick it is shot)
+    pullSwing(probe, s, 0, 0, g);
+    probe.step(match.field, step);
+    for (let n = 1; n <= last; n++) {
+      if (n > 3 && probe.grounded) break;
+      if (!s.free && (n === release || n >= SWING_TICKS)) s.free = true;
+      if (!s.free) pullSwing(probe, s, 0, 0, g);
+      else s.speed = Math.sqrt(probe.vx * probe.vx + probe.vy * probe.vy + probe.vz * probe.vz);
+      if (n > 3)
+        for (const q of match.units) {
+          if (q.team === u.team || !q.bug.alive) continue;
+          const dx = q.bug.x - probe.x;
+          const dy = q.bug.y - probe.y;
+          const dz = q.bug.z - probe.z;
+          const d = Math.sqrt(dx * dx + dy * dy + dz * dz) - probe.species.radius - q.bug.species.radius;
+          if (d <= SWING_BITE) return { unit: q, speed: s.speed, near: 0 };
+          if (d < near) near = d;
+        }
+      probe.step(match.field, step);
+      if (!probe.alive) break;
+    }
+    return { unit: null, speed: 0, near };
+  }
+
+  /** On its swing: it lets go when it meant to. */
+  private ride(s: Swing): void {
+    const at = this.plan?.release ?? 0;
+    if (!s.free && at > 0 && s.went >= at) this.out.fire = true;
   }
 
   /** Whether a glide this way would land it alive, nearer `e`: the match's own glide, played out on a copy (the wind as it is now). */
@@ -1277,7 +1377,7 @@ export class Brain {
     if (!this.tuned) {
       this.tuned = true;
       this.timer = 8;
-      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'melee' && w.kind !== 'pounce' && w.kind !== 'dead') this.tune(match, u, w, p);
+      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'swing' && w.kind !== 'melee' && w.kind !== 'pounce' && w.kind !== 'dead') this.tune(match, u, w, p);
       return;
     }
     o.fire = true;

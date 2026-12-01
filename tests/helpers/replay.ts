@@ -40,6 +40,7 @@ export const CASES: readonly ReplayCase[] = [
   { id: 'microwave-spider-cockroach', scenario: 'microwave', seed: 2, species: ['spider', 'cockroach'], levels: [6, 6], ticks: 14400 },
   { id: 'car-ant-bee', scenario: 'car', seed: 9, species: ['ant', 'bee'], levels: [3, 9], ticks: 14400 },
   { id: 'desk-bee-honey-spider', scenario: 'desk', seed: 4, species: ['bee', 'spider'], levels: [5, 5], ticks: 14400, specials: ['honey-fall', undefined] },
+  { id: 'pc-spider-swing-ant', scenario: 'pc-case', seed: 2, species: ['spider', 'ant'], levels: [5, 5], ticks: 14400, specials: ['silk-swing', undefined] },
   // (four teams, every one on its own, with classes)
   {
     id: 'pc-four-classes',

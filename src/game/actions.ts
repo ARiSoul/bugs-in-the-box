@@ -58,6 +58,7 @@ const ABOUT: Readonly<Record<string, readonly [string, ...Tag[]]>> = {
   'titan-lift': ['A block torn out of the ground, thrown from over its head: it crushes where it lands.', 'earth'],
   'wing-storm': ['A gale beaten up before it: little harm, but it sweeps away every bug in its cone, off the map if they stand badly.', 'air'],
   'honey-fall': ['A comb dropped on the spot you mark: it hurts who is near and leaves honey that holds them. Fire turns the honey to caramel.', 'honey', 'wax', 'sticky'],
+  'silk-swing': ['A thread shot up to a ceiling or a high wall (up to 30): it swings on it, you reel it in or out, lean it and let go; it bites the first enemy it hits, the harder the faster. A miss lands softly.', 'silk', 'alive'],
   grip: ['Soldiers only: it grabs an enemy right before it, bites (20) and throws it over its back.', 'alive'],
   scaffold: ['Workers only: a wall or bridge of your team near it grows back whole, and its fire goes out. Twice a match for each worker, once a turn; the turn goes on.', 'alive'],
   'scent-trail': ['Scouts only: the enemy nearest your aim is marked. For two of your turns you see it through walls, and your next blow on it hurts a quarter more. The turn goes on.', 'alive'],

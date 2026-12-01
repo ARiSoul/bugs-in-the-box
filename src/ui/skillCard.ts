@@ -5,6 +5,9 @@ const EMBLEMS: Record<string, string> = {
   // a bow of silk, its string drawn, a dart on it
   'web-bow':
     '<path d="M14 5c17 6 17 32 0 38" fill="none" stroke-width="3.4"/><path d="M14 5 6 24l8 19" fill="none" stroke-width="1.6"/><path d="M6 24h35" stroke-width="2.4"/><path d="m36 18 8 6-8 6" fill="none" stroke-width="2.4"/><path d="M18 12c5 8 5 16 0 24M14 17l12 4M14 31l12-4" fill="none" stroke-width="1.1" opacity=".75"/>',
+  // a thread from a ceiling, the arc of the swing, a spider at its end
+  'silk-swing':
+    '<path d="M4 4h40" stroke-width="3.4"/><path d="M24 5 36 32" stroke-width="1.8"/><path d="M8 26c6 12 22 14 34 4" fill="none" stroke-width="1.6" stroke-dasharray="3 3" opacity=".8"/><circle cx="37" cy="35" r="5" stroke="none" fill="currentColor"/><path d="M33 32l-5-3m5 6-6 1m7 3-4 5m8-12 5-3m-4 6 6 1m-6 3 4 5" stroke-width="1.8"/>',
   // ants in a column, coming
   'ant-column':
     '<g><circle cx="24" cy="9" r="3.4" stroke="none" fill="currentColor"/><ellipse cx="24" cy="17" rx="3.2" ry="4.6" stroke="none" fill="currentColor"/><path d="m21 8-4-4m10 4 4-4M21 14l-6-2m6 5h-7m13-3 6-2m-6 5h7" stroke-width="1.7"/></g><g transform="translate(-13 18) scale(.95)"><circle cx="24" cy="9" r="3.4" stroke="none" fill="currentColor"/><ellipse cx="24" cy="17" rx="3.2" ry="4.6" stroke="none" fill="currentColor"/><path d="M21 14l-6-2m6 5h-7m13-3 6-2m-6 5h7" stroke-width="1.7"/></g><g transform="translate(15 18) scale(.95)"><circle cx="24" cy="9" r="3.4" stroke="none" fill="currentColor"/><ellipse cx="24" cy="17" rx="3.2" ry="4.6" stroke="none" fill="currentColor"/><path d="M21 14l-6-2m6 5h-7m13-3 6-2m-6 5h7" stroke-width="1.7"/></g><path d="m17 43 7 4 7-4" fill="none" stroke-width="2"/>',
