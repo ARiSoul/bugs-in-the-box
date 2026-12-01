@@ -8,6 +8,8 @@ type B = THREE.Node<'bool'>;
 const ROUND = 1.5;
 const WIDER = 0.3;
 const WIDEST = 9;
+/** At most this wide per unit from the camera (about a third of the picture's height). */
+const CONE = 0.3;
 /** What lies this much nearer than the bug is in the way. */
 const BEFORE = 1.3;
 /** How much of a surface is left where it is seen through: thin slanted lines. */
@@ -89,7 +91,8 @@ export class SeeThrough {
     const along = rel.dot(dir);
     const before = far.sub(along) as unknown as F;
     const off = length(rel.sub(dir.mul(along)));
-    const wide = mix(clamp(before.mul(WIDER).add(round), 0, WIDEST).mul(this.wider), float(UNDER_ROUND), this.under);
+    // (never wider, as the camera sees it, than about a third of the picture: near the lens a few units would fill it)
+    const wide = min(mix(clamp(before.mul(WIDER).add(round), 0, WIDEST).mul(this.wider), float(UNDER_ROUND), this.under), max(along, float(0)).mul(CONE).add(round * 0.5));
     // (a back that faces the camera: it is inside of something, or under the ground)
     const back = frontFacing.select(float(0), float(1)) as unknown as F;
     const o = clamp(smoothstep(wide, wide.mul(0.62), off).add(back.mul(smoothstep(wide.mul(2.4), wide.mul(1.4), off))), 0, 1);

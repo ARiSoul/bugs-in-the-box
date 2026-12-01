@@ -63,6 +63,10 @@ export class FollowCamera {
   chaseElevation = CHASE_ELEVATION;
   /** It stays where the player put it, whatever is in the way (that is seen through); or it moves out of the way. */
   stays = true;
+  /** The map, if a glide is to be kept out of it (null: it is not). Following, the view stays where it is put, and what is in the way is seen through. */
+  obstacles: CameraObstacles | null = null;
+  /** A glide's rise over what lies between where it starts and where it goes (units at its middle). */
+  private arc = 0;
 
   constructor(
     private readonly camera: THREE.Camera,
@@ -96,6 +100,19 @@ export class FollowCamera {
     const l = Math.sqrt(fx * fx + fz * fz) || 1;
     // the lowest clear angle at the full distance; with a wall right behind, the angle that sees farthest
     if (this.stays) {
+      // (behind it, as far as ever; higher only where the map stands between it and the bug)
+      for (let e = CHASE_ELEVATION; e <= CHASE_MAX_ELEVATION + 1e-6; e += LIFT_STEP) {
+        const c = Math.cos(e);
+        const d = this.dir.set((-fx / l) * c, Math.sin(e), (-fz / l) * c);
+        // (its middle and over its head both seen, and clear air where the view stands)
+        outPos.copy(point).addScaledVector(d, CHASE_DISTANCE);
+        if (
+          obstacles.raycast(point.x + d.x * RAY_START, point.y + d.y * RAY_START, point.z + d.z * RAY_START, d.x, d.y, d.z, CHASE_DISTANCE - RAY_START) < 0 &&
+          this.clear(obstacles, point.x, point.y + 1.4, point.z, outPos.x, outPos.y, outPos.z) &&
+          obstacles.sample(outPos.x, outPos.y, outPos.z) > 2
+        )
+          return outPos;
+      }
       const c = Math.cos(CHASE_ELEVATION);
       return outPos.copy(point).add(this.dir.set((-fx / l) * c, Math.sin(CHASE_ELEVATION), (-fz / l) * c).multiplyScalar(CHASE_DISTANCE));
     }
@@ -117,6 +134,15 @@ export class FollowCamera {
     return outPos.copy(point).addScaledVector(d, bestDist);
   }
 
+  /** Whether the straight way from (ax, ay, az) to (bx, by, bz) is clear of the map. */
+  private clear(o: CameraObstacles, ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
+    const dx = bx - ax;
+    const dy = by - ay;
+    const dz = bz - az;
+    const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    return l < 1e-3 || o.raycast(ax, ay, az, dx / l, dy / l, dz / l, l) < 0;
+  }
+
   /** Glide (over `seconds`) to the chase view of a bug at `point` facing (fx, fz); `update` carries it on. */
   chase(obstacles: CameraObstacles, point: THREE.Vector3, fx: number, fz: number, seconds: number): void {
     this.fromPos.copy(this.camera.position);
@@ -124,6 +150,19 @@ export class FollowCamera {
     this.chaseOffset.copy(this.chasePose(obstacles, point, fx, fz, this.delta)).sub(point);
     this.glideT = 0;
     this.glideTime = seconds;
+    // (the map between the two: the glide goes over it, as high as it must, rather than through it)
+    this.arc = 0;
+    const to = this.delta.copy(point).add(this.chaseOffset);
+    for (let up = 0; up <= 24; up += 4) {
+      const mx = (this.fromPos.x + to.x) / 2;
+      const my = (this.fromPos.y + to.y) / 2 + up;
+      const mz = (this.fromPos.z + to.z) / 2;
+      if (this.clear(obstacles, this.fromPos.x, this.fromPos.y, this.fromPos.z, mx, my, mz) && this.clear(obstacles, mx, my, mz, to.x, to.y, to.z)) {
+        this.arc = up;
+        break;
+      }
+      this.arc = up;
+    }
   }
 
   /**
@@ -162,6 +201,15 @@ export class FollowCamera {
       const e = u * u * (3 - 2 * u);
       this.controls.target.lerpVectors(this.fromTarget, point, e);
       this.camera.position.lerpVectors(this.fromPos, this.delta.copy(point).add(this.chaseOffset), e);
+      this.camera.position.y += this.arc * 4 * e * (1 - e);
+      if (this.obstacles) {
+        // (the map between it and where it looks, now: up over it, a little at a time, before it is in the way)
+        const o = this.obstacles;
+        const t = this.controls.target;
+        const c = this.camera.position;
+        for (let up = 0; up < 12 && !this.clear(o, t.x, t.y, t.z, c.x, c.y, c.z); up += 1.5) c.y += 1.5;
+        this.pushOut(o);
+      }
       if (u >= 1) {
         // the chase view becomes the player's chosen angle and distance
         this.glideT = -1;

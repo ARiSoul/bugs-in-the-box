@@ -571,6 +571,8 @@ const markView = (): BroodScene | HoneyScene => (match.currentWeapon.kind === 'c
 /** The player marks a spot for a brood, or a comb. */
 const marking = (): boolean => !notMine() && match.stance && match.phase === 'aim' && marked(match.currentWeapon) && markView().camera.active;
 const follow = new FollowCamera(stage.camera, stage.controls);
+// (a glide back to the bug kept out of the map)
+follow.obstacles = terrain;
 // the right button turns the view (and the bug with it), the wheel zooms; the left button stays free
 stage.controls.mouseButtons = { LEFT: null, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.ROTATE };
 const hud = new Hud();
@@ -3175,6 +3177,8 @@ function placeLabels(): void {
     // (a scene that moves the bug places it)
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
+    // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
+    if (dist < Math.max(4, u.bug.species.radius * 7) && i !== match.active && !debugCamera) v.view.root.visible = false;
     // (a narrow lens, as a special attack's scene has, brings it nearer)
     const seen = dist * (Math.tan((stage.camera.fov * Math.PI) / 360) / LENS);
     v.face.near(seen < 60, seen);
