@@ -6,7 +6,7 @@ Each phase must end with something playable or measurable. Do not move on to the
 
 A PC proof of concept: six maps, four species with their own traits, defences and specials, building and hiding, boxes, levels and passives, a computer opponent, local and online matches (a room server, lockstep, checked by the server), all synthesized sound and music. Under it: a linked engine (attributes, effects, triggers, abilities, reactions, settings), whole matches as records checked across clients, the player's data in the browser first.
 
-**Next**, in this order: the Egg Sac's balance (spiders are the weakest species); the Blackout Swarm looks strong (cockroaches win 62% with it, 50% with the Wing Storm); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
+**Next**, in this order: the bees look strong (they win 58% at level 1; ants 49%, spiders 45%, cockroaches 48% with the Blackout Swarm, no longer the strong one; the Egg Sac, bowled and steered, has spiders at 43% at level 3); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
 
 ## Phase 0 · Terrain (done)
 - [x] Density grid + chunked Surface Nets
