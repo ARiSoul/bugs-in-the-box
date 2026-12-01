@@ -169,6 +169,8 @@ export class Hud {
         });
       const card = new SkillCard(0, 0, false);
       row.prepend(card.root);
+      // (how many bugs it has: the chips share the team's width, so a big team never runs into the next one)
+      root.style.setProperty('--n', String(Math.max(1, chips.length)));
       root.title = t.name;
       root.append(bar, total, row);
       this.root.append(root);

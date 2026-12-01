@@ -90,10 +90,10 @@
       #hud { position: fixed; inset: 0; z-index: 3; pointer-events: none; --red: #ff5a45; --blue: #5fb4ff; --amber: #ffb547; --ink: #f6efdf; --dim: #c2bbac; font-family: 'Bahnschrift', 'Segoe UI Variable Display', 'Segoe UI', system-ui, sans-serif; color: var(--ink); font-size: clamp(10px, 1.6vh, 18px); overflow: hidden; }
       body.menu #hud, body.no-hud #hud, body.cinematic #hud { display: none; }
       #hud button { font: inherit; color: inherit; border: 0; background: none; }
-      #hud .duel { position: absolute; top: 1vh; width: 38vh; --c: var(--team, var(--red)); transition: filter 0.3s, opacity 0.3s; }
+      #hud .duel { position: absolute; top: 1vh; width: 38vh; --w: 38vh; --c: var(--team, var(--red)); transition: filter 0.3s, opacity 0.3s; }
       #hud .side0 { right: calc(50vw + 4.9vh); } #hud .side1 { left: calc(50vw + 4.9vh); }
       #hud .duel:not(.on) { filter: brightness(0.66); }
-      #hud.many .duel { width: 25vh; } #hud.many .side0.outer { right: calc(50vw + 32.5vh); } #hud.many .side1.outer { left: calc(50vw + 32.5vh); }
+      #hud.many .duel { width: 25vh; --w: 25vh; } #hud.many .side0.outer { right: calc(50vw + 32.5vh); } #hud.many .side1.outer { left: calc(50vw + 32.5vh); }
       #hud::before { content: ''; position: absolute; left: 0; right: 0; top: 0; height: 8vh; background: linear-gradient(180deg, rgba(8, 7, 6, 0.45), transparent); }
       #hud .health { position: relative; height: 2.1vh; background: #1a1513; transform: skewX(-12deg); overflow: hidden; border: 0.25vh solid #130f0c; box-sizing: border-box; }
       #hud .side1 .health { transform: skewX(12deg); }
@@ -107,7 +107,8 @@
       #hud .total { position: absolute; top: 0.1vh; height: 1.9vh; line-height: 1.8vh; font-weight: 700; font-size: 1.05em; color: var(--ink); background: #130f0c; padding: 0 0.5em; min-width: 1.9em; text-align: center; transform: skewX(-12deg); } #hud .side1 .total { transform: skewX(12deg); }
       #hud .side0 .total { left: 0.25em; } #hud .side1 .total { right: 0.25em; }
       #hud .row3 { position: absolute; top: 2.6vh; display: flex; align-items: flex-start; gap: 0.35em; } #hud .row3 .skill { width: 2.6vh; height: 3.2vh; margin: 0 0.35em; background: #1b2338; border-color: #130f0c; } #hud .row3 .skill::after { content: ''; position: absolute; left: 0; bottom: 0; height: 0.4vh; width: calc(var(--load, 0) * 100%); background: var(--amber); } #hud .side0 .row3 { right: 0; flex-direction: row-reverse; } #hud .side1 .row3 { left: 0; }
-      #hud .chip { width: 2.6em; background: #1a1513; padding: 0.1em 0.22em 0.25em; color: var(--c); transform: skewX(-8deg); transition: transform 0.25s cubic-bezier(0.2, 1.8, 0.4, 1), background 0.2s; }
+      /* (each chip as wide as the team's width allows, after its special's card: never wider than it was) */
+      #hud .chip { width: min(2.6em, calc((var(--w) - 4.4vh) / var(--n, 3) - 0.35em - 0.44em)); box-sizing: content-box; background: #1a1513; padding: 0.1em 0.22em 0.25em; color: var(--c); transform: skewX(-8deg); transition: transform 0.25s cubic-bezier(0.2, 1.8, 0.4, 1), background 0.2s; }
       #hud .side1 .chip { transform: skewX(8deg); }
       #hud .chip svg { display: block; width: 100%; } #hud .side1 .chip svg { transform: scaleX(-1); }
       #hud .chip i { display: block; height: 0.26em; background: rgba(255, 255, 255, 0.18); margin-top: 0.05em; } #hud .chip u { display: block; height: 100%; background: currentColor; transition: width 0.3s; margin-left: auto; } #hud .side1 .chip u { margin-left: 0; }
