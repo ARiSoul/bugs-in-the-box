@@ -8,6 +8,9 @@ type B = THREE.Node<'bool'>;
 const ROUND = 1.5;
 const WIDER = 0.3;
 const WIDEST = 9;
+/** What is this near the lens is drawn as lines too, always, from NEAR_FROM (none of it) to NEAR_TO (all of it): right against the lens it would fill the picture. */
+const NEAR_FROM = 4.5;
+const NEAR_TO = 2.2;
 /** At most this wide per unit from the camera (about a third of the picture's height). */
 const CONE = 0.3;
 /** What lies this much nearer than the bug is in the way. */
@@ -41,6 +44,10 @@ export class SeeThrough {
   private readonly wider = uniform(1);
   /** 1: the bug is under the ground (only round it, ghosted); 0: as usual. */
   private readonly under = uniform(0);
+  /** 1: what is right against the lens is seen through (in play); 0: not (menus, debug views). */
+  readonly nearOn = uniform(1);
+  /** From how far from the lens the map begins to be seen through (NEAR_FROM; more while the view glides). */
+  readonly nearFrom = uniform(NEAR_FROM);
   /** Something is seen through now. */
   get on(): boolean {
     return this.amount.value > 0.3;
@@ -102,6 +109,12 @@ export class SeeThrough {
   private mask(was: B | null): B {
     return Fn(() => {
       const keep = (was ?? bool(true)).toVar();
+      // (right against the lens: lines, so what is behind it is seen)
+      const near = smoothstep(this.nearFrom, float(NEAR_TO), length(positionWorld.sub(cameraPosition))).mul(this.nearOn);
+      If(near.greaterThan(0.01), () => {
+        const line = fract(screenCoordinate.x.add(screenCoordinate.y).div(PITCH));
+        keep.assign(keep.and(line.lessThan(mix(float(1.01), float(LEFT * 2), near))));
+      });
       If(this.amount.greaterThan(0.01), () => {
         const low = step(min(this.at.y, cameraPosition.y).sub(UNDER), positionWorld.y);
         const ahead = this.open(this.ahead as unknown as THREE.Node<'vec3'>, AHEAD_ROUND).mul(float(1).sub(this.under));

@@ -101,15 +101,24 @@ export class FollowCamera {
     // the lowest clear angle at the full distance; with a wall right behind, the angle that sees farthest
     if (this.stays) {
       // (behind it, as far as ever; higher only where the map stands between it and the bug)
-      for (let e = CHASE_ELEVATION; e <= CHASE_MAX_ELEVATION + 1e-6; e += LIFT_STEP) {
+      // (straight behind first, at every height; only if none is clear, turned 30° either way: more, and the aim is no longer from behind)
+      for (const yaws of [[0], [0.52, -0.52]])
+      for (let e = CHASE_ELEVATION; e <= CHASE_MAX_ELEVATION + 1e-6; e += LIFT_STEP)
+        for (const yaw of yaws) {
+        // (behind it, or turned a little either way, the first that is clear)
+        const cy = Math.cos(yaw);
+        const sy = Math.sin(yaw);
+        const bx = (-fx / l) * cy - (-fz / l) * sy;
+        const bz = (-fx / l) * sy + (-fz / l) * cy;
         const c = Math.cos(e);
-        const d = this.dir.set((-fx / l) * c, Math.sin(e), (-fz / l) * c);
+        const d = this.dir.set(bx * c, Math.sin(e), bz * c);
         // (its middle and over its head both seen, and clear air where the view stands)
         outPos.copy(point).addScaledVector(d, CHASE_DISTANCE);
         if (
           obstacles.raycast(point.x + d.x * RAY_START, point.y + d.y * RAY_START, point.z + d.z * RAY_START, d.x, d.y, d.z, CHASE_DISTANCE - RAY_START) < 0 &&
           this.clear(obstacles, point.x, point.y + 1.4, point.z, outPos.x, outPos.y, outPos.z) &&
-          obstacles.sample(outPos.x, outPos.y, outPos.z) > 2
+          obstacles.sample(outPos.x, outPos.y, outPos.z) > 2 &&
+          this.nearClear(obstacles, outPos, point)
         )
           return outPos;
       }
@@ -134,6 +143,16 @@ export class FollowCamera {
     return outPos.copy(point).addScaledVector(d, bestDist);
   }
 
+  /** Whether the first stretch of the way from the view `eye` to `point` is clear air (the map there would be drawn as lines over it). */
+  private nearClear(o: CameraObstacles, eye: THREE.Vector3, point: THREE.Vector3): boolean {
+    const dx = point.x - eye.x;
+    const dy = point.y - eye.y;
+    const dz = point.z - eye.z;
+    const l = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+    for (let t = 1; t <= 6; t++) if (o.sample(eye.x + (dx / l) * t, eye.y + (dy / l) * t, eye.z + (dz / l) * t) < 1.2) return false;
+    return true;
+  }
+
   /** Whether the straight way from (ax, ay, az) to (bx, by, bz) is clear of the map. */
   private clear(o: CameraObstacles, ax: number, ay: number, az: number, bx: number, by: number, bz: number): boolean {
     const dx = bx - ax;
@@ -153,15 +172,25 @@ export class FollowCamera {
     // (the map between the two: the glide goes over it, as high as it must, rather than through it)
     this.arc = 0;
     const to = this.delta.copy(point).add(this.chaseOffset);
+    let over = false;
     for (let up = 0; up <= 24; up += 4) {
       const mx = (this.fromPos.x + to.x) / 2;
       const my = (this.fromPos.y + to.y) / 2 + up;
       const mz = (this.fromPos.z + to.z) / 2;
       if (this.clear(obstacles, this.fromPos.x, this.fromPos.y, this.fromPos.z, mx, my, mz) && this.clear(obstacles, mx, my, mz, to.x, to.y, to.z)) {
         this.arc = up;
+        over = true;
         break;
       }
       this.arc = up;
+    }
+    // (no way over it: a cut, straight to the view it goes to, rather than a glide through the map)
+    if (!over) {
+      this.controls.target.copy(point);
+      this.camera.position.copy(to);
+      this.glideT = -1;
+      this.wanted = this.placed = this.placedPhi = -1;
+      this.lift = 0;
     }
   }
 
@@ -200,8 +229,11 @@ export class FollowCamera {
       const u = Math.min(1, this.glideT / this.glideTime);
       const e = u * u * (3 - 2 * u);
       this.controls.target.lerpVectors(this.fromTarget, point, e);
-      this.camera.position.lerpVectors(this.fromPos, this.delta.copy(point).add(this.chaseOffset), e);
-      this.camera.position.y += this.arc * 4 * e * (1 - e);
+      const to = this.delta.copy(point).add(this.chaseOffset);
+      this.camera.position.lerpVectors(this.fromPos, to, e);
+      // (up first, then along: going up it rises early, going down it sinks late)
+      const v = to.y > this.fromPos.y ? Math.min(1, u * 1.8) : Math.max(0, (u - 0.45) / 0.55);
+      this.camera.position.y = this.fromPos.y + (to.y - this.fromPos.y) * v * v * (3 - 2 * v) + this.arc * Math.min(1, 4 * Math.min(u, 1 - u) * 1.6);
       if (this.obstacles) {
         // (the map between it and where it looks, now: up over it, a little at a time, before it is in the way)
         const o = this.obstacles;

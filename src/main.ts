@@ -514,6 +514,10 @@ const broodAim = new THREE.Vector3();
 let broodNear = 0;
 /** The bug a spiderling just bit (its damage, next, is the brood's); -1: none. */
 let lingBit = -1;
+/** When the last blast went off (ms). */
+let blastAt = -1e9;
+let blastLift = 0;
+let blastNeed = -1;
 const sacAt = new THREE.Vector3();
 /** A bug the brood just bit to death (its number turns into the word); -1: none. */
 let swarmedNow = -1;
@@ -1034,6 +1038,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         hud.box(match.items.list.find((q) => q.id === e.id)?.by ?? 'bee');
         break;
       case 'explosion':
+        // (the view holds where it is a moment: it does not go on into the crater)
+        blastAt = lastFrame;
+        blastLift = 0;
+        blastNeed = -1;
         if (!blastSoftened) {
           blastSoftened = true;
           stage.soften(120);
@@ -2905,7 +2913,36 @@ function frame(now: number): void {
     }
     // (an egg sac's brood: from above, over the clutter, the burst and those it runs to in the picture)
     const brooding = tracking && broodUntil > match.tick && match.projectiles.length === 0;
-    if (tracking && !swinging && !brooding) follow.update(target, dt);
+    // (just after a blast: the view holds still, as it was, and rises out of the map if the blast left it inside)
+    const held = lastFrame - blastAt < 500;
+    if (tracking && !swinging && !brooding && !held) follow.update(target, dt);
+    else if (tracking && held && !swinging && !brooding) {
+      const c = stage.camera.position;
+      // (and lifts as it holds, as high as what lies between it and the bug the view goes to next (4 to 8), so the way on starts from above it)
+      if (blastNeed < 0) {
+        const b = match.activeUnit.bug;
+        blastNeed = 4;
+        for (let k = 1; k <= 8; k++) {
+          const f = k / 9;
+          const px = c.x + (b.x - c.x) * f;
+          const pz = c.z + (b.z - c.z) * f;
+          let py = c.y + (b.y - c.y) * f;
+          let up = 0;
+          while (up < 8 && terrain.sample(px, py, pz) < 2) {
+            py += 1;
+            up++;
+          }
+          blastNeed = Math.max(blastNeed, up);
+        }
+      }
+      const lift = Math.min(dt * 12, Math.max(0, blastNeed - blastLift));
+      // (only into clear air: not up into what hangs over it)
+      if (terrain.sample(c.x, c.y + lift + 1, c.z) > 1.2) {
+        c.y += lift;
+        blastLift += lift;
+      } else blastLift = blastNeed;
+      for (let k = 0; k < 24 && terrain.sample(c.x, c.y, c.z) < 0.3; k++) c.y += 1;
+    }
     // (under the ground: from high above, so little stands between the view and the bug)
     // (aiming it: the view does not turn after the ant, which turns with the view; digging: it turns to the way it digs)
     if (burrowing) follow.overlook(holding ? 1.25 : 0.85, holding ? 29 : 21, dt, holding ? match.activeUnit.bug.hx : 0, holding ? match.activeUnit.bug.hz : 0);
@@ -2999,6 +3036,11 @@ function frame(now: number): void {
     // (an egg sac in flight behind the map: seen through it, round the sac)
     const sac = match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && !debugCamera && !inMenu ? projectiles.first(sacAt) : false;
     const sacHides = sac && swingBlocked(c, sacAt);
+    // (the map right against the lens seen through in play; not in the menus or a debug view)
+    seeThrough.nearOn.value = inMenu || debugCamera || intro ? 0 : 1;
+    // (at once as a glide starts, out of a special's view too; back slowly)
+    if (follow.gliding) seeThrough.nearFrom.value = 8;
+    else seeThrough.nearFrom.value += (4.5 - seeThrough.nearFrom.value) * (1 - Math.exp(-dt * 3));
     seeThrough.update(underGround || swingHides ? sp : sacHides ? sacAt : t, lookAhead, up, (playing && (follow.hides(terrain) || aheadHidden || underGround)) || swingHides || sacHides, dt, underGround);
   }
   wasSpecial = inScene() !== null;
@@ -3178,7 +3220,12 @@ function placeLabels(): void {
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
     // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
-    if (dist < Math.max(4, u.bug.species.radius * 7) && i !== match.active && !debugCamera) v.view.root.visible = false;
+    if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && match.phase === 'aim' && !follow.gliding) && !debugCamera) v.view.root.visible = false;
+    // (another bug between the view and what it looks at, big in the picture: not drawn either)
+    else if (i !== match.active && !debugCamera && !menus.setup && dist < stage.camera.position.distanceTo(stage.controls.target) - 3) {
+      const tall = (u.bug.species.radius * 2) / (dist * 2 * Math.tan((stage.camera.fov * Math.PI) / 360));
+      if (tall > 0.12) v.view.root.visible = false;
+    }
     // (a narrow lens, as a special attack's scene has, brings it nearer)
     const seen = dist * (Math.tan((stage.camera.fov * Math.PI) / 360) / LENS);
     v.face.near(seen < 60, seen);
