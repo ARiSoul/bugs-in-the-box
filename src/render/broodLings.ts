@@ -174,7 +174,7 @@ export class BroodLings {
     this.held = new THREE.Mesh(yarnGeometry, this.heldMat);
     this.unwound = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 4, 1, true).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.85, depthWrite: false, fog: false, toneMapped: false }), WOUND);
     this.way = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.75, depthWrite: false, fog: false, toneMapped: false }), WAY);
-    this.ahead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), AHEAD);
+    this.ahead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.25, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), AHEAD);
     this.ahead.renderOrder = 9;
     this.unwound.frustumCulled = this.way.frustumCulled = this.ahead.frustumCulled = false;
     const thread = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
@@ -314,7 +314,7 @@ export class BroodLings {
       this.upK = 0;
       if (this.posed) {
         view.pose.weight = 0;
-        view.pose.stoop = 0;
+        view.pose.stoop = view.pose.brace = view.pose.sink = 0;
         this.posed = false;
       }
       return;
@@ -352,7 +352,9 @@ export class BroodLings {
     pose.sway = Math.sin(t * 2.2);
     pose.spread = 0.25;
     pose.fold = 0.4;
-    pose.tie = pose.brace = pose.quake = 0;
+    pose.tie = pose.quake = 0;
+    // (its middle pair down to its sides as props: it stands on four, not two thin ones)
+    pose.brace = 1;
     pose.sink = 0.15;
     this.chest.copy(c).multiplyScalar(u.bug.species.radius);
     view.root.localToWorld(this.chest);
@@ -494,7 +496,7 @@ export class BroodLings {
         this.p.set(k.x + Math.cos(turn) * r, k.y + h, k.z + Math.sin(turn) * r);
         this.f.set(-Math.sin(turn), 0, Math.cos(turn));
         this.q.setFromUnitVectors(UP, this.f);
-        this.m.compose(this.p, this.q, this.s.set(sc, sc * 4, sc));
+        this.m.compose(this.p, this.q, this.s.set(sc * 0.6, sc * 9, sc * 0.6));
         this.swirl.setMatrixAt(m++, this.m);
       }
     this.swirl.count = m;

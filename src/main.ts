@@ -427,13 +427,19 @@ function broodView3(dt: number): void {
     broodEyeAt = lastFrame;
     const looks = [broodAt, ...new Set([...broodTargets, ...broodHurt.keys()])].map((p) => (typeof p === 'number' ? bugViews[p].view.root.position : p));
     let best = -1e9;
-    for (let k = 0; k < 24; k++) {
-      // (from behind the shooter first, then round; and higher, where lower is hidden)
+    for (let k = 0; k < 25; k++) {
+      // (from behind the shooter first, then round; and higher, where lower is hidden; but first the way the view
+      // already looks from, raised to 35° at least: no jump at the burst)
       const sp = match.activeUnit.bug;
       const yaw = k % 8;
       const a = Math.atan2(sp.x - broodAt.x, sp.z - broodAt.z) + (yaw % 2 ? 1 : -1) * Math.ceil(yaw / 2) * (Math.PI / 4);
       const e = [0.7, 0.95, 1.15][Math.floor(k / 8)];
-      swingCam.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+      if (k === 24) {
+        const c = stage.camera.position;
+        const ca = Math.atan2(c.x - broodAim.x, c.z - broodAim.z);
+        const ce = Math.max(0.62, Math.asin(Math.max(-1, Math.min(1, (c.y - broodAim.y) / Math.max(1e-3, c.distanceTo(broodAim))))));
+        swingCam.set(Math.sin(ca) * Math.cos(ce), Math.sin(ce), Math.cos(ca) * Math.cos(ce));
+      } else swingCam.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
       const eye = at.copy(broodAim).addScaledVector(swingCam, far0);
       let seen = 0;
       for (const p of looks) {
@@ -456,7 +462,7 @@ function broodView3(dt: number): void {
             const pz = eye.z - swingCam.z * along + (rz / rl) * side * along;
             if (terrain.sample(px, py, pz) < 1) near++;
           }
-      const score = seen * 10 + (room < 0 ? 1 : room / far0) * 15 - near * 4 - yaw - Math.floor(k / 8) * 2;
+      const score = seen * 10 + (room < 0 ? 1 : room / far0) * 15 - near * 4 + (k === 24 ? 6 : -yaw - Math.floor(k / 8) * 2);
       if (score > best) {
         best = score;
         broodEye.copy(swingCam);
@@ -539,6 +545,19 @@ const sacAt = new THREE.Vector3();
 const rollWay = new THREE.Vector3(0, 0, 1);
 const rollEye = new THREE.Vector3();
 const ROLL_VIEW = 24;
+/** Whether the map stands close before the view at `eye` looking along (dx, dy, dz), low in the picture (where a block would fill its bottom). */
+function rollCramped(eye: THREE.Vector3, dx: number, dy: number, dz: number): boolean {
+  // (the lower part of the picture, its middle and its sides, out to 8 units)
+  for (const along of [2, 4, 6, 8])
+    for (const side of [-0.45, 0, 0.45])
+      for (const low of [0.12, 0.28]) {
+        const x = eye.x + dx * along - dz * side * along;
+        const y = eye.y + dy * along - low * along;
+        const z = eye.z + dz * along + dx * side * along;
+        if (terrain.sample(x, y, z) < 0.8) return true;
+      }
+  return false;
+}
 /** Whether a bowled sac has the view now. */
 function rollViewed(): boolean {
   const p = match.projectiles[0];
@@ -3070,13 +3089,18 @@ function frame(now: number): void {
       const eye = rollEye;
       const ya = Math.atan2(rollWay.x, rollWay.z);
       // (nearer once it is small; never so low that what stands about is between)
-      const back = bowled.rolled > (bowled.weapon.thread ?? 44) * 0.6 ? 7 : 8.5;
-      search: for (const up of [5.5, 8, 11, 14])
+      const back = bowled.rolled > (bowled.weapon.thread ?? 44) * 0.6 ? 7 : 8;
+      const fx = sacAt.x + rollWay.x * 3;
+      const fz = sacAt.z + rollWay.z * 3;
+      search: for (const up of [6.5, 9, 12, 15])
         for (const turn of [0, 0.6, -0.6, 1.1, -1.1]) {
           eye.set(sacAt.x - Math.sin(ya + turn) * back, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * back);
           const d = at2.copy(eye).sub(sacAt);
           const l = d.length();
-          if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5) break search;
+          // (it sees the ball, and the ground a little before it: what it rolls into is in the picture too)
+          const g = at3.set(fx - eye.x, sacAt.y - eye.y, fz - eye.z);
+          const gl = g.length();
+          if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5 && terrain.raycast(eye.x, eye.y, eye.z, g.x / gl, g.y / gl, g.z / gl, gl - 0.5) < 0 && !rollCramped(eye, d.x / -l, d.y / -l, d.z / -l)) break search;
         }
       // (dropping off an edge: it goes down after it, slower, from higher, so it looks over the edge, not through it)
       const falls = bowled.vy < -5;
