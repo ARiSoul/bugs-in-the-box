@@ -409,6 +409,8 @@ function broodView3(dt: number): void {
     for (const unit of all) broodAim.add(bugViews[unit].view.root.position);
     broodAim.divideScalar(all.size);
   } else if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
+  // (its first 0.4 s, while the ring opens: on the burst itself)
+  if (match.hatch && match.hatch.ticks < 24) broodAim.copy(broodAt);
   // (never a point in the map: up out of it)
   for (let k = 0; k < 12 && terrain.sample(broodAim.x, broodAim.y, broodAim.z) < 1; k++) broodAim.y += 1;
   // (the brood at its enemy: nearer, for the swarm)
