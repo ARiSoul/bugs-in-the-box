@@ -130,6 +130,8 @@ export class BugView {
   private readonly backUp = new THREE.Vector3();
   /** A blow lands: it glows white (1), fading over FLASH seconds. */
   flash = 0;
+  /** What a flash lights it toward (white, unless set; back to white when the flash is gone). */
+  readonly flashTo = new THREE.Color(0xffffff);
   /** Set in caramel (0..1): it takes a dark amber, its shape kept. */
   amber = 0;
   private amberNow = 0;
@@ -499,18 +501,23 @@ export class BugView {
   private glow(dt: number): void {
     if (!this.flashing) for (const tint of this.tints) tint.emissive.copy(tint.m.emissive);
     this.flashing = this.flash > 0;
-    for (const tint of this.tints) tint.m.emissive.copy(tint.emissive).lerp(FLASH_WHITE, this.flash * 0.8);
+    for (const tint of this.tints) tint.m.emissive.copy(tint.emissive).lerp(this.flashTo, this.flash * 0.8);
     this.flash = Math.max(0, this.flash - dt / FLASH);
+    if (this.flash === 0) this.flashTo.copy(FLASH_WHITE);
   }
 
   /** Venom in it: a green glow over its own, that pulses; gone with the venom. */
   private poisoned(dt: number): void {
     // (its own glow, as kept for its flashes: never one taken mid-flash, which would stay white)
-    if (!this.venomBase) this.venomBase = this.tints.map((t) => (this.flashing ? t.emissive : t.m.emissive).clone());
+    // (its first pulse a moment after the venom is in: the bite's flash first, then the green)
+    if (!this.venomBase) {
+      this.venomBase = this.tints.map((t) => (this.flashing ? t.emissive : t.m.emissive).clone());
+      this.venomT = -0.3;
+    }
     this.venomNow += (this.venom - this.venomNow) * (1 - Math.exp(-dt * 3));
     this.venomT += dt;
     // (over its own colour, never instead of it: a green light that comes and goes, twice a second)
-    const k = this.venomNow < 0.001 && this.venom === 0 ? 0 : this.venomNow * (0.08 + 0.22 * Math.pow(Math.max(0, Math.sin(this.venomT * 12.6)), 6));
+    const k = this.venomNow < 0.001 && this.venom === 0 ? 0 : this.venomT < 0 ? 0.0001 : this.venomNow * (0.08 + 0.22 * Math.pow(Math.max(0, Math.sin(this.venomT * 12.6)), 6));
     if (!this.flashing && this.amberNow < 0.01) this.tints.forEach((t, i) => t.m.emissive.copy((this.venomBase as THREE.Color[])[i]).lerp(VENOM_GLOW, k));
     if (k === 0) {
       this.venomBase = null;

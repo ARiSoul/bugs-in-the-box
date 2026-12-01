@@ -403,19 +403,28 @@ function broodView3(dt: number): void {
   // (weighted to the brood while it runs: it, more than those it runs to, is the scene; once it bites, those it bit)
   if (broodHurt.size > 0) {
     // (every bug it runs to or has bitten, not only the bitten: none of them is left out of the picture)
-    const all = new Set([...broodHurt.keys(), ...broodTargets.filter((t) => match.units[t]?.bug.alive)]);
+    // (but one fallen far below the burst, that it does not reach, is let go: halfway to it is in the map)
+    const all = new Set([...broodHurt.keys(), ...broodTargets.filter((t) => match.units[t]?.bug.alive && match.units[t].bug.y > broodAt.y - 5)]);
     broodAim.set(0, 0, 0);
     for (const unit of all) broodAim.add(bugViews[unit].view.root.position);
     broodAim.divideScalar(all.size);
   } else if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
+  // (never a point in the map: up out of it)
+  for (let k = 0; k < 12 && terrain.sample(broodAim.x, broodAim.y, broodAim.z) < 1; k++) broodAim.y += 1;
   // (the brood at its enemy: nearer, for the swarm)
   const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
   // (only on one: with more, all of them are kept in the picture)
   const one = new Set(broodTargets).size <= 1;
   broodNear += ((one && (swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5)) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
   const far0 = Math.min(30, Math.max(14, spread * 1.5 + 7)) * (1 - 0.25 * broodNear);
+  // (the way it looks from, picked at the burst; picked again if the map comes between as the scene moves on, as when
+  // the brood goes off an edge to those below: a lid over them would fill the picture)
+  const back = terrain.raycast(broodAim.x, broodAim.y, broodAim.z, broodEye.x, broodEye.y, broodEye.z, far0);
+  if (broodEyeSet && back >= 0 && back < far0 * 0.6 && lastFrame - broodEyeAt > 600) broodEyeSet = false;
   if (!broodEyeSet) {
     broodEyeSet = true;
+    broodEyeAt = lastFrame;
+    const looks = [broodAt, ...new Set([...broodTargets, ...broodHurt.keys()])].map((p) => (typeof p === 'number' ? bugViews[p].view.root.position : p));
     let best = -1e9;
     for (let k = 0; k < 24; k++) {
       // (from behind the shooter first, then round; and higher, where lower is hidden)
@@ -426,7 +435,7 @@ function broodView3(dt: number): void {
       swingCam.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
       const eye = at.copy(broodAim).addScaledVector(swingCam, far0);
       let seen = 0;
-      for (const p of [broodAt, ...broodTargets.map((t) => bugViews[t].view.root.position)]) {
+      for (const p of looks) {
         const d = at2.copy(p).sub(eye);
         const l = d.length();
         if (terrain.raycast(eye.x, eye.y, eye.z, d.x / l, d.y / l, d.z / l, l - 1.2) < 0) seen++;
@@ -508,6 +517,8 @@ const broodAt = new THREE.Vector3();
 let broodTargets: number[] = [];
 const broodEye = new THREE.Vector3();
 let broodEyeSet = false;
+/** When (ms) it was picked. */
+let broodEyeAt = 0;
 let broodUntil = -1;
 const broodAim = new THREE.Vector3();
 /** How far the brood's view has come in for the swarm (0..1). */
@@ -1288,7 +1299,11 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (its damage, that comes next, joins the brood's number)
         lingBit = e.target;
         // (a soft flash, not lit again while it is still on: bite after bite it would wash the bug out)
-        if (bugViews[e.target].view.flash <= 0) bugViews[e.target].view.flash = 0.12;
+        // (toward its own team's colour, never white: it stays its colour)
+        if (bugViews[e.target].view.flash <= 0) {
+          bugViews[e.target].view.flash = 0.12;
+          bugViews[e.target].view.flashTo.set(match.teams[match.units[e.target].team].color);
+        }
         // (bitten to death by the brood)
         if (!match.units[e.target].bug.alive || match.units[e.target].bug.health <= 0) {
           // (its number becomes the word: one line over it)
@@ -2727,6 +2742,7 @@ function frame(now: number): void {
     v.face.jaws(!u.bug.alive ? 0.3 : i === match.active && match.charging ? match.power : 0.12 + 0.1 * Math.sin(now * 0.002 + i * 2));
   });
   // (an egg sac's brood, as it runs)
+  broodLings.lens.copy(stage.camera.position);
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   broodLings.hideHeld = follow.gliding;
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);

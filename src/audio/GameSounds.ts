@@ -50,6 +50,19 @@ const FLOCK_SCENE: readonly Cue[] = [
   [1.68, 'crown'],
   [2.03, 'beesOut'],
 ];
+/** An egg sac's making (2.5 s): threads plucked as its legs weave, the silk drawn in, and the sac made. */
+const SAC_SCENE: readonly Cue[] = [
+  [0.05, 'cloth', 0.6, 1.3],
+  [0.2, 'thread', 0.5, 1.2],
+  [0.45, 'thread', 0.5, 1.35],
+  [0.7, 'thread', 0.5, 1.1],
+  [0.95, 'thread', 0.5, 1.45],
+  [1.15, 'wings', 0.45, 1.4],
+  [1.3, 'cloth', 0.7, 0.9],
+  [1.55, 'thread', 0.45, 1.6],
+  [1.85, 'cloth', 0.8, 1.1],
+  [2.25, 'webOpen', 0.9, 1.15],
+];
 /** ...and from when its hit is seen. */
 const COLUMN_END: readonly Cue[] = [[3.52, 'finale']];
 const BROOD_END: readonly Cue[] = [[0.45, 'pour', 0.9, 1.3], [3.42, 'finale']];
@@ -100,6 +113,7 @@ export class GameSounds {
   private readonly rooms = new Map<string, LoopSound>();
   private scenario = '';
   private sceneTime = -1;
+  private sacTime = -1;
   private hitTime = -1;
   private wasStance = false;
   private lastSecond = -1;
@@ -524,6 +538,13 @@ export class GameSounds {
       this.sceneTime = -1;
       if (!match.stance) engine.stopScene();
     }
+    // ---- an egg sac's making, by the special's own ticks
+    if (match.phase === 'special' && special === 'sac') {
+      const st = (match.currentWeapon.sceneTicks - match.specialTicks) / 60;
+      if (this.sacTime < 0) this.sacTime = 0;
+      this.cues(SAC_SCENE, this.sacTime, st, b);
+      this.sacTime = st;
+    } else this.sacTime = -1;
     if (column.active && column.hitFor >= 0) {
       this.cues(COLUMN_END, this.hitTime, column.hitFor, b);
       this.hitTime = column.hitFor;

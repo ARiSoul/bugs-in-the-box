@@ -11,6 +11,8 @@ const BITS_TIME = 0.7;
 const HUSK = 3;
 /** How much bigger than its body the match keeps a spiderling is drawn (so it reads). */
 const LING_SIZE = 1.6;
+/** Nearer the lens than this, a spiderling is not drawn (it would fill the picture). */
+const LENS = 3.5;
 /** The sac's making: threads drawn in to it, and motes of silk in the swirl. */
 const STRANDS = 16;
 const SWIRL = 36;
@@ -115,6 +117,8 @@ export class BroodLings {
   private cocoonR = 1;
   /** Where the brood is, about (the middle of the ones still running), for the view. */
   readonly middle = new THREE.Vector3();
+  /** Where the view is (set before `update`): one right against the lens is not drawn. */
+  readonly lens = new THREE.Vector3(1e9, 0, 0);
 
   constructor(scene: THREE.Scene) {
     // (pale, as hatchlings are, so they read on any ground; their legs dark, a dark edge round them)
@@ -354,8 +358,11 @@ export class BroodLings {
         const ph = (now / 1050 + v.unit * 0.37 + lag) % 1;
         const side = (v.unit * 7 + Math.floor(now / 1050 + lag) * 2 + Math.round(lag * 3)) % 3 - 1;
         const r = b.species.radius;
-        const k = 0.36 * (ph < 0.2 ? ph / 0.2 : 1 - (ph - 0.2) / 0.8);
-        this.m.makeScale(k, k * 1.6, k).setPosition(p.x + side * r * 0.5, p.y - r * 0.3 - ph * ph * 1.2, p.z + side * r * 0.3);
+        // (a bright head as it comes, then drawn out in a streak behind it as it falls: seen in a still frame too)
+        const k = 0.36 * (ph < 0.15 ? 1.25 * ph / 0.15 : 1 - (ph - 0.15) / 0.85);
+        const fall = ph * ph * 1.4;
+        const tail = Math.min(0.6, 3.6 * ph * ph);
+        this.m.makeScale(k, k * 1.6 + tail * 0.5, k).setPosition(p.x + side * r * 0.5, p.y - r * 0.3 - fall + tail * 0.25, p.z + side * r * 0.3);
         this.drips.setMatrixAt(d++, this.m);
       }
     }
@@ -365,6 +372,7 @@ export class BroodLings {
     const h = match.hatch;
     let n = 0;
     this.middle.set(0, 0, 0);
+    let mid = 0;
     if (h)
       h.lings.forEach((l, i) => {
         const s = (this.last[i] ??= { x: 0, y: 0, z: 0, fx: 0, fz: 1, gone: -1, was: false });
@@ -385,6 +393,8 @@ export class BroodLings {
         const b = l.bug;
         this.p.set(b.px + (b.x - b.px) * alpha, b.py + (b.y - b.py) * alpha - b.species.radius, b.pz + (b.z - b.pz) * alpha);
         this.middle.add(this.p);
+        mid++;
+        if (this.p.distanceToSquared(this.lens) < LENS * LENS) continue;
         // (turned the way it runs, its back to what it stands on; a quick bob as it scuttles)
         this.f.set(b.hx, b.hy, b.hz);
         if (this.f.lengthSq() < 1e-4) this.f.set(b.fx, 0, b.fz);
@@ -466,8 +476,8 @@ export class BroodLings {
     this.lings.visible = this.legs.visible = this.edge.visible = this.mark.visible = n > 0;
     if (n > 0) {
       this.lings.instanceMatrix.needsUpdate = this.legs.instanceMatrix.needsUpdate = this.edge.instanceMatrix.needsUpdate = this.mark.instanceMatrix.needsUpdate = true;
-      this.middle.divideScalar(n);
     }
+    if (mid > 0) this.middle.divideScalar(mid);
     // (the burst's bits, and the husk left behind)
     const t = (now - this.burstAt) / 1000;
     this.bits.visible = this.burstAt >= 0 && t < BITS_TIME;
