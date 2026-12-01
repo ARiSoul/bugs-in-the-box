@@ -544,7 +544,7 @@ const sacAt = new THREE.Vector3();
 /** A bowled sac's view: which way it rolls (level), where the view would be; from how many ticks after the bowl. */
 const rollWay = new THREE.Vector3(0, 0, 1);
 const rollEye = new THREE.Vector3();
-const ROLL_VIEW = 24;
+const ROLL_VIEW = 4;
 /** Whether the map stands close before the view at `eye` looking along (dx, dy, dz), low in the picture (where a block would fill its bottom). */
 function rollCramped(eye: THREE.Vector3, dx: number, dy: number, dz: number): boolean {
   // (the lower part of the picture, its middle and its sides, out to 8 units)
@@ -1314,7 +1314,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (a burst of silk, a stop of a few frames and a moment slow, as a swing's bite has)
         swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
         const n = e.targets.filter((t) => t >= 0).length;
-        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 8, e.z), 1.3);
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 4, e.z), 1.3, 1, false);
         shake = Math.max(shake, 0.16);
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
@@ -2774,7 +2774,7 @@ function frame(now: number): void {
   broodLings.lens.copy(stage.camera.position);
   broodLings.steers = !notMine();
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
-  broodLings.hideHeld = follow.gliding;
+  broodLings.hideHeld = false;
   // (the spider up on its hind legs with the sac, and bowling it)
   broodLings.poseSpider(bugViews[match.active].view, match, now, scaled);
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
@@ -3080,10 +3080,16 @@ function frame(now: number): void {
     // stays where it is and looks down after it)
     const bowled = match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > ROLL_VIEW && !debugCamera && !inMenu ? match.projectiles[0] : null;
     if (bowled && projectiles.first(sacAt)) {
+      // (at the release: from where the view is, then it swings round behind the way it rolls)
+      if (bowled.age <= ROLL_VIEW + 1) {
+        const c = stage.camera.position;
+        const l = Math.hypot(sacAt.x - c.x, sacAt.z - c.z) || 1;
+        rollWay.set((sacAt.x - c.x) / l, 0, (sacAt.z - c.z) / l);
+      }
       if (bowled.vx * bowled.vx + bowled.vz * bowled.vz > 0.5) {
         const l = Math.hypot(bowled.vx, bowled.vz);
         // (a little behind the way it turns: the view swings after it, not with it)
-        rollWay.lerp(at3.set(bowled.vx / l, 0, bowled.vz / l), 1 - Math.exp(-dt * 2.5)).normalize();
+        rollWay.lerp(at3.set(bowled.vx / l, 0, bowled.vz / l), 1 - Math.exp(-dt * 3.2)).normalize();
       }
       // (behind it; where that is in the map or behind something, a little to a side, then higher)
       const eye = rollEye;
@@ -3094,7 +3100,9 @@ function frame(now: number): void {
       const fz = sacAt.z + rollWay.z * 3;
       search: for (const up of [6.5, 9, 12, 15])
         for (const turn of [0, 0.6, -0.6, 1.1, -1.1]) {
-          eye.set(sacAt.x - Math.sin(ya + turn) * back, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * back);
+          // (higher, nearer: the ball as big in the picture)
+          const near = up >= 12 ? 4.5 : up >= 9 ? 5.5 : back;
+          eye.set(sacAt.x - Math.sin(ya + turn) * near, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * near);
           const d = at2.copy(eye).sub(sacAt);
           const l = d.length();
           // (it sees the ball, and the ground a little before it: what it rolls into is in the picture too)
@@ -3340,7 +3348,7 @@ function placeLabels(): void {
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
     // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
-    if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && (match.phase === 'aim' || match.phase === 'special') && !follow.gliding) && !debugCamera) v.view.root.visible = false;
+    if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && (match.phase === 'aim' || match.phase === 'special') && (!follow.gliding || match.stance)) && !debugCamera) v.view.root.visible = false;
     // (another bug between the view and what it looks at, big in the picture: not drawn either)
     else if (i !== match.active && !debugCamera && !menus.setup && dist < stage.camera.position.distanceTo(stage.controls.target) - 3) {
       const tall = (u.bug.species.radius * 2) / (dist * 2 * Math.tan((stage.camera.fov * Math.PI) / 360));
