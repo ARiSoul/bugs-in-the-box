@@ -434,6 +434,8 @@ export const microwave: TerrainGenerator = (terrain, seed, layout) => {
     const ez = mmZ + L(26) + L(rand(-2, 2));
     cableAlong([mmX + L(dx), WORKTOP + L(5.6), mmZ + L(9), mmX + L(dx) * 1.5, WORKTOP + L(3), mmZ + L(15), ex, WORKTOP + 0.5, ez - L(4), ex, WORKTOP + 0.6, ez], 0.4, col);
     rod(ex, WORKTOP + 0.9, ez, ex + L(dx) * 0.3, WORKTOP + 0.9, ez + L(6), 0.75, col, 0.4);
+    // (the probe's grip has a body: a bug stands on it and a shot stops on it, as on the screwdriver beside it)
+    hide(capsule(ex, WORKTOP + 1, ez, ex + L(dx) * 0.3, WORKTOP + 1, ez + L(6), 1));
     rod(ex + L(dx) * 0.3, WORKTOP + 0.9, ez + L(6), ex + L(dx) * 0.4, WORKTOP + 0.9, ez + L(9), 0.2, 0xc6cacf, 0.3, 0.9);
   }
   const sdX = bx1 + L(6);

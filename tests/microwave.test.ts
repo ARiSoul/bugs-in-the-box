@@ -106,3 +106,23 @@ describe('Microwave (microwave)', () => {
     expect(m.turntableTurns).toBe(1);
   });
 });
+
+describe('Microwave: drawn rods have a body', () => {
+  it('every drawn rod thick enough to stand on (radius 0.7 or more) is solid along its middle', () => {
+    for (const seed of [1, 4, 7]) {
+      const { t, layout } = make(seed);
+      const rods = layout.features.filter((f) => f.kind === 'rod' && (f.radius ?? 0) >= 0.7);
+      expect(rods.length).toBeGreaterThan(0);
+      for (const f of rods) {
+        const p = f.path ?? [];
+        // (its middle, and a quarter of the way in from each end)
+        for (const k of [0.25, 0.5, 0.75]) {
+          const x = p[0] + (p[3] - p[0]) * k;
+          const y = p[1] + (p[4] - p[1]) * k;
+          const z = p[2] + (p[5] - p[2]) * k;
+          expect(t.sample(x, y, z), `seed ${seed}: a rod of radius ${f.radius} at (${x.toFixed(1)}, ${y.toFixed(1)}, ${z.toFixed(1)}) has no body`).toBeLessThan(0);
+        }
+      }
+    }
+  });
+});
