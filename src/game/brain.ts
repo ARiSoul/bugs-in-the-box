@@ -5,7 +5,7 @@ import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -92,6 +92,8 @@ const SWING_AFTER = 200;
 /** The ways round from straight at an enemy it shoots its thread (radians), and how near a swing held on to must come to an enemy for letting go to be tried. */
 const SWING_YAWS = [0, -0.3, 0.3, -0.6, 0.6];
 const SWING_NEAR = 9;
+/** From a place it could walk to, a swing held on to is followed this long (ticks): its first sweep. */
+const SPOT_SWING = 150;
 const BURST_COST = 10;
 const BURST_NEAR = 8;
 const LANDS = 300;
@@ -676,58 +678,59 @@ export class Brain {
    * each swing played out in its head with the match's own (the first enemy it comes to is bitten, by its speed), held on
    * to; where that passes near an enemy, let go of at a few times too. The best, if any bites.
    */
-  private trySwing(match: Match, u: Unit, w: Weapon, index: number, e: Unit, yaw: number): void {
-    const b = u.bug;
+  private trySwing(match: Match, u: Unit, w: Weapon, index: number, e: Unit, yaw: number, from: Bug = u.bug, plans: Plan[] = this.plans, limit = SWING_TICKS): number {
+    const b = from;
+    if (u.web >= 0) return 0;
     const ex = e.bug.x - b.x;
     const ez = e.bug.z - b.z;
     const l = Math.sqrt(ex * ex + ez * ez);
-    if (l < 1e-3 || l > w.reach * 1.5) return;
+    if (l < 1e-3 || l > w.reach * 1.5) return 0;
     rotate2(ex / l, ez / l, yaw);
     const fx = rot[0];
     const fz = rot[1];
-    const was = [b.fx, b.fz, b.hx, b.hz, u.aimH, u.aimV];
+    const was = [b.fx, b.fz, b.hx, b.hz];
     let best: Plan | null = null;
     for (const up of SWING_UPS) {
-      // (where the match would find its hold: turned that way, aimed that high)
+      // (where the match would find its hold: turned that way, aimed that high, as `Match.swingAt` does)
       b.fx = b.hx = fx;
       b.fz = b.hz = fz;
-      u.aimV = up;
-      u.aimH = Math.sqrt(1 - up * up);
-      const at = match.swingAt(u, w);
+      const aimH = Math.sqrt(1 - up * up);
+      b.direction(aimH, up, dir);
       b.fx = was[0];
       b.fz = was[1];
       b.hx = was[2];
       b.hz = was[3];
-      u.aimH = was[4];
-      u.aimV = was[5];
-      if (!at) continue;
+      const t = match.field.raycast(b.x, b.y, b.z, dir[0], dir[1], dir[2], w.reach);
+      if (t < b.species.radius + 1.5 || dir[1] * t < SWING_RISE) continue;
+      const at = [b.x + dir[0] * t, b.y + dir[1] * t, b.z + dir[2] * t];
       // (held on to first: where it bites, or how near it comes to one)
-      const held = this.swingOut(match, u, at, 0, fx, fz);
+      const held = this.swingOut(match, u, at, 0, fx, fz, b, limit);
       const tries = held.unit ? [0] : held.near < SWING_NEAR ? SWING_LETGO : [];
       for (const release of tries) {
-        const hit = release === 0 ? held : this.swingOut(match, u, at, release, fx, fz);
+        const hit = release === 0 ? held : this.swingOut(match, u, at, release, fx, fz, b, limit);
         if (!hit.unit) continue;
         const score = this.harmScore(u, hit.unit, Math.round(swingDamage(w.damage, hit.speed))) * 0.9;
-        if (score > 0 && (!best || score > best.score)) best = { weapon: index, fx, fz, aimH: Math.sqrt(1 - up * up), aimV: up, charge: 0, score, target: hit.unit.id, mark: null, release };
+        if (score > 0 && (!best || score > best.score)) best = { weapon: index, fx, fz, aimH, aimV: up, charge: 0, score, target: hit.unit.id, mark: null, release };
       }
     }
-    if (best) this.plans.push(best);
+    if (best) plans.push(best);
+    return best ? best.score : 0;
   }
 
   /**
    * A swing from its hold at `at`, let go of at tick `release` (0: never), played out: the enemy it bites first, and how
    * fast it went then (none: it bites nobody); and how near it came to an enemy (beyond both bodies).
    */
-  private swingOut(match: Match, u: Unit, at: readonly number[], release: number, fx: number, fz: number): { unit: Unit | null; speed: number; near: number } {
+  private swingOut(match: Match, u: Unit, at: readonly number[], release: number, fx: number, fz: number, from: Bug = u.bug, limit = SWING_TICKS): { unit: Unit | null; speed: number; near: number } {
     const probe = new Bug(u.bug.species);
-    probe.copy(u.bug);
+    probe.copy(from);
     probe.fx = fx;
     probe.fz = fz;
     const s: Swing = startSwing(probe, u.id, at, match.field);
     step.move = step.turn = step.faceX = step.faceZ = 0;
     step.jump = step.run = false;
     const g = match.physics.gravity;
-    const last = (release > 0 ? Math.min(release, SWING_TICKS) : SWING_TICKS) + SWING_AFTER;
+    const last = release > 0 ? Math.min(release, SWING_TICKS) + SWING_AFTER : Math.min(limit, SWING_TICKS + SWING_AFTER);
     let near = 1e9;
     // (as the match sets it out: on its thread in the tick it is shot)
     pullSwing(probe, s, 0, 0, g);
@@ -935,7 +938,7 @@ export class Brain {
       const best = this.bestOf(this.plans);
       // (a gale loaded and taken, and nobody in its reach from here: it looks for a place that brings one in, once)
       const sp = match.specialOf(u);
-      const galeIdle = sp >= 0 && this.specials && match.arsenal[sp].kind === 'gale' && match.canUse(u, sp) && !this.plans.some((p) => p.weapon === sp) && this.walks === 0;
+      const galeIdle = sp >= 0 && this.specials && (match.arsenal[sp].kind === 'gale' || match.arsenal[sp].kind === 'swing') && match.canUse(u, sp) && !this.plans.some((p) => p.weapon === sp) && this.walks === 0;
       // (weak, nothing good from here: it plays dead where it is, if it can, rather than go looking)
       if (this.weakDead(match, u, best ? best.score : 0)) {
         this.choose(match, u);
@@ -1050,6 +1053,14 @@ export class Brain {
       for (const e of enemies)
         this.queue.push(() => {
           const score = this.tryGale(match, u, gale, sp, e, s.bug, []);
+          if (score * 0.9 > s.best) s.best = score * 0.9;
+        });
+    // (a Silk Swing, loaded and taken, from there: straight at each enemy, its swing followed a short while)
+    const swing = sp >= 0 && this.specials && match.arsenal[sp].kind === 'swing' && match.canUse(u, sp) ? match.arsenal[sp] : null;
+    if (swing)
+      for (const e of enemies)
+        this.queue.push(() => {
+          const score = this.trySwing(match, u, swing, sp, e, 0, s.bug, [], SPOT_SWING);
           if (score * 0.9 > s.best) s.best = score * 0.9;
         });
     for (const e of enemies)

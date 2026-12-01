@@ -6,7 +6,7 @@ Each phase must end with something playable or measurable. Do not move on to the
 
 A PC proof of concept: six maps, four species with their own traits, defences and specials, building and hiding, boxes, levels and passives, a computer opponent, local and online matches (a room server, lockstep, checked by the server), all synthesized sound and music. Under it: a linked engine (attributes, effects, triggers, abilities, reactions, settings), whole matches as records checked across clients, the player's data in the browser first.
 
-**Next**, in this order: the Silk Swing needs places to hold (the computer finds a swing that bites in few turns: spiders win 31% with it, at levels 3 and 3; it could walk under a ledge first, or reach further); the Blackout Swarm looks strong (cockroaches win 62% with it, 50% with the Wing Storm); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
+**Next**, in this order: the Silk Swing is a special of places (a ceiling or a ledge over the enemy): the computer also walks to where one is, and spiders win 35% with it at levels 3 and 3 (39% with the Web Bow; spiders are the weakest species either way)); the Blackout Swarm looks strong (cockroaches win 62% with it, 50% with the Wing Storm); then the rest of the systems and mechanics (more settings, music-driven scenery). Hosting the room server is one of the last steps.
 
 ## Phase 0 · Terrain (done)
 - [x] Density grid + chunked Surface Nets

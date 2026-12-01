@@ -433,7 +433,7 @@ export const SILK_SWING: Weapon = {
   kind: 'swing',
   species: 'spider',
   damage: 75,
-  reach: 30,
+  reach: 40,
   push: 16,
   sceneTicks: 96,
   color: 0xe8eef2,

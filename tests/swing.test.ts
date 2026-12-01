@@ -215,4 +215,29 @@ describe('Silk Swing', () => {
     expect(of(e, 'swingHit')[0]?.target).toBe(m.units[1].id);
     expect(m.units[1].bug.health).toBeLessThan(100 - 30);
   });
+
+  it('the computer walks to where a ledge over an enemy is in reach, then swings into it', () => {
+    // (a slab overhead only far ahead, over the ant: out of reach from where the spider starts)
+    const t = world(4, 2, 2, (i, j) => Math.min(j - 10, i >= 62 && i <= 96 ? Math.max(28 - j, j - 31) : 99));
+    const m = new Match(t, [{ name: 'S', species: SPIDER, color: 0, size: 1, special: 'silk-swing' }, { name: 'A', species: ANT, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0, tuning: TUNING.make({}) });
+    even(m);
+    m.units[0].bug.drop(t, 12, 32, 20);
+    m.units[1].bug.drop(t, 76, 32, 20);
+    run(m, 60, { faceX: 1, faceZ: 0 });
+    m.skill.fill(SKILL_FULL);
+    const u = m.units[0];
+    u.aimV = 0.6;
+    u.aimH = 0.8;
+    expect(m.swingAt(u, SILK_SWING)).toBeNull();
+    const x0 = u.bug.x;
+    const b = new Brain({ ...SKILLS[2], special: 1 }, 5);
+    const e: MatchEvent[] = [];
+    for (let n = 0; n < 60 * 40 && m.turnNumber <= 1; n++) {
+      m.step(m.activeUnit.team === 0 ? b.next(m) : NO_INPUT);
+      e.push(...m.events);
+    }
+    expect(of(e, 'swing').length).toBe(1);
+    expect(of(e, 'swing')[0].x).toBeGreaterThan(x0 + 20);
+    expect(of(e, 'swingHit')[0]?.target).toBe(m.units[1].id);
+  });
 });
