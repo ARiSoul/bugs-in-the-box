@@ -1248,7 +1248,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       }
       case 'lingBite': {
-        bugViews[e.target].view.flash = 1;
+        bugViews[e.target].view.flash = Math.max(bugViews[e.target].view.flash, 0.45);
         break;
       }
       case 'swingEnd':
@@ -2664,7 +2664,7 @@ function frame(now: number): void {
   });
   // (an egg sac's brood, as it runs)
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
-  broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now);
+  broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
   if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = match.tick + Math.round(1.1 * TICK_RATE);
   // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
   {
@@ -2964,7 +2964,7 @@ function frame(now: number): void {
   gales.update(now);
   scents.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
   // (venom: a drop over each bug it is in, while it is)
-  for (const v of match.venoms) if (!venomed.has(v.unit)) venomed.add(v.unit, bugViews[v.unit].view.root.position, bugViews[v.unit].view.root.position, now);
+  // (venom shows as a blot on its back, see BroodLings; the old marks over it go)
   for (const i of venomed.units()) if (!match.venoms.some((v) => v.unit === i)) venomed.remove(i);
   venomed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
   // (guarded by a shield: a blue gem over it while it is)

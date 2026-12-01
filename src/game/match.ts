@@ -1,5 +1,5 @@
 import { createRng } from '../terrain/noise';
-import { Bug, DT, IDLE, TICK_RATE, type BugInput, type Physics } from './bug';
+import { Bug, DT, IDLE, KILL_Y, TICK_RATE, type BugInput, type Physics } from './bug';
 import { abilityAt, AGAIN_POOL, CHARGE_POOL, costFor, SKILL_FULL, usesPool, WORKS_POOL } from './abilities';
 import { Effects, pay, Resources, Triggers, type AbilityDef, type MatchTriggers, type SettingsSet } from './engine';
 import { passiveSetting, physicsOf, RULE, speciesSetting, TUNING, tunedWeapons } from './tuning';
@@ -552,7 +552,7 @@ export interface Brood2 {
   readonly x: number;
   readonly y: number;
   readonly z: number;
-  readonly lings: { bug: Bug; target: number; on: boolean }[];
+  readonly lings: { bug: Bug; target: number; on: boolean; near: number; since: number; hop: number; hops: number }[];
   ticks: number;
 }
 /** A spiderling: small and fast. Not a species one plays. */
@@ -646,7 +646,11 @@ const SWARMING: readonly Tag[] = ['swarm'];
 const GALE_TAGS: readonly Tag[] = ['air'];
 const GRIP_TAGS: readonly Tag[] = ['alive'];
 const SWING_TAGS: readonly Tag[] = ['alive'];
-const lingInput: BugInput = { move: 0, turn: 0, jump: false, run: false, faceX: 0, faceZ: 0 };
+/** A spiderling's crawl: how fast (units/s), and the surface's normal where it is (scratch). */
+const LING_SPEED = 12;
+/** Ticks a spiderling may come no nearer before it leaps. */
+const LING_STUCK = 30;
+const crawlN = new Float64Array(3);
 /** A Silk Swing's thread holds only this much above the spider, at least. */
 export const SWING_RISE = 4;
 /**
@@ -2850,7 +2854,8 @@ export class Match {
     for (let i = 0; i < n; i++) {
       const b = new Bug(SPIDERLING);
       b.physics = this.physics;
-      b.confine = owner.bug.confine;
+      // (no bounds of where bugs may walk: a sac may burst outside them, and the brood only runs to bugs within them)
+      b.confine = null;
       const [sx, sz] = SCATTER[i % SCATTER.length];
       // (out of the sac a little way, above where it burst: it drops onto what is there)
       b.x = b.px = x + sx * 0.6;
@@ -2859,10 +2864,10 @@ export class Match {
       b.fx = b.hx = sx;
       b.fz = b.hz = sz;
       b.vx = sx * 4;
-      b.vy = 3;
+      b.vy = 1.5;
       b.vz = sz * 4;
       b.grounded = false;
-      lings.push({ bug: b, target: targets[i], on: true });
+      lings.push({ bug: b, target: targets[i], on: true, near: 1e9, since: 0, hop: 0, hops: 0 });
     }
     this.hatch = { x, y, z, lings, ticks: 0 };
     this.events.push({ type: 'hatch', x, y, z, targets });
@@ -2887,8 +2892,8 @@ export class Match {
       const dx = q.bug.x - b.x;
       const dy = q.bug.y - b.y;
       const dz = q.bug.z - b.z;
-      const r = b.species.radius + q.bug.species.radius + LING_BITE;
-      if (dx * dx + dy * dy + dz * dz <= r * r && h.ticks > 6) {
+      const reach = b.species.radius + q.bug.species.radius + LING_BITE;
+      if (dx * dx + dy * dy + dz * dz <= reach * reach && h.ticks > 6) {
         l.on = false;
         const amount = Math.round(w.damage * this.hard);
         this.events.push({ type: 'lingBite', ling: i, target: q.id, amount });
@@ -2902,17 +2907,96 @@ export class Match {
         continue;
       }
       on++;
-      // (it runs to it, turned its way on the level; leaping where it is stuck against something)
-      const hl = Math.sqrt(dx * dx + dz * dz) || 1;
-      lingInput.move = 1;
-      lingInput.turn = 0;
-      lingInput.faceX = dx / hl;
-      lingInput.faceZ = dz / hl;
-      lingInput.run = true;
-      const mx = b.x - b.px;
-      const mz = b.z - b.pz;
-      lingInput.jump = b.grounded && h.ticks > 20 && mx * mx + mz * mz < 0.0004 && (h.ticks + i * 7) % 30 === 0;
-      b.step(this.field, lingInput);
+      // (it crawls to it over whatever is between, along the surface it is on: up a wall, over its top, down again)
+      const r = b.species.radius;
+      const g = surfaceDistance(this.field, b.x, b.y, b.z, crawlN);
+      b.px = b.x;
+      b.py = b.y;
+      b.pz = b.z;
+      // (no nearer for a while, caught in a corner: it leaps at it)
+      const dd = dx * dx + dy * dy + dz * dz;
+      if (dd < l.near - 0.25) {
+        l.near = dd;
+        l.since = 0;
+        l.hops = 0;
+      } else if (++l.since > LING_STUCK && l.hop <= 0) {
+        // (it leapt already, and is no nearer: it gives up, and is gone)
+        if (l.hops >= 2) {
+          l.on = false;
+          this.events.push({ type: 'lingGone', ling: i });
+          continue;
+        }
+        l.hops++;
+        const dl = Math.sqrt(dd) || 1;
+        b.vx = (dx / dl) * 6;
+        b.vy = 7;
+        b.vz = (dz / dl) * 6;
+        l.hop = 14;
+        l.since = 0;
+        l.near = dd;
+      }
+      if (l.hop > 0) l.hop--;
+      if (g < r * 1.7 && h.ticks > 4 && l.hop <= 0) {
+        const n0 = crawlN[0];
+        const n1 = crawlN[1];
+        const n2 = crawlN[2];
+        const dn = dx * n0 + dy * n1 + dz * n2;
+        let tx = dx - n0 * dn;
+        let ty = dy - n1 * dn;
+        let tz = dz - n2 * dn;
+        let tl = Math.sqrt(tx * tx + ty * ty + tz * tz);
+        // (what it runs to is straight off the surface: at it, then)
+        if (tl < 0.3) {
+          tx = dx;
+          ty = dy;
+          tz = dz;
+          tl = Math.sqrt(dx * dx + dy * dy + dz * dz) || 1;
+        }
+        const step = LING_SPEED * DT;
+        b.x += (tx / tl) * step;
+        b.y += (ty / tl) * step;
+        b.z += (tz / tl) * step;
+        // (held to the surface at its own height over it)
+        const g2 = surfaceDistance(this.field, b.x, b.y, b.z, crawlN);
+        if (g2 < r * 2.5) {
+          b.x -= crawlN[0] * (g2 - r);
+          b.y -= crawlN[1] * (g2 - r);
+          b.z -= crawlN[2] * (g2 - r);
+        }
+        b.nx = crawlN[0];
+        b.ny = crawlN[1];
+        b.nz = crawlN[2];
+        b.hx = tx / tl;
+        b.hy = ty / tl;
+        b.hz = tz / tl;
+        const fl = Math.sqrt(b.hx * b.hx + b.hz * b.hz);
+        if (fl > 0.1) {
+          b.fx = b.hx / fl;
+          b.fz = b.hz / fl;
+        }
+        b.vx = b.vy = b.vz = 0;
+        b.grounded = true;
+        b.airTicks = 0;
+      } else {
+        // (off any surface: it falls, as it was thrown out of the sac)
+        b.vy -= this.physics.gravity * DT;
+        b.x += b.vx * DT;
+        b.y += b.vy * DT;
+        b.z += b.vz * DT;
+        // (into the ground: back out of it)
+        const g2 = surfaceDistance(this.field, b.x, b.y, b.z, crawlN);
+        if (g2 < r) {
+          b.x += crawlN[0] * (r - g2);
+          b.y += crawlN[1] * (r - g2);
+          b.z += crawlN[2] * (r - g2);
+          b.vx *= 0.3;
+          b.vy = 0;
+          b.vz *= 0.3;
+        }
+        b.grounded = false;
+        b.airTicks++;
+      }
+      if (b.y < KILL_Y) b.alive = false;
     }
     if (on === 0) {
       this.hatch = null;

@@ -149,7 +149,7 @@ export class BroodLings {
    * `mine`: its player's, so the ring shows), the sac over its back, growing and wobbling; the landing of a throw of the
    * power charged (or full, faint), with the brood's reach round it.
    */
-  aim(match: Match, spider: THREE.Vector3 | null, mine: boolean, dt: number, now: number): void {
+  aim(match: Match, spider: THREE.Vector3 | null, mine: boolean, dt: number, now: number, eye: THREE.Vector3): void {
     const u = match.activeUnit;
     const w = match.currentWeapon;
     const winds = spider !== null && w.kind === 'sac' && u.bug.alive && (match.phase === 'special' || (match.phase === 'aim' && match.stance));
@@ -181,7 +181,9 @@ export class BroodLings {
       this.reach.position.copy(this.spot.position);
       this.reach.scale.setScalar(w.coverRadius);
       const lit = match.charging ? 1 : 0.45;
-      this.reach.material.opacity = 0.55 * lit;
+      // (seen from close, the ring would cross the whole picture: fainter then)
+      const wide = Math.min(1, eye.distanceTo(this.spot.position) / (w.coverRadius * 2.2));
+      this.reach.material.opacity = 0.55 * lit * (0.25 + 0.75 * wide);
       this.spot.material.opacity = 0.8 * lit;
       this.spot.scale.setScalar(1 + 0.12 * Math.sin(now / 150));
       return;
