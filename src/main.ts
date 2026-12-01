@@ -414,7 +414,8 @@ function broodView3(dt: number): void {
   // (the brood at its enemy: nearer, for the swarm)
   const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
   // (only on one: with more, all of them are kept in the picture)
-  const one = new Set(broodTargets).size <= 1;
+  // (one let go, fallen far below, does not count)
+  const one = new Set(broodTargets.filter((t) => broodHurt.has(t) || (match.units[t]?.bug.alive && match.units[t].bug.y > broodAt.y - 5))).size <= 1;
   broodNear += ((one && (swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5)) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
   const far0 = Math.min(30, Math.max(14, spread * 1.5 + 7)) * (1 - 0.25 * broodNear);
   // (the way it looks from, picked at the burst; picked again if the map comes between as the scene moves on, as when
