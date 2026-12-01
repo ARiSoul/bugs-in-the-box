@@ -71,6 +71,8 @@ export class BroodLings {
   /** Behind each, where it ran the last moments: faint silk dots. */
   private readonly trail: THREE.InstancedMesh;
   private readonly trails: number[][] = [];
+  /** A thread from the edge one dropped off, while it drops. */
+  private readonly threads: THREE.InstancedMesh;
   /** The red mark on each one's back, as its parent's. */
   private readonly mark: THREE.InstancedMesh;
   private readonly bits: THREE.InstancedMesh;
@@ -102,7 +104,8 @@ export class BroodLings {
     this.mark = new THREE.InstancedMesh(new THREE.SphereGeometry(0.14, 8, 5).scale(1, 0.35, 1.5).translate(0, 0.58, -0.2), new THREE.MeshStandardMaterial({ color: 0xc0281c, roughness: 0.5 }), LINGS);
     this.trail = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 6, 4), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.6, depthWrite: false, fog: false, toneMapped: false }), LINGS * TRAIL);
     this.drips = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 10, 6).scale(1, 0.38, 1), new THREE.MeshStandardMaterial({ color: 0x5aff3a, emissive: 0x2a9a10, roughness: 0.25, transparent: true, opacity: 0.9 }), LINGS);
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips]) o.frustumCulled = false;
+    this.threads = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.035, 1, 5, 1, true).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.85, depthWrite: false, fog: false, toneMapped: false }), LINGS);
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads]) o.frustumCulled = false;
     this.lings.castShadow = this.legs.castShadow = true;
     this.bits = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(0.12, 0), new THREE.MeshStandardMaterial({ color: 0xf0e6c8, roughness: 0.8, flatShading: true }), BITS);
     this.bits.frustumCulled = false;
@@ -114,7 +117,7 @@ export class BroodLings {
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.spot = new THREE.Mesh(new THREE.CircleGeometry(0.9, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.reach.renderOrder = this.spot.renderOrder = 9;
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.bits, this.husk, this.held, this.reach, this.spot]) {
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot]) {
       o.visible = false;
       scene.add(o);
     }
@@ -122,7 +125,7 @@ export class BroodLings {
 
   /** What the map's warm-up compiles: all of it, hidden till a sac bursts. */
   warmables(): THREE.Object3D[] {
-    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.bits, this.husk, this.held, this.reach, this.spot];
+    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot];
   }
 
   /** A sac burst at `at`, at `now` (ms): its bits fly, its husk is left. */
@@ -183,7 +186,8 @@ export class BroodLings {
       const lit = match.charging ? 1 : 0.45;
       // (seen from close, the ring would cross the whole picture: fainter then)
       const wide = Math.min(1, eye.distanceTo(this.spot.position) / (w.coverRadius * 2.2));
-      this.reach.material.opacity = 0.55 * lit * (0.25 + 0.75 * wide);
+      const fade = Math.max(0, Math.min(1, (wide - 0.35) / 0.65));
+      this.reach.material.opacity = 0.55 * lit * (0.12 + 0.88 * fade * fade);
       this.spot.material.opacity = 0.8 * lit;
       this.spot.scale.setScalar(1 + 0.12 * Math.sin(now / 150));
       return;
@@ -256,6 +260,23 @@ export class BroodLings {
     this.trail.count = tn;
     this.trail.visible = tn > 0;
     if (tn > 0) this.trail.instanceMatrix.needsUpdate = true;
+    // (the threads of those dropping off an edge)
+    let th = 0;
+    if (h)
+      for (const l of h.lings) {
+        const b = l.bug;
+        if (!l.on || !b.thread || b.grounded || th >= LINGS) continue;
+        this.p.set(b.px + (b.x - b.px) * alpha, b.py + (b.y - b.py) * alpha, b.pz + (b.z - b.pz) * alpha);
+        this.f.set(b.tx - this.p.x, b.ty - this.p.y, b.tz - this.p.z);
+        const len = this.f.length();
+        if (len < 0.2) continue;
+        this.q.setFromUnitVectors(UP, this.f.divideScalar(len));
+        this.m.compose(this.p, this.q, this.s.set(1, len, 1));
+        this.threads.setMatrixAt(th++, this.m);
+      }
+    this.threads.count = th;
+    this.threads.visible = th > 0;
+    if (th > 0) this.threads.instanceMatrix.needsUpdate = true;
     this.lings.count = this.legs.count = this.edge.count = this.mark.count = n;
     this.lings.visible = this.legs.visible = this.edge.visible = this.mark.visible = n > 0;
     if (n > 0) {

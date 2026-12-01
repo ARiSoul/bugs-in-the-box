@@ -2914,20 +2914,21 @@ export class Match {
       b.py = b.y;
       b.pz = b.z;
       // (no nearer for a while, caught in a corner: it leaps at it)
-      const dd = dx * dx + dy * dy + dz * dz;
-      if (dd < l.near - 0.25) {
+      const dd = Math.sqrt(dx * dx + dy * dy + dz * dz);
+      // (nearer by half a unit at least: it gets somewhere)
+      if (dd < l.near - 0.5) {
         l.near = dd;
         l.since = 0;
         l.hops = 0;
       } else if (++l.since > LING_STUCK && l.hop <= 0) {
         // (it leapt already, and is no nearer: it gives up, and is gone)
-        if (l.hops >= 2) {
+        if (l.hops >= 1) {
           l.on = false;
           this.events.push({ type: 'lingGone', ling: i });
           continue;
         }
         l.hops++;
-        const dl = Math.sqrt(dd) || 1;
+        const dl = dd || 1;
         b.vx = (dx / dl) * 6;
         b.vy = 7;
         b.vz = (dz / dl) * 6;
@@ -2977,8 +2978,14 @@ export class Match {
         b.vx = b.vy = b.vz = 0;
         b.grounded = true;
         b.airTicks = 0;
+        b.thread = false;
+        // (where a thread would be let out from, if it goes off an edge)
+        b.tx = b.x - crawlN[0] * r;
+        b.ty = b.y - crawlN[1] * r;
+        b.tz = b.z - crawlN[2] * r;
       } else {
-        // (off any surface: it falls, as it was thrown out of the sac)
+        // (off any surface: it falls, as it was thrown out of the sac; off an edge it lets a thread out as it goes)
+        if (b.airTicks === 0 && h.ticks > 8) b.thread = true;
         b.vy -= this.physics.gravity * DT;
         b.x += b.vx * DT;
         b.y += b.vy * DT;

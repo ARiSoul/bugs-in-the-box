@@ -402,7 +402,10 @@ function broodView3(dt: number): void {
   }
   // (weighted to the brood while it runs: it, more than those it runs to, is the scene)
   if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
-  const far0 = Math.min(36, Math.max(16, spread * 1.9 + 8));
+  // (the brood at its enemy: nearer, for the swarm)
+  const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
+  broodNear += ((swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
+  const far0 = Math.min(36, Math.max(16, spread * 1.9 + 8)) * (1 - 0.25 * broodNear);
   if (!broodEyeSet) {
     broodEyeSet = true;
     let best = -1e9;
@@ -499,6 +502,8 @@ const broodEye = new THREE.Vector3();
 let broodEyeSet = false;
 let broodUntil = -1;
 const broodAim = new THREE.Vector3();
+/** How far the brood's view has come in for the swarm (0..1). */
+let broodNear = 0;
 /** Degrees the lens is widened by where the swing's view must stand close (eased), and what it eases to. */
 let swingWide = 0;
 /** How much further down the swing's view looks (eased). */
@@ -862,7 +867,7 @@ function newTeams(s: number, turns = 0): void {
 
 /** Damage a special attack did, to show when its flash is over. */
 const heldDamage: { unit: number; amount: number }[] = [];
-function showDamage(unit: number, amount: number, long: boolean): void {
+function showDamage(unit: number, amount: number, long: boolean, over = false): void {
   const u = match.units[unit];
   const stung = flock.camera.active;
   if (stung) texts.clear();
@@ -871,7 +876,8 @@ function showDamage(unit: number, amount: number, long: boolean): void {
   at.set(u.bug.x, u.bug.y + (stung ? 0.4 : bugViews[unit].height + (long ? 2.7 + (unit % 2) * 0.9 : 1.5 + (unit % 2) * 0.6)), u.bug.z).add(at2);
   // (not up in the HUD's band at the top: then beside its name instead)
   // (beside its name it goes sooner, before it rises past it)
-  const beside = !stung && at3.copy(at).project(stage.camera).y > 0.6;
+  // (`over`: always over it, its bites one over the other)
+  const beside = !stung && !over && at3.copy(at).project(stage.camera).y > 0.6;
   if (beside) {
     at2.set(unit % 2 ? 3.6 : -3.6, 0, 0).applyQuaternion(stage.camera.quaternion);
     at.set(u.bug.x, u.bug.y + bugViews[unit].height - 0.2, u.bug.z).add(at2);
@@ -1244,11 +1250,14 @@ function handleEvents(events: readonly MatchEvent[]): void {
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
         broodEyeSet = false;
+        broodNear = 0;
         broodUntil = Number.MAX_SAFE_INTEGER;
         break;
       }
       case 'lingBite': {
         bugViews[e.target].view.flash = Math.max(bugViews[e.target].view.flash, 0.45);
+        // (bitten to death by the brood)
+        if (!match.units[e.target].bug.alive || match.units[e.target].bug.health <= 0) wordOver(e.target, 'swarmed!', 0xf0e6c8);
         break;
       }
       case 'swingEnd':
@@ -1322,7 +1331,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
           if (held) held.amount += e.amount;
           else heldDamage.push({ unit: e.unit, amount: e.amount });
         }
-        else showDamage(e.unit, e.amount, false);
+        // (a brood's bites: over the bitten bug, stacked)
+        else showDamage(e.unit, e.amount, false, match.hatch !== null || broodUntil > match.tick);
         break;
       default:
         break;
