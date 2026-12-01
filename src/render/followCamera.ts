@@ -224,6 +224,19 @@ export class FollowCamera {
     this.delta.copy(point).sub(this.controls.target).multiplyScalar(k);
     this.controls.target.add(this.delta);
     this.camera.position.add(this.delta);
+    // (carried into the map (a crater's walls, a part it went under): straight up out of it, no nearer to anything)
+    const o = this.obstacles;
+    if (o) {
+      const c = this.camera.position;
+      const t = this.controls.target;
+      // (no steeper than 50° over what it looks at: higher, the bugs are lost; there, what is in the way is seen through)
+      for (let up = 0; up < 24 && o.sample(c.x, c.y, c.z) < 0.3; up++) {
+        const dy = c.y + 1 - t.y;
+        const l = Math.sqrt((c.x - t.x) * (c.x - t.x) + dy * dy + (c.z - t.z) * (c.z - t.z)) || 1;
+        if (dy / l > 0.77) break;
+        c.y += 1;
+      }
+    }
   }
 
   /**
