@@ -347,8 +347,9 @@ export class BroodLings {
       pose.nock.y -= 0.2 * Math.sin(a);
       pose.nock.z -= 0.14 * Math.cos(a);
     }
-    pose.lean = 0;
-    pose.look = 0.2;
+    // (leaning back a little from upright, as it holds the ball: not a stick on its hind legs)
+    pose.lean = -0.45;
+    pose.look = 0.35;
     pose.sway = Math.sin(t * 2.2);
     pose.spread = 0.25;
     pose.fold = 0.4;

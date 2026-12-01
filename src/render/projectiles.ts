@@ -152,7 +152,7 @@ export class ProjectileViews {
         if (sp > 0.04) mesh.userData.yaw = Math.atan2(p.vx, p.vz);
         mesh.rotation.set(p.rolled / ROLL_RADIUS, mesh.userData.yaw ?? 0, 0, 'YXZ');
         // (drawn bigger than it meets the ground, so it reads from the view behind it: its foot still on the ground)
-        const left = 1.6 - 1.0 * Math.min(1, p.rolled / (p.weapon.thread ?? 1));
+        const left = 1.7 - 0.8 * Math.min(1, p.rolled / (p.weapon.thread ?? 1));
         mesh.scale.setScalar(left);
         mesh.position.y += ROLL_RADIUS * (left - 1);
       }

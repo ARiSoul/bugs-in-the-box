@@ -417,7 +417,15 @@ function broodView3(dt: number): void {
   // (one let go, fallen far below, does not count)
   const one = new Set(broodTargets.filter((t) => broodHurt.has(t) || (match.units[t]?.bug.alive && match.units[t].bug.y > broodAt.y - 5))).size <= 1;
   broodNear += ((one && (swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5)) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
-  const far0 = Math.min(30, Math.max(14, spread * 1.5 + 7)) * (1 - 0.25 * broodNear);
+  // (and wider while any bug it runs to or bit is out near an edge of the picture)
+  let edge = false;
+  for (const t of new Set([...broodTargets, ...broodHurt.keys()])) {
+    if (!match.units[t]?.bug.alive) continue;
+    const q = at3.copy(bugViews[t].view.root.position).project(stage.camera);
+    if (q.z < 1 && (Math.abs(q.x) > 0.8 || Math.abs(q.y) > 0.75)) edge = true;
+  }
+  broodWide = edge ? Math.min(1.6, broodWide + dt * 1.2) : Math.max(1, broodWide - dt * 0.15);
+  const far0 = Math.min(34, Math.max(14, spread * 1.5 + 7) * broodWide) * (1 - 0.25 * broodNear);
   // (the way it looks from, picked at the burst; picked again if the map comes between as the scene moves on, as when
   // the brood goes off an edge to those below: a lid over them would fill the picture)
   const back = terrain.raycast(broodAim.x, broodAim.y, broodAim.z, broodEye.x, broodEye.y, broodEye.z, far0);
@@ -530,6 +538,8 @@ let broodUntil = -1;
 const broodAim = new THREE.Vector3();
 /** How far the brood's view has come in for the swarm (0..1). */
 let broodNear = 0;
+/** How much wider the brood view is drawn out, to keep every bug it is about in the picture. */
+let broodWide = 1;
 /** The bug a spiderling just bit (its damage, next, is the brood's); -1: none. */
 let lingBit = -1;
 /** When the last blast went off (ms). */
@@ -1314,12 +1324,13 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (a burst of silk, a stop of a few frames and a moment slow, as a swing's bite has)
         swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
         const n = e.targets.filter((t) => t >= 0).length;
-        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 4, e.z), 1.3, 1, false);
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 5.5, e.z), 1.3, 1, false);
         shake = Math.max(shake, 0.16);
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
         broodEyeSet = false;
         broodNear = 0;
+        broodWide = 1;
         broodHurt.clear();
         broodUntil = Number.MAX_SAFE_INTEGER;
         break;
@@ -3098,17 +3109,17 @@ function frame(now: number): void {
       const back = bowled.rolled > (bowled.weapon.thread ?? 44) * 0.6 ? 7 : 8;
       const fx = sacAt.x + rollWay.x * 3;
       const fz = sacAt.z + rollWay.z * 3;
-      search: for (const up of [6.5, 9, 12, 15])
+      search: for (const up of [5.5, 7.5, 10, 13])
         for (const turn of [0, 0.6, -0.6, 1.1, -1.1]) {
           // (higher, nearer: the ball as big in the picture)
-          const near = up >= 12 ? 4.5 : up >= 9 ? 5.5 : back;
+          const near = up >= 13 ? 4 : up >= 10 ? 4.5 : up >= 7.5 ? 5.5 : back - 1.5;
           eye.set(sacAt.x - Math.sin(ya + turn) * near, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * near);
           const d = at2.copy(eye).sub(sacAt);
           const l = d.length();
           // (it sees the ball, and the ground a little before it: what it rolls into is in the picture too)
           const g = at3.set(fx - eye.x, sacAt.y - eye.y, fz - eye.z);
           const gl = g.length();
-          if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5 && terrain.raycast(eye.x, eye.y, eye.z, g.x / gl, g.y / gl, g.z / gl, gl - 0.5) < 0 && !rollCramped(eye, d.x / -l, d.y / -l, d.z / -l)) break search;
+          if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 3.5 && terrain.raycast(eye.x, eye.y, eye.z, g.x / gl, g.y / gl, g.z / gl, gl - 0.5) < 0 && !rollCramped(eye, d.x / -l, d.y / -l, d.z / -l)) break search;
         }
       // (dropping off an edge: it goes down after it, slower, from higher, so it looks over the edge, not through it)
       const falls = bowled.vy < -5;
