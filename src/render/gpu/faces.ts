@@ -48,6 +48,8 @@ export interface FaceParts {
   sway(seconds: number, lively: number): void;
   coats: THREE.InstancedMesh[];
   small: THREE.Object3D[];
+  /** What stays hidden until it is used (the open mouth, the cry, the lids, the jaws): the map's warm-up compiles them. */
+  hidden: THREE.Object3D[];
 }
 
 interface EyeSpec {
@@ -572,6 +574,7 @@ export function makeFace(view: BugView, side: number): FaceParts {
   return {
     coats,
     small,
+    hidden: [jaw, oh, yell, ...lids, ...mandibles.map((m) => m.g)],
     blink(shut) {
       const on = shut > 0.55;
       for (const l of lids) l.visible = on;

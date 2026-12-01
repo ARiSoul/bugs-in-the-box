@@ -17,6 +17,8 @@ export interface Face {
   near(on: boolean, distance?: number): void;
   /** Wings: how far out, how hard they beat (only what has any). */
   wingsTo?(open: number, beat: number, seconds: number): void;
+  /** The parts that show only when used (an open mouth, a cry, lids), for the warm-up. */
+  hidden?(): THREE.Object3D[];
 }
 
 /** Each team's colours on the fighters: the shell, its shadow side, the light on its edge, the limbs. */
@@ -156,6 +158,7 @@ export function dress(view: BugView, side: number): Face {
       }
       for (const o of small) o.visible = step > 1;
     },
+    hidden: () => [...face.hidden, ...small],
     blink: (shut) => face.blink(shut),
     jaws: (open) => face.open(open),
     cry: (on) => face.cry(on),

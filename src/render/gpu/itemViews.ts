@@ -85,6 +85,26 @@ export class ItemViews {
     this.beamMat.opacityNode = smoothstep(1, 0, high).pow(2).mul(0.2).mul(float(0.75).add(this.time.mul(2.4).sin().mul(0.25)));
   }
 
+  private sampleSet: THREE.Object3D[] | null = null;
+
+  /**
+   * One of everything (a box, its beam and gem, an ant, a bee, a smear of paste), hidden and out of the scene, for the map's
+   * warm-up to show and compile: in the colour pass and in the shadows' (a sample far below the map is culled by the
+   * shadow's camera, and the first box to arrive then made its shadow shader in a drawn frame).
+   */
+  warmables(): THREE.Object3D[] {
+    if (this.sampleSet) return this.sampleSet;
+    const one = this.make({ id: 0, kind: 'dud', by: 'ants', x: 0, y: 0, z: 0, vy: 0, due: 1, trip: 1, path: [], resting: false });
+    one.bee = this.bee();
+    const smear = new THREE.Mesh(BALL, this.paste);
+    const all: THREE.Object3D[] = [one.root, one.beam, one.gem, one.bee, smear, ...one.carriers];
+    for (const o of all) {
+      o.removeFromParent();
+      o.visible = false;
+    }
+    return (this.sampleSet = all);
+  }
+
   /** One of everything, far below, while the shaders are made; the returned function takes it away. */
   samples(): () => void {
     const one = this.make({ id: 0, kind: 'dud', by: 'ants', x: 0, y: -300, z: 0, vy: 0, due: 1, trip: 1, path: [], resting: false });
@@ -279,7 +299,9 @@ export class ItemViews {
     back.position.set(0, -0.12, -0.95);
     back.rotation.x = 0.16;
     back.scale.set(0.56, 0.52, 0.95);
-    back.castShadow = true;
+    // (no shadow: its striped colour node makes the shadow pass a pipeline of its own, which the warm-up's compile did not
+    // match, so the first bee box to arrive made it in a drawn frame; a bee's shadow on the ground is too small to read)
+    back.castShadow = false;
     g.add(back);
     const sting = new THREE.Mesh(new THREE.ConeGeometry(0.07, 0.4, 8).rotateX(-Math.PI / 2), this.beeDark);
     sting.position.set(0, -0.28, -1.95);
