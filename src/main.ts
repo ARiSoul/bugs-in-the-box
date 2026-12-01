@@ -409,7 +409,7 @@ function broodView3(dt: number): void {
   // (the brood at its enemy: nearer, for the swarm)
   const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
   broodNear += ((swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
-  const far0 = Math.min(36, Math.max(16, spread * 1.9 + 8)) * (1 - 0.25 * broodNear);
+  const far0 = Math.min(30, Math.max(14, spread * 1.5 + 7)) * (1 - 0.25 * broodNear);
   if (!broodEyeSet) {
     broodEyeSet = true;
     let best = -1e9;
@@ -510,6 +510,7 @@ const broodAim = new THREE.Vector3();
 let broodNear = 0;
 /** The bug a spiderling just bit (its damage, next, is the brood's); -1: none. */
 let lingBit = -1;
+const sacAt = new THREE.Vector3();
 /** A bug the brood just bit to death (its number turns into the word); -1: none. */
 let swarmedNow = -1;
 /** What a brood took from each bug it bit, and the number shown for it. */
@@ -2708,9 +2709,10 @@ function frame(now: number): void {
   // (an egg sac's brood, as it runs)
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
-  // (the brood done: its view holds on what came of it till the turn is over, then the next turn's view takes it)
+  // (the brood done: its view holds on what came of it a moment)
   if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = Number.MAX_SAFE_INTEGER - 1;
-  if (broodUntil === Number.MAX_SAFE_INTEGER - 1 && match.phase === 'aim') broodUntil = -1;
+  // (the moment after the brood over, the shooter gets away or the turn goes on: the usual view)
+  if (broodUntil === Number.MAX_SAFE_INTEGER - 1 && (match.phase !== 'flight' || match.lingerTicks === 0)) broodUntil = -1;
   // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
   {
     const u = match.activeUnit;
@@ -2986,7 +2988,10 @@ function frame(now: number): void {
     // (a Silk Swing's view, with the spider behind something: seen through it, round the spider)
     const sp = active.view.root.position;
     const swingHides = swingWay !== null && match.tick < swingUntil && !debugCamera && !inMenu && match.activeUnit.bug.alive && swingBlocked(c, sp);
-    seeThrough.update(underGround || swingHides ? sp : t, lookAhead, up, (playing && (follow.hides(terrain) || aheadHidden || underGround)) || swingHides, dt, underGround);
+    // (an egg sac in flight behind the map: seen through it, round the sac)
+    const sac = match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && !debugCamera && !inMenu ? projectiles.first(sacAt) : false;
+    const sacHides = sac && swingBlocked(c, sacAt);
+    seeThrough.update(underGround || swingHides ? sp : sacHides ? sacAt : t, lookAhead, up, (playing && (follow.hides(terrain) || aheadHidden || underGround)) || swingHides || sacHides, dt, underGround);
   }
   wasSpecial = inScene() !== null;
   bowState.active = bow.camera.active;

@@ -650,6 +650,8 @@ const SWING_TAGS: readonly Tag[] = ['alive'];
 const LING_SPEED = 12;
 /** Ticks a spiderling may come no nearer before it leaps. */
 const LING_STUCK = 30;
+/** Ticks a spiderling with nobody to run to scatters before it is gone. */
+const LING_SCATTER = 48;
 const crawlN = new Float64Array(3);
 /** A Silk Swing's thread holds only this much above the spider, at least. */
 export const SWING_RISE = 4;
@@ -2883,17 +2885,19 @@ export class Match {
       if (!l.on) continue;
       const b = l.bug;
       const q = l.target >= 0 ? this.units[l.target] : null;
-      // (its enemy gone, its time up, or it fell off the world: gone)
-      if (!b.alive || h.ticks > BROOD_TICKS || !q || !q.bug.alive || b.airTicks > 90) {
+      // (its enemy gone, its time up, or it fell off the world: gone; with nobody to run to, it scatters a moment first)
+      if (!b.alive || h.ticks > BROOD_TICKS || (q && !q.bug.alive) || (!q && h.ticks > LING_SCATTER) || b.airTicks > 90) {
         l.on = false;
         this.events.push({ type: 'lingGone', ling: i });
         continue;
       }
-      const dx = q.bug.x - b.x;
-      const dy = q.bug.y - b.y;
-      const dz = q.bug.z - b.z;
-      const reach = b.species.radius + q.bug.species.radius + LING_BITE;
-      if (dx * dx + dy * dy + dz * dz <= reach * reach && h.ticks > 6) {
+      // (where it runs: to its enemy, or out from the sac, the way it scattered)
+      const [sx, sz] = SCATTER[i % SCATTER.length];
+      const dx = q ? q.bug.x - b.x : h.x + sx * 4 - b.x;
+      const dy = q ? q.bug.y - b.y : 0;
+      const dz = q ? q.bug.z - b.z : h.z + sz * 4 - b.z;
+      const reach = q ? b.species.radius + q.bug.species.radius + LING_BITE : -1;
+      if (q && dx * dx + dy * dy + dz * dz <= reach * reach && h.ticks > 6) {
         l.on = false;
         const amount = Math.round(w.damage * this.hard);
         this.events.push({ type: 'lingBite', ling: i, target: q.id, amount });

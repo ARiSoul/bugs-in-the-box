@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { MIN_POWER, type Match } from '../game/match';
 import { Projectile } from '../game/projectile';
 import { sacGeometry, sacMaterial } from './projectiles';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /** Spiderlings drawn at once (a sac's brood), bits of a burst sac, and how long its torn husk stays (s). */
 const LINGS = 12;
@@ -121,6 +122,12 @@ export class BroodLings {
     this.husk.castShadow = true;
     this.cocoon = new THREE.Mesh(sacGeometry, sacMaterial);
     this.cocoon.castShadow = true;
+    // (bands of silk wound round it, darker)
+    const bands = new THREE.Mesh(
+      mergeGeometries([0.42, 0, -0.42].map((y, i) => new THREE.TorusGeometry(0.67 - Math.abs(y) * 0.3, 0.06, 6, 32).rotateX(Math.PI / 2 + (i - 1) * 0.35).translate(0, y, 0))),
+      new THREE.MeshStandardMaterial({ color: 0xb8a888, roughness: 0.8 }),
+    );
+    this.cocoon.add(bands);
     this.held = new THREE.Mesh(sacGeometry, sacMaterial);
     this.held.castShadow = true;
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
@@ -205,7 +212,9 @@ export class BroodLings {
       // (seen from close, the ring would cross the whole picture: fainter then)
       const wide = Math.min(1, eye.distanceTo(this.spot.position) / (w.coverRadius * 2.2));
       const fade = Math.max(0, Math.min(1, (wide - 0.35) / 0.65));
-      this.reach.material.opacity = 0.55 * lit * (0.12 + 0.88 * fade * fade);
+      // (seen from low, the ring is a band across the picture: fainter the flatter it is seen)
+      const steep = Math.min(1, Math.abs(eye.y - this.spot.position.y) / Math.max(1, eye.distanceTo(this.spot.position)) * 2.2);
+      this.reach.material.opacity = 0.55 * lit * (0.12 + 0.88 * fade * fade) * (0.2 + 0.8 * steep);
       this.spot.material.opacity = 0.8 * lit;
       this.spot.scale.setScalar(1 + 0.12 * Math.sin(now / 150));
       return;
