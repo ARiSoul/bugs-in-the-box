@@ -213,7 +213,7 @@ export class BroodLings {
       const wide = Math.min(1, eye.distanceTo(this.spot.position) / (w.coverRadius * 2.2));
       const fade = Math.max(0, Math.min(1, (wide - 0.35) / 0.65));
       // (seen from low, the ring is a band across the picture: fainter the flatter it is seen)
-      const steep = Math.min(1, Math.abs(eye.y - this.spot.position.y) / Math.max(1, eye.distanceTo(this.spot.position)) * 2.2);
+      const steep = Math.max(0, Math.min(1, (Math.abs(eye.y - this.spot.position.y) / Math.max(1, eye.distanceTo(this.spot.position)) - 0.2) * 3));
       this.reach.material.opacity = 0.55 * lit * (0.12 + 0.88 * fade * fade) * (0.2 + 0.8 * steep);
       this.spot.material.opacity = 0.8 * lit;
       this.spot.scale.setScalar(1 + 0.12 * Math.sin(now / 150));

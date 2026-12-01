@@ -402,13 +402,17 @@ function broodView3(dt: number): void {
   }
   // (weighted to the brood while it runs: it, more than those it runs to, is the scene; once it bites, those it bit)
   if (broodHurt.size > 0) {
+    // (every bug it runs to or has bitten, not only the bitten: none of them is left out of the picture)
+    const all = new Set([...broodHurt.keys(), ...broodTargets.filter((t) => match.units[t]?.bug.alive)]);
     broodAim.set(0, 0, 0);
-    for (const unit of broodHurt.keys()) broodAim.add(bugViews[unit].view.root.position);
-    broodAim.divideScalar(broodHurt.size);
+    for (const unit of all) broodAim.add(bugViews[unit].view.root.position);
+    broodAim.divideScalar(all.size);
   } else if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
   // (the brood at its enemy: nearer, for the swarm)
   const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
-  broodNear += ((swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
+  // (only on one: with more, all of them are kept in the picture)
+  const one = new Set(broodTargets).size <= 1;
+  broodNear += ((one && (swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5)) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
   const far0 = Math.min(30, Math.max(14, spread * 1.5 + 7)) * (1 - 0.25 * broodNear);
   if (!broodEyeSet) {
     broodEyeSet = true;
@@ -1256,7 +1260,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (a burst of silk, a stop of a few frames and a moment slow, as a swing's bite has)
         swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
         const n = e.targets.filter((t) => t >= 0).length;
-        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 6.5, e.z), 1.3);
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 8, e.z), 1.3);
         shake = Math.max(shake, 0.16);
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
@@ -2713,6 +2717,8 @@ function frame(now: number): void {
   if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = Number.MAX_SAFE_INTEGER - 1;
   // (the moment after the brood over, the shooter gets away or the turn goes on: the usual view)
   if (broodUntil === Number.MAX_SAFE_INTEGER - 1 && (match.phase !== 'flight' || match.lingerTicks === 0)) broodUntil = -1;
+  // (it bit nobody: half a second after the last of it is gone)
+  if (broodUntil === Number.MAX_SAFE_INTEGER - 1 && broodHurt.size === 0) broodUntil = match.tick + (TICK_RATE >> 1);
   // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
   {
     const u = match.activeUnit;
