@@ -1171,6 +1171,8 @@ export class Match {
 
     for (let i = 0; i < this.projectiles.length; i++) {
       const p = this.projectiles[i];
+      // (a rolling egg sac is steered, as an ant column is)
+      if (p.weapon.kind === 'sac') p.steer = input.turn * ramp(this.turnHeld);
       const r = p.step(this.field, this.windX, this.windZ, this.bugs, this.options.strictBounds === true);
       if (this.caught(p)) {
         this.projectiles.splice(i--, 1);

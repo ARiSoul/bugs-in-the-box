@@ -15,6 +15,7 @@ const LING_SIZE = 1.6;
 /** A bowled sac's thread on the ground (its pieces), and the dots of its way while aimed. */
 const WOUND = 96;
 const WAY = 40;
+const AHEAD = 4;
 /** The bowl, from letting go to on all its legs again (ms). */
 const BOWL_MS = 700;
 /** Nearer the lens than this, a spiderling is not drawn (it would fill the picture). */
@@ -128,6 +129,8 @@ export class BroodLings {
   private readonly wound: number[] = [];
   private woundOf = -1;
   private woundGone = -1;
+  /** Where a rolling sac is heading: a few dots before it, bent the way it is steered. */
+  private readonly ahead: THREE.InstancedMesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   /** Where a bowl now would roll: dots along the ground. */
   private readonly way: THREE.InstancedMesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
   /** The spider as it makes, holds and bowls the sac: how far up on its hind legs, when it bowled (ms), whether its pose is ours. */
@@ -171,7 +174,9 @@ export class BroodLings {
     this.held = new THREE.Mesh(yarnGeometry, this.heldMat);
     this.unwound = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 4, 1, true).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.85, depthWrite: false, fog: false, toneMapped: false }), WOUND);
     this.way = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.75, depthWrite: false, fog: false, toneMapped: false }), WAY);
-    this.unwound.frustumCulled = this.way.frustumCulled = false;
+    this.ahead = new THREE.InstancedMesh(new THREE.SphereGeometry(0.16, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }), AHEAD);
+    this.ahead.renderOrder = 9;
+    this.unwound.frustumCulled = this.way.frustumCulled = this.ahead.frustumCulled = false;
     const thread = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
     this.strands = new THREE.InstancedMesh(thread, new THREE.MeshBasicMaterial({ color: 0xf8f0dc, transparent: true, opacity: 0.9, depthWrite: false, fog: false, toneMapped: false }), STRANDS);
     this.swirl = new THREE.InstancedMesh(new THREE.SphereGeometry(0.07, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }), SWIRL);
@@ -180,7 +185,7 @@ export class BroodLings {
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.spot = new THREE.Mesh(new THREE.CircleGeometry(0.9, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.reach.renderOrder = this.spot.renderOrder = 9;
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way]) {
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way, this.ahead]) {
       o.visible = false;
       scene.add(o);
     }
@@ -188,7 +193,7 @@ export class BroodLings {
 
   /** What the map's warm-up compiles: all of it, hidden till a sac bursts. */
   warmables(): THREE.Object3D[] {
-    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way];
+    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way, this.ahead];
   }
 
   /** A bug of radius `r` at `at` was bitten to death by the brood, at `now` (ms): it is wrapped in silk there a while. */
@@ -220,6 +225,31 @@ export class BroodLings {
     this.wound.length = 0;
     this.woundOf = this.woundGone = -1;
     this.unwound.visible = this.way.visible = false;
+  }
+
+  /** Before a rolling sac (its player's, `steers`), where it heads: dots along the ground, bent with the turn it is given. */
+  steers = false;
+  private heading(match: Match, now: number): void {
+    const p = match.projectiles.find((q) => q.weapon.kind === 'sac');
+    this.ahead.visible = false;
+    if (!p || !p.rolling || !this.steers) return;
+    const h = Math.hypot(p.vx, p.vz);
+    if (h < 0.5) return;
+    let a = Math.atan2(p.vx, p.vz);
+    let x = p.x;
+    let z = p.z;
+    for (let i = 0; i < AHEAD; i++) {
+      // (each a step on, turned as the steering would turn it there)
+      a -= p.steer * 0.22;
+      x += Math.sin(a) * 1.1;
+      z += Math.cos(a) * 1.1;
+      const k = (1 - i * 0.15) * (0.85 + 0.15 * Math.sin(now / 120 - i));
+      this.m.makeScale(k, k * 0.5, k).setPosition(x + Math.sin(a) * 0.6, p.y - ROLL_RADIUS + 0.12, z + Math.cos(a) * 0.6);
+      this.ahead.setMatrixAt(i, this.m);
+    }
+    this.ahead.count = AHEAD;
+    this.ahead.visible = true;
+    this.ahead.instanceMatrix.needsUpdate = true;
   }
 
   /**
@@ -481,6 +511,7 @@ export class BroodLings {
   update(match: Match, alpha: number, now: number, at: (unit: number) => THREE.Vector3 | null): boolean {
     // (venom: now and then a green drop runs off each bug it is in, and falls; its body glows, see BugView.venom)
     this.unwind(match, now);
+    this.heading(match, now);
     let d = 0;
     for (const v of match.venoms) {
       const p = at(v.unit);

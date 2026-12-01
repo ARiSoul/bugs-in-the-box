@@ -7,7 +7,7 @@ import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
 import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, broodTargets, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
 import { rot, rotate2 } from './math';
-import { Projectile } from './projectile';
+import { Projectile, steerRoll } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
 import { RULE } from './tuning';
 
@@ -208,6 +208,7 @@ export class Brain {
       if (match.swing) this.ride(match.swing);
       else if (match.flock) this.pilot(match, match.flock, u);
       else if (match.column) this.steer(match, match.column, u);
+      else if (match.projectiles[0]?.weapon.kind === 'sac') this.roll(match, match.projectiles[0], u);
       else if (match.retreatTicks > 0) this.hide(match, u);
       return o;
     }
@@ -360,7 +361,7 @@ export class Brain {
     if (charge > CHARGE_TICKS * match.chargeCap(u)) return -1e9;
     const plan: Plan = { weapon: index, fx: 0, fz: 0, aimH: 1, aimV: 0, charge: Math.max(charge, Math.ceil(MIN_POWER * CHARGE_TICKS)), score: 0, target: e.id, mark: null };
     if (!toAim(b, dx, dy, dz, plan)) return -1e9;
-    plan.score = this.shotScore(match, u, b, bugs, w, dx, dy, dz, plan.charge);
+    plan.score = this.shotScore(match, u, b, bugs, w, dx, dy, dz, plan.charge, e.bug);
     if (plan.score > 0) this.plans.push(plan);
     return plan.score;
   }
@@ -414,13 +415,15 @@ export class Brain {
   }
 
   /** What a shot this way, charged this long, does. */
-  private shotScore(match: Match, u: Unit, b: Bug, bugs: readonly Bug[], w: Weapon, dx: number, dy: number, dz: number, charge: number): number {
+  private shotScore(match: Match, u: Unit, b: Bug, bugs: readonly Bug[], w: Weapon, dx: number, dy: number, dz: number, charge: number, steerTo: Bug | null = null): number {
     const speed = Math.max(MIN_POWER, charge / CHARGE_TICKS) * w.maxSpeed;
     const out = b.species.radius + 0.5;
     const up = w.kind === 'lift' ? b.species.radius + LIFT_HIGH : 0;
     const p = new Projectile(0, w, b, match.physics).launch(b.x + dx * out + b.nx * up, b.y + dy * out + b.ny * up, b.z + dz * out + b.nz * up, dx * speed, dy * speed, dz * speed);
     if (w.kind === 'sac') p.friends = match.units.filter((q) => q.team === u.team).map((q) => q.bug);
     for (let n = 0; n < (w.kind === 'sac' ? ROLL_FLIGHT : FLIGHT); n++) {
+      // (a bowled sac steered at its enemy as it rolls, as it will be)
+      if (steerTo) p.steer = steerRoll(p, steerTo.x, steerTo.z);
       const r = p.step(match.field, match.windX, match.windZ, bugs, match.options.strictBounds === true);
       // (a curtain of silk catches it)
       if (w.kind !== 'arrow' && match.curtainAt(p, u.team)) return -1;
@@ -1571,6 +1574,12 @@ export class Brain {
     steerFlock(f, match.field, x, y, z, fly);
     this.out.turn = fly.turn as -1 | 0 | 1;
     this.out.aim = fly.up as -1 | 0 | 1;
+  }
+
+  /** A bowled sac rolling: steered at what it was bowled at. */
+  private roll(match: Match, p: Projectile, u: Unit): void {
+    const t = this.plan && this.plan.target >= 0 ? match.units[this.plan.target] : this.enemies(match, u)[0];
+    this.out.turn = t ? steerRoll(p, t.bug.x, t.bug.z) : 0;
   }
 
   private steer(match: Match, c: Column, u: Unit): void {

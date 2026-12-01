@@ -2753,6 +2753,7 @@ function frame(now: number): void {
   });
   // (an egg sac's brood, as it runs)
   broodLings.lens.copy(stage.camera.position);
+  broodLings.steers = !notMine();
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   broodLings.hideHeld = follow.gliding;
   // (the spider up on its hind legs with the sac, and bowling it)
@@ -3062,14 +3063,17 @@ function frame(now: number): void {
     if (bowled && projectiles.first(sacAt)) {
       if (bowled.vx * bowled.vx + bowled.vz * bowled.vz > 0.5) {
         const l = Math.hypot(bowled.vx, bowled.vz);
-        rollWay.lerp(at3.set(bowled.vx / l, 0, bowled.vz / l), 1 - Math.exp(-dt * 3)).normalize();
+        // (a little behind the way it turns: the view swings after it, not with it)
+        rollWay.lerp(at3.set(bowled.vx / l, 0, bowled.vz / l), 1 - Math.exp(-dt * 2.5)).normalize();
       }
       // (behind it; where that is in the map or behind something, a little to a side, then higher)
       const eye = rollEye;
       const ya = Math.atan2(rollWay.x, rollWay.z);
-      search: for (const up of [4.5, 7, 10, 13])
+      // (nearer once it is small; never so low that what stands about is between)
+      const back = bowled.rolled > (bowled.weapon.thread ?? 44) * 0.6 ? 7 : 8.5;
+      search: for (const up of [5.5, 8, 11, 14])
         for (const turn of [0, 0.6, -0.6, 1.1, -1.1]) {
-          eye.set(sacAt.x - Math.sin(ya + turn) * 8.5, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * 8.5);
+          eye.set(sacAt.x - Math.sin(ya + turn) * back, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * back);
           const d = at2.copy(eye).sub(sacAt);
           const l = d.length();
           if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5) break search;
@@ -3077,7 +3081,7 @@ function frame(now: number): void {
       // (dropping off an edge: it goes down after it, slower, from higher, so it looks over the edge, not through it)
       const falls = bowled.vy < -5;
       if (falls) eye.y += 3;
-      stage.camera.position.lerp(eye, 1 - Math.exp(-dt * (falls ? 2.5 : 4)));
+      stage.camera.position.lerp(eye, 1 - Math.exp(-dt * 4));
       // (on its way there, never in the map: over what it meets)
       const cp = stage.camera.position;
       for (let k = 0; k < 12 && terrain.sample(cp.x, cp.y, cp.z) < 1.5; k++) cp.y += 1;

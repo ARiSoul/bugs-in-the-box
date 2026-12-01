@@ -1,5 +1,6 @@
 import { DT, KILL_Y, PHYSICS, type Bug, type Physics } from './bug';
 import { surfaceDistance, type TerrainField } from './field';
+import { rot, rotate2 } from './math';
 import type { Weapon } from './weapons';
 
 /** Collision radius of every projectile. */
@@ -19,6 +20,22 @@ const ROLL_WALL = 3;
 /** A rolling sac slower than this (units/s), past its first ticks, has stopped. */
 const ROLL_STOP = 0.8;
 const ROLL_TICKS = 600;
+/** A rolling sac steered: how fast it turns (radians a second, at full turn), on the ground only. */
+export const ROLL_TURN = 2.2;
+
+/**
+ * The turn (-1, 0 or 1, as a player's) that steers a rolling sac towards (x, z): the way it rolls turned to it, on the level.
+ * The computer steers by it, as it plays and as it thinks a bowl over.
+ */
+export function steerRoll(p: Projectile, x: number, z: number): -1 | 0 | 1 {
+  const dx = x - p.x;
+  const dz = z - p.z;
+  const cross = p.vx * dz - p.vz * dx;
+  const dot = p.vx * dx + p.vz * dz;
+  const l = Math.sqrt((p.vx * p.vx + p.vz * p.vz) * (dx * dx + dz * dz));
+  if (l < 1e-6 || (dot > 0 && cross * cross < 0.0025 * l * l)) return 0;
+  return cross > 0 ? 1 : -1;
+}
 
 /** A flying shot. Same determinism rules as Bug: fixed tick, + - * / sqrt only. */
 export class Projectile {
@@ -36,6 +53,8 @@ export class Projectile {
   /** A rolling sac: how far it has rolled (units), and whether it is on the ground now. */
   rolled = 0;
   rolling = false;
+  /** A rolling sac: the turn it is steered by this tick (-1..1, as a player's; positive from x towards z). */
+  steer = 0;
   /** Bugs it passes through without bursting (a rolling sac: its own side). */
   friends: readonly Bug[] = [];
 
@@ -181,8 +200,16 @@ export class Projectile {
       }
       if (this.rolled >= (w.thread ?? 0)) return 'explode';
     }
-    // (rolling: it loses speed to the ground)
+    // (rolling: it loses speed to the ground, and turns the way it is steered)
     const sp = Math.sqrt(this.vx * this.vx + this.vy * this.vy + this.vz * this.vz);
+    if (this.rolling && this.steer !== 0) {
+      const h = Math.sqrt(this.vx * this.vx + this.vz * this.vz);
+      if (h > 1e-6) {
+        rotate2(this.vx / h, this.vz / h, this.steer * ROLL_TURN * DT);
+        this.vx = rot[0] * h;
+        this.vz = rot[1] * h;
+      }
+    }
     if (this.rolling) {
       const lose = (w.rub ?? 0) * DT;
       const k = sp > lose ? (sp - lose) / sp : 0;

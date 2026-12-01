@@ -452,7 +452,8 @@ export const SILK_SWING: Weapon = {
 
 /**
  * The spider's second special: an egg sac bowled along the ground (its way, and how hard: no arc, no wind). It rolls over
- * what is there, down slopes, off edges and back off walls, unwinding as it goes; it bursts on the first enemy it meets, or
+ * what is there, down slopes, off edges and back off walls, unwinding as it goes, and the player steers it as it rolls
+ * (the turn keys, as an ant column); it bursts on the first enemy it meets, or
  * where its `thread` runs out or it stops. Then `brood` spiderlings run over the surfaces to the enemies within
  * `coverRadius` of it (the nearest first, shared out), each biting once (`damage`), with venom. What finds no enemy, or no
  * way to it in time, is gone.

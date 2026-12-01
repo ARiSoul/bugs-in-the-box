@@ -4,6 +4,7 @@ import { classOf, classSpecial } from '../src/game/classes';
 import { BROOD_TICKS, broodTargets, CHARGE_TICKS, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput } from '../src/game/match';
 import { ANT, SPIDER } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
+import { steerRoll } from '../src/game/projectile';
 import { EGG_SAC, SPECIAL_AT, specialsAt, WEAPONS, WEB_BOW } from '../src/game/weapons';
 import { world } from './helpers/worlds';
 import { even } from './helpers/even';
@@ -129,6 +130,28 @@ describe('Egg Sac', () => {
     expect(most).toBeLessThan(70);
     expect(h.x).toBeLessThan(most - 1);
     expect(ally.bug.health).toBe(100);
+  });
+
+  it('is steered as it rolls (the turn keys), round to an enemy a straight bowl misses', () => {
+    const bowl = (steer: boolean): { x: number; z: number } => {
+      const m = setup([[52, 46]]);
+      const ant = m.units[1];
+      run(m, 1, { weapon: AT });
+      run(m, EGG_SAC.sceneTicks + 2);
+      m.units[0].aimV = 0;
+      m.units[0].aimH = 1;
+      const e = run(m, Math.round(CHARGE_TICKS * 0.8), { fire: true });
+      for (let n = 0; n < 500 && of(e, 'hatch').length === 0; n++) {
+        const p = m.projectiles[0];
+        e.push(...run(m, 1, { turn: steer && p ? steerRoll(p, ant.bug.x, ant.bug.z) : 0 }));
+      }
+      const [h] = of(e, 'hatch');
+      return { x: h.x - ant.bug.x, z: h.z - ant.bug.z };
+    };
+    const straight = bowl(false);
+    const steered = bowl(true);
+    expect(Math.hypot(straight.x, straight.z)).toBeGreaterThan(6);
+    expect(Math.hypot(steered.x, steered.z)).toBeLessThan(2);
   });
 
   it('bursts where its thread runs out, or where it stops', () => {
