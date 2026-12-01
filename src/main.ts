@@ -441,11 +441,11 @@ function broodView3(dt: number): void {
       const sp = match.activeUnit.bug;
       const yaw = k % 8;
       const a = Math.atan2(sp.x - broodAt.x, sp.z - broodAt.z) + (yaw % 2 ? 1 : -1) * Math.ceil(yaw / 2) * (Math.PI / 4);
-      const e = [0.7, 0.95, 1.15][Math.floor(k / 8)];
+      const e = [0.7, 0.9, 1.05][Math.floor(k / 8)];
       if (k === 24) {
         const c = stage.camera.position;
         const ca = Math.atan2(c.x - broodAim.x, c.z - broodAim.z);
-        const ce = Math.max(0.62, Math.asin(Math.max(-1, Math.min(1, (c.y - broodAim.y) / Math.max(1e-3, c.distanceTo(broodAim))))));
+        const ce = Math.min(1.05, Math.max(0.62, Math.asin(Math.max(-1, Math.min(1, (c.y - broodAim.y) / Math.max(1e-3, c.distanceTo(broodAim)))))));
         swingCam.set(Math.sin(ca) * Math.cos(ce), Math.sin(ce), Math.cos(ca) * Math.cos(ce));
       } else swingCam.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
       const eye = at.copy(broodAim).addScaledVector(swingCam, far0);
@@ -557,10 +557,10 @@ const rollEye = new THREE.Vector3();
 const ROLL_VIEW = 4;
 /** Whether the map stands close before the view at `eye` looking along (dx, dy, dz), low in the picture (where a block would fill its bottom). */
 function rollCramped(eye: THREE.Vector3, dx: number, dy: number, dz: number): boolean {
-  // (the lower part of the picture, its middle and its sides, out to 8 units)
+  // (the picture, its middle and its sides, low and a little high, out to 8 units: a cable there would be drawn as lines)
   for (const along of [2, 4, 6, 8])
     for (const side of [-0.45, 0, 0.45])
-      for (const low of [0.12, 0.28]) {
+      for (const low of [-0.15, 0.12, 0.28]) {
         const x = eye.x + dx * along - dz * side * along;
         const y = eye.y + dy * along - low * along;
         const z = eye.z + dz * along + dx * side * along;
@@ -1324,7 +1324,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (a burst of silk, a stop of a few frames and a moment slow, as a swing's bite has)
         swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
         const n = e.targets.filter((t) => t >= 0).length;
-        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 5.5, e.z), 1.3, 1, false);
+        // (over it in the picture, seen from high or low: up the view's own up, as well as the world's)
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 2.5, e.z).addScaledVector(at2.set(0, 1, 0).applyQuaternion(stage.camera.quaternion), 3.5), 1.3, 1, false);
         shake = Math.max(shake, 0.16);
         broodAt.set(e.x, e.y, e.z);
         broodTargets = e.targets.filter((t) => t >= 0);
