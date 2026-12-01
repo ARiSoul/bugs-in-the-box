@@ -10,6 +10,8 @@ import { aimArc } from './aimArc';
 const LENGTH = 7;
 /** The guide's dots. */
 const ARC = 15;
+/** How high in the picture the guide may go (1: its top edge): under the HUD there. */
+const TOP = 0.66;
 /** A dot's size (its radius, units), and the way between two dots. */
 const DOT = 0.2;
 const SPACING = 0.62;
@@ -36,6 +38,7 @@ export class AimView {
   private readonly shade: THREE.InstancedMesh;
   private readonly stem: THREE.Mesh;
   private readonly way: number[] = [];
+  private view: THREE.Camera | null = null;
   private readonly full: number[] = [];
   /** How far the guide is shown (0..1). */
   private shown = 0;
@@ -127,7 +130,8 @@ export class AimView {
    * `bugPosition`: interpolated render position of the active bug. `show`: the player aims or charges now (the guide
    * comes; else it goes).
    */
-  update(match: Match, bugPosition: THREE.Vector3, labelHeight: number, now: number, cameraDistance: number, show = true): void {
+  update(match: Match, bugPosition: THREE.Vector3, labelHeight: number, now: number, cameraDistance: number, show = true, view: THREE.Camera | null = null): void {
+    this.view = view;
     const unit = match.activeUnit;
     const aiming = match.phase === 'aim' && unit.bug.alive && match.underground === null && match.inTunnel === null;
     const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
@@ -212,6 +216,12 @@ export class AimView {
       let top = 1;
       while (top < n && p[(top + 1) * 3 + 1] > p[top * 3 + 1]) top++;
       n = Math.max(3, Math.min(n, top));
+    }
+    // (no further than where it would go up under the HUD at the top of the picture: its head stays in sight)
+    if (this.view) {
+      let seen = 1;
+      while (seen < n && this.at.set(p[(seen + 1) * 3], p[(seen + 1) * 3 + 1], p[(seen + 1) * 3 + 2]).project(this.view).y < TOP) seen++;
+      n = Math.max(3, seen);
     }
     this.arc.count = this.halo.count = this.shade.count = n;
     // (charging: lit up to the power, from warm yellow to hot; the rest dim. Else all plain)

@@ -1818,11 +1818,10 @@ canvas.addEventListener('pointerdown', (e) => {
     aimMoved = 0;
     canvas.style.cursor = 'none';
     try {
+      // (the pointer is kept, not locked: the right button still turns the view while this one is held)
       canvas.setPointerCapture(e.pointerId);
-      // (the mouse is taken while it is held, so the aim does not stop at the screen's edge)
-      void (canvas.requestPointerLock() as unknown as Promise<void> | undefined)?.catch?.(() => undefined);
     } catch {
-      // (no capture or lock: the aim still follows the mouse over the map)
+      // (no capture: the aim still follows the mouse over the map)
     }
   }
 });
@@ -1847,15 +1846,6 @@ let aimHeld = false;
 /** Seconds the guide stays after the player stops aiming. */
 const AIM_LINGER = 0.7;
 let aimShow = 0;
-/** How far the view is round at the bug's shoulder (0..1), and what it was before, to put back after the frame. */
-let shoulder = 0;
-const shoulderFrom = new THREE.Vector3();
-const shoulderQuat = new THREE.Quaternion();
-const shoulderArm = new THREE.Vector3();
-const SHOULDER_TURN = 0.6;
-const SHOULDER_RISE = 0.24;
-/** It also draws back by this much, so the whole guide is under the HUD at the top. */
-const SHOULDER_BACK = 0.16;
 /** The left button may aim now: this player's own aim, with a weapon that is aimed, and nothing else that takes the click. */
 const aimsFree = (): boolean => !notMine() && !debugCamera && !menus.setup && !menus.over && !reading.on && match.phase === 'aim' && !match.stance && !match.going && match.activeUnit.bug.alive && !marking() && !flockAims() && !places();
 /** This turn's aim was set with the mouse; shots fired after aiming so (the hint goes after two). */
@@ -1865,10 +1855,18 @@ let aimDownAt = 0;
 let aimMoved = 0;
 /** Seconds the keys' hint flashes (a click that expected a shot). */
 let aimFlash = 0;
+/** The right button is held with the aim button: the view is turned by hand (see the pointer's moves). */
+let chord = false;
+const chordArm = new THREE.Vector3();
+const chordSide = new THREE.Vector3();
 const endAim = (): void => {
+  if (chord) {
+    chord = false;
+    orbiting = false;
+    orbitTail = ORBIT_TAIL;
+  }
   aimHeld = false;
   canvas.style.cursor = '';
-  if (document.pointerLockElement === canvas) document.exitPointerLock();
 };
 window.addEventListener('pointerup', (e) => {
   if (e.button !== 0 || !aimHeld) return;
@@ -1920,6 +1918,30 @@ canvas.addEventListener('pointermove', (e) => {
   // (in a stance either button aims; outside one, the left button held)
   if (aimHeld && (!aimsFree() || (e.buttons & 1) === 0)) endAim();
   if (aimHeld) aimMoved += Math.abs(e.movementX) + Math.abs(e.movementY);
+  // (the right button held as well: the mouse turns the view, as ever, and the aim waits. A second button pressed while
+  // one is down is no new press to the browser, so the view's own controls never hear of it: it is turned here)
+  if (!match.stance && aimHeld && (e.buttons & 2) !== 0) {
+    chord = true;
+    orbiting = true;
+    follow.turnWith(-e.movementX * 0.005);
+    const tg = stage.controls.target;
+    chordArm.copy(stage.camera.position).sub(tg);
+    const far = chordArm.length();
+    // (up and down: about the view's own side, kept off straight down and off the level)
+    const polar = Math.acos(Math.max(-1, Math.min(1, chordArm.y / (far || 1))));
+    const to = Math.max(0.12, Math.min(1.5, polar - e.movementY * 0.004));
+    chordSide.set(chordArm.z, 0, -chordArm.x).normalize();
+    chordArm.applyAxisAngle(chordSide, to - polar);
+    stage.camera.position.copy(tg).add(chordArm);
+    stage.camera.lookAt(tg);
+    return;
+  }
+  if (chord) {
+    chord = false;
+    orbiting = false;
+    orbitTail = ORBIT_TAIL;
+  }
+  if (!match.stance && (e.buttons & 2) !== 0) return;
   if (notMine() || match.phase !== 'aim' || (match.stance ? (e.buttons & 3) === 0 : !aimHeld)) return;
   const slow = SIGHT_SPEED * (match.charging ? 0.6 : 1);
   const b = match.activeUnit.bug;
@@ -2436,9 +2458,7 @@ function frame(now: number): void {
           ? `<span class="${aimFlash > 0 ? 'flash' : aimShots === 0 ? 'first' : ''}"><kbd>LMB</kbd>hold: aim<kbd>${fire}</kbd>hold: charge</span>`
           : '';
   }
-  // (while it aims the view goes a little round to its side and up, so the way's height shows; back when it stops)
-  shoulder += ((aimShow > 0 && !inScene() && !debugCamera && !notMine() && match.phase === 'aim' && !match.stance ? 1 : 0) - shoulder) * Math.min(1, dt * 7);
-  aim.update(match, active.view.root.position, active.height, now, stage.camera.position.distanceTo(active.view.root.position), aimShow > 0);
+  aim.update(match, active.view.root.position, active.height, now, stage.camera.position.distanceTo(active.view.root.position), aimShow > 0, stage.camera);
   // (the other player's aim, online, is theirs: this side sees the bug turn, and the shot)
   if (watching()) aim.hide();
   // (a gale being aimed: the cone it would sweep, from the bug as it is drawn)
@@ -2644,24 +2664,7 @@ function frame(now: number): void {
     stage.camera.position.z += (Math.random() - 0.5) * k;
     shake = Math.max(0, shake - dt);
   }
-  if (shoulder > 0.002) {
-    // (for this frame's picture only: the game's camera stays where the player has it)
-    shoulderFrom.copy(stage.camera.position);
-    shoulderQuat.copy(stage.camera.quaternion);
-    const tg = stage.controls.target;
-    shoulderArm.copy(stage.camera.position).sub(tg);
-    const far = shoulderArm.length();
-    shoulderArm.applyAxisAngle(THREE.Object3D.DEFAULT_UP, -SHOULDER_TURN * shoulder);
-    shoulderArm.multiplyScalar(1 + SHOULDER_BACK * shoulder);
-    shoulderArm.y += far * SHOULDER_RISE * shoulder;
-    stage.camera.position.copy(tg).add(shoulderArm);
-    stage.camera.lookAt(tg);
-  }
   stage.render(renderSeconds(now), renderStep(dt));
-  if (shoulder > 0.002) {
-    stage.camera.position.copy(shoulderFrom);
-    stage.camera.quaternion.copy(shoulderQuat);
-  }
   perf?.record(interval);
   if (now - lastFps > 500) {
     hud.setFrames(frameMs, Math.min(frameCount, frameMs.length));
