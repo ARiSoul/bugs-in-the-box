@@ -11,6 +11,8 @@ const WIDEST = 9;
 /** What is this near the lens is drawn as lines too, always, from NEAR_FROM (none of it) to NEAR_TO (all of it): right against the lens it would fill the picture. */
 const NEAR_FROM = 4.5;
 const NEAR_TO = 2.2;
+/** ...its lines this much further apart. */
+const NEAR_PITCH = 2;
 /** At most this wide per unit from the camera (about a third of the picture's height). */
 const CONE = 0.3;
 /** What lies this much nearer than the bug is in the way. */
@@ -112,8 +114,9 @@ export class SeeThrough {
       // (right against the lens: lines, so what is behind it is seen)
       const near = smoothstep(this.nearFrom, float(NEAR_TO), length(positionWorld.sub(cameraPosition))).mul(this.nearOn);
       If(near.greaterThan(0.01), () => {
-        const line = fract(screenCoordinate.x.add(screenCoordinate.y).div(PITCH));
-        keep.assign(keep.and(line.lessThan(mix(float(1.01), float(LEFT * 2), near))));
+        // (lighter than what is seen through round a bug: lines half as many, a ghost of what is there, not a hatched wall)
+        const line = fract(screenCoordinate.x.add(screenCoordinate.y).div(PITCH * NEAR_PITCH));
+        keep.assign(keep.and(line.lessThan(mix(float(1.01), float((LEFT * 2) / NEAR_PITCH), near))));
       });
       If(this.amount.greaterThan(0.01), () => {
         const low = step(min(this.at.y, cameraPosition.y).sub(UNDER), positionWorld.y);
