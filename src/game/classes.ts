@@ -67,7 +67,7 @@ export const CLASSES: readonly ClassDef[] = [
 
   c({ id: 'weaver', species: 'spider', name: 'Weaver', about: 'Spins and waits.', modifiers: [], skill: 'tripwire', perks: ['wide-webs'] }),
   c({ id: 'hunter', species: 'spider', name: 'Hunter', about: 'Strikes harder, takes less.', modifiers: [{ attr: 'damage', mul: 1.1 }, { attr: 'health', add: -10 }], special: 'web-bow', skill: 'pounce', perks: ['venom'], look: { scale: 1.05 } }),
-  c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], special: 'silk-swing', skill: 'dragline', perks: ['clinging'], look: { scale: 0.9 } }),
+  c({ id: 'jumper', species: 'spider', name: 'Jumper', about: 'Leaps far.', modifiers: [{ attr: 'jump', mul: 1.2 }, { attr: 'jumpForward', mul: 1.15 }], special: 'egg-sac', skill: 'dragline', perks: ['clinging'], look: { scale: 0.9 } }),
 
   c({ id: 'scuttler', species: 'cockroach', name: 'Scuttler', about: 'Everywhere at once.', modifiers: [], skill: 'play-dead', perks: ['scavenger'] }),
   c({ id: 'shield', species: 'cockroach', name: 'Shield', about: 'A heavy shell, a slow walk.', modifiers: [{ attr: 'health', add: 15 }, { attr: 'speed', mul: 0.88 }], special: 'blackout-swarm', skill: 'bodyguard', perks: ['heavy'], look: { scale: 1.1 } }),

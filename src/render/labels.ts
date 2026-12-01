@@ -162,7 +162,7 @@ export class FloatingTexts {
   }
 
   /** Kept off the strip at the top of the screen, off its sides, and off the minimap in its top left corner. */
-  clamp(camera: THREE.Camera, top = STRIP - 0.07, bottom = -2): void {
+  clamp(camera: THREE.Camera, top = STRIP - 0.15, bottom = -2): void {
     for (const f of this.items) {
       // (about half its width on the screen: a word near an edge is moved in whole)
       const half = Math.min(0.3, f.sprite.scale.x * 0.6);

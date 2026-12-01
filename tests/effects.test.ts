@@ -110,7 +110,7 @@ describe('effects pools', () => {
     expect(mats.size).toBeGreaterThanOrEqual(colours.size);
     expect(mats.get(SOLDER_BLOB.color)).toBeDefined();
     expect(watch.count()).toBe(0);
-    // (the samples carry one per colour, hidden)
-    expect(views.samples().length).toBe(mats.size + 1);
+    // (the samples carry one per colour, hidden, beside a block and an egg sac)
+    expect(views.samples().length).toBe(mats.size + 2);
   });
 });

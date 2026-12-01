@@ -137,7 +137,8 @@ export class AimView {
     const dt = Math.min(0.1, Math.max(0, (now - this.last) / 1000));
     this.last = now;
     // (a special attack has a view and a sight of its own)
-    if (aiming && match.currentWeapon.sceneTicks > 0) {
+    // (an egg sac is thrown like any shot: the usual guide)
+    if (aiming && match.currentWeapon.sceneTicks > 0 && match.currentWeapon.kind !== 'sac') {
       this.pointer.visible = this.marker.visible = false;
       this.shown = 0;
       return;

@@ -295,6 +295,13 @@ export class GameSounds {
         engine.play('impact', { at, rate: 1.1, level: 0.8 });
         break;
       }
+      case 'hatch':
+        engine.play('webOpen', { at: e, rate: 1.4, level: 1 });
+        engine.play('cloth', { at: e, rate: 1.6, level: 0.8 });
+        break;
+      case 'lingBite':
+        engine.play('bite', { at: match.units[e.target].bug, rate: 1.7, level: 0.7 });
+        break;
       case 'swing':
         engine.play('thread', { at: match.units[e.unit].bug, rate: 1.25, level: 1.4 });
         engine.play('spit', { at: match.units[e.unit].bug, rate: 1.1, level: 0.8 });

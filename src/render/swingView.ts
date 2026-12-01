@@ -150,9 +150,10 @@ export class SwingView {
   }
 
   /** It bit, at `now` (ms), `hard` (0..1, by its speed): the match slows a moment, the harder the longer. */
-  bit(now: number, hard: number, at: THREE.Vector3, vx: number, vz: number): void {
+  bit(now: number, hard: number, at: THREE.Vector3, vx: number, vz: number, slow = -1): void {
     this.bitAt = now;
     this.bitHard = hard;
+    this.slowFor = slow;
     // (a puff of silk and dust off it, thrown the way the spider went)
     this.puffT0 = now;
     this.puffAt.copy(at);
@@ -174,6 +175,8 @@ export class SwingView {
   }
   private bitAt = -1;
   private bitHard = 0;
+  /** How long it is slow after a stop (s; below 0: by how hard). */
+  private slowFor = -1;
 
   /** How fast the match goes now (1: as ever): a moment slow right after a bite. */
   timeScale(now: number): number {
@@ -181,7 +184,7 @@ export class SwingView {
     const t = (now - this.bitAt) / 1000;
     // (a stop of a few frames as the jaws shut, then slow, the harder the longer, then back)
     if (t < 0.06) return 0.02;
-    const hold = 0.3 + 0.15 * this.bitHard;
+    const hold = this.slowFor >= 0 ? 0.06 + this.slowFor : 0.3 + 0.15 * this.bitHard;
     if (t < hold) return 0.3;
     if (t < hold + 0.25) return 0.3 + 0.7 * ((t - hold) / 0.25);
     this.bitAt = -1;

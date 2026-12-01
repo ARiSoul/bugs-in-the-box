@@ -51,6 +51,8 @@ export type WeaponKind =
   | 'dragline'
   /** A thread shot up at what the aim points to: the bug swings on it (the player steers, reels and lets go) and bites what it hits. */
   | 'swing'
+  /** Thrown like a shot; where it lands it bursts into a brood that runs over the surfaces to the enemies near it and bites. */
+  | 'sac'
   /** The bug lies on its back till its next turn, instead of a shot: nobody aims at it, and the first blow hurts half. */
   | 'dead'
   /** The ally nearest it (within `reach`): the first blow on it till the bug's next turn is taken by the bug instead. The turn goes on. */
@@ -117,6 +119,10 @@ export interface Weapon {
   /** A gale: how hard it throws a bug right before the bug (60% of that at its far end), and how wide its cone is (the cosine of half its angle). */
   readonly push?: number;
   readonly cone?: number;
+  /** A special put aside: it is not offered (a team may still name it, for testing). */
+  readonly off?: boolean;
+  /** An egg sac: how many hatch from it. */
+  readonly brood?: number;
   /** Render only. */
   readonly color: number;
 }
@@ -437,13 +443,35 @@ export const SILK_SWING: Weapon = {
   push: 16,
   sceneTicks: 96,
   color: 0xe8eef2,
+  // (put aside: it needs a ceiling or a ledge over the enemy, and too often there is none; kept for later, see IDEAS)
+  off: true,
 };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM, SILK_SWING];
+/**
+ * The spider's second special: an egg sac thrown like a shot (an arc, the wind). Where it lands it bursts and `brood`
+ * spiderlings run over the surfaces to the enemies within `coverRadius` of it (the nearest first, shared out), each biting
+ * once (`damage`), with venom. What finds no enemy, or no way to it in time, is gone.
+ */
+export const EGG_SAC: Weapon = {
+  ...BASE,
+  id: 'egg-sac',
+  name: 'Egg Sac',
+  kind: 'sac',
+  species: 'spider',
+  maxSpeed: 27,
+  windFactor: 0.8,
+  damage: 14,
+  coverRadius: 20,
+  brood: 6,
+  sceneTicks: 60,
+  color: 0xf0e6c8,
+};
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM, SILK_SWING, EGG_SAC];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {
-  return WEAPONS.filter((w) => w.sceneTicks > 0 && w.species === species);
+  return WEAPONS.filter((w) => w.sceneTicks > 0 && w.species === species && !w.off);
 }
 
 /** The level at which a species' 1st, 2nd... special attack can be taken into a match (played to be unlocked). */

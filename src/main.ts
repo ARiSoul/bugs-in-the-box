@@ -18,6 +18,7 @@ import { openData, type Collections } from './data';
 import { pickTerrain } from './input/picking';
 import { AimView } from './render/aim';
 import { SwingView } from './render/swingView';
+import { BroodLings } from './render/broodLings';
 import { BugView } from './render/BugView';
 import { BowScene } from './render/gpu/bowScene';
 import { BroodScene } from './render/gpu/broodScene';
@@ -379,6 +380,77 @@ function swingView3(dt: number): void {
   if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(swingCam, far);
 }
 
+/**
+ * An egg sac's brood seen from above: over the middle of the burst and the bugs it runs to, far enough for all of them,
+ * at 40° or so; of eight ways round, the one that sees most of them, chosen as it bursts; never in or against the ground.
+ */
+function broodView3(dt: number): void {
+  // (what it looks at: the burst, those it runs to, and the brood as it goes)
+  broodAim.copy(broodAt);
+  let n = 1;
+  let spread = 6;
+  for (const t of broodTargets) {
+    const q = match.units[t];
+    if (!q?.bug.alive) continue;
+    broodAim.add(bugViews[t].view.root.position);
+    n++;
+  }
+  broodAim.divideScalar(n);
+  for (const t of broodTargets) {
+    const q = match.units[t];
+    if (q?.bug.alive) spread = Math.max(spread, bugViews[t].view.root.position.distanceTo(broodAim));
+  }
+  // (weighted to the brood while it runs: it, more than those it runs to, is the scene)
+  if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
+  const far0 = Math.min(36, Math.max(16, spread * 1.9 + 8));
+  if (!broodEyeSet) {
+    broodEyeSet = true;
+    let best = -1e9;
+    for (let k = 0; k < 24; k++) {
+      // (from behind the shooter first, then round; and higher, where lower is hidden)
+      const sp = match.activeUnit.bug;
+      const yaw = k % 8;
+      const a = Math.atan2(sp.x - broodAt.x, sp.z - broodAt.z) + (yaw % 2 ? 1 : -1) * Math.ceil(yaw / 2) * (Math.PI / 4);
+      const e = [0.7, 0.95, 1.15][Math.floor(k / 8)];
+      swingCam.set(Math.sin(a) * Math.cos(e), Math.sin(e), Math.cos(a) * Math.cos(e));
+      const eye = at.copy(broodAim).addScaledVector(swingCam, far0);
+      let seen = 0;
+      for (const p of [broodAt, ...broodTargets.map((t) => bugViews[t].view.root.position)]) {
+        const d = at2.copy(p).sub(eye);
+        const l = d.length();
+        if (terrain.raycast(eye.x, eye.y, eye.z, d.x / l, d.y / l, d.z / l, l - 1.2) < 0) seen++;
+      }
+      const room = terrain.raycast(broodAim.x, broodAim.y, broodAim.z, swingCam.x, swingCam.y, swingCam.z, far0);
+      // (and nothing close in front of the lens, off to its sides: a near wall fills the picture)
+      let near = 0;
+      const rx = swingCam.z;
+      const rz = -swingCam.x;
+      const rl = Math.hypot(rx, rz) || 1;
+      // (a grid across the lens's cone, about 25° each way, up to 12 out)
+      for (const along of [2, 4, 6, 8, 10, 12])
+        for (const side of [-0.47, 0, 0.47])
+          for (const lift of [-0.47, 0, 0.47]) {
+            const px = eye.x - swingCam.x * along + (rx / rl) * side * along;
+            const py = eye.y - swingCam.y * along + lift * along;
+            const pz = eye.z - swingCam.z * along + (rz / rl) * side * along;
+            if (terrain.sample(px, py, pz) < 1) near++;
+          }
+      const score = seen * 10 + (room < 0 ? 1 : room / far0) * 15 - near * 4 - yaw - Math.floor(k / 8) * 2;
+      if (score > best) {
+        best = score;
+        broodEye.copy(swingCam);
+      }
+    }
+  }
+  const t = stage.controls.target;
+  t.lerp(broodAim, 1 - Math.exp(-dt * 5));
+  const hit = terrain.raycast(t.x, t.y, t.z, broodEye.x, broodEye.y, broodEye.z, far0 + 4);
+  const far = hit >= 0 ? Math.max(6, Math.min(far0, hit - 4)) : far0;
+  stage.camera.position.lerp(at.copy(t).addScaledVector(broodEye, far), 1 - Math.exp(-dt * 4));
+  const c = stage.camera.position;
+  if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(broodEye, far);
+}
+
 /** Whether the map stands between the view at `c` and the bug at `p` (its middle or its top). */
 function swingBlocked(c: THREE.Vector3, p: THREE.Vector3): boolean {
   for (const lift of [0, 0.9]) {
@@ -399,6 +471,7 @@ let burrowPath: number[] = [];
 const liftUp = new THREE.Vector3();
 const aim = new AimView(stage.scene);
 const swingView = new SwingView(stage.scene);
+const broodLings = new BroodLings(stage.scene);
 /** A Silk Swing: the way it swings (on the level), seen side-on; till when the view stays so (a tick). */
 let swingWay: [number, number] | null = null;
 let swingUntil = -1;
@@ -417,6 +490,15 @@ let swingEyeSet = false;
 let swingPush = 0;
 /** When the swing last bit (ms; -1: not this turn): the spider tumbles off it till it lands, and its name is hidden a moment. */
 let swingBitAt = -1;
+/** An egg sac's brood runs (it is looked at). */
+let broodRuns = false;
+/** An egg sac's view: where it burst, whom its brood runs to, the way it looks from (chosen at the burst), till when (a tick). */
+const broodAt = new THREE.Vector3();
+let broodTargets: number[] = [];
+const broodEye = new THREE.Vector3();
+let broodEyeSet = false;
+let broodUntil = -1;
+const broodAim = new THREE.Vector3();
 /** Degrees the lens is widened by where the swing's view must stand close (eased), and what it eases to. */
 let swingWide = 0;
 /** How much further down the swing's view looks (eased). */
@@ -437,7 +519,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -745,6 +827,7 @@ function newTeams(s: number, turns = 0): void {
   pauseReserve.left = match.tuning.get(RULE.pauseMatch);
   webViews.clear();
   swingView.clear();
+  broodLings.clear();
   swingBitAt = -1;
   swingWay = null;
   swingUntil = -1;
@@ -1149,6 +1232,23 @@ function handleEvents(events: readonly MatchEvent[]): void {
         shake = Math.max(shake, 0.12);
         swingVictim = -1;
         swingLanded = false;
+        break;
+      }
+      case 'hatch': {
+        broodLings.burst(at.set(e.x, e.y, e.z), lastFrame);
+        // (a burst of silk, a stop of a few frames and a moment slow, as a swing's bite has)
+        swingView.bit(lastFrame, 0.35, at, 0, 0, 0.12);
+        const n = e.targets.filter((t) => t >= 0).length;
+        texts.spawn(n > 0 ? 'hatched!' : 'hatched: nobody near', 0xf0e6c8, at.set(e.x, e.y + 6.5, e.z), 1.3);
+        shake = Math.max(shake, 0.16);
+        broodAt.set(e.x, e.y, e.z);
+        broodTargets = e.targets.filter((t) => t >= 0);
+        broodEyeSet = false;
+        broodUntil = Number.MAX_SAFE_INTEGER;
+        break;
+      }
+      case 'lingBite': {
+        bugViews[e.target].view.flash = 1;
         break;
       }
       case 'swingEnd':
@@ -2562,6 +2662,10 @@ function frame(now: number): void {
     if (v.hover > 0.001) v.view.root.position.addScaledVector(liftUp.set(u.bug.nx, u.bug.ny, u.bug.nz), v.hover * (1.7 + 0.18 * Math.sin(now * 0.008)));
     v.face.jaws(!u.bug.alive ? 0.3 : i === match.active && match.charging ? match.power : 0.12 + 0.1 * Math.sin(now * 0.002 + i * 2));
   });
+  // (an egg sac's brood, as it runs)
+  broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
+  broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now);
+  if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = match.tick + Math.round(1.1 * TICK_RATE);
   // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
   {
     const u = match.activeUnit;
@@ -2719,6 +2823,9 @@ function frame(now: number): void {
     let tracking = true;
     if (match.projectiles.length > 0 && projectiles.first(target)) {
       // the shot
+    } else if (broodRuns) {
+      // (an egg sac's brood: where it runs)
+      target.copy(broodLings.middle);
     } else if (looksAtHit()) target.copy(hit.at);
     else if (deathFocus >= 0 && match.phase === 'settle') target.copy(bugViews[deathFocus].view.root.position);
     else if (match.activeUnit.bug.alive) target.copy(active.view.root.position);
@@ -2741,7 +2848,9 @@ function frame(now: number): void {
         else target.lerp(at.set(p[9], p[10], p[11]), 0.45);
       }
     }
-    if (tracking && !swinging) follow.update(target, dt);
+    // (an egg sac's brood: from above, over the clutter, the burst and those it runs to in the picture)
+    const brooding = tracking && broodUntil > match.tick && match.projectiles.length === 0;
+    if (tracking && !swinging && !brooding) follow.update(target, dt);
     // (under the ground: from high above, so little stands between the view and the bug)
     // (aiming it: the view does not turn after the ant, which turns with the view; digging: it turns to the way it digs)
     if (burrowing) follow.overlook(holding ? 1.25 : 0.85, holding ? 29 : 21, dt, holding ? match.activeUnit.bug.hx : 0, holding ? match.activeUnit.bug.hz : 0);
@@ -2753,7 +2862,8 @@ function frame(now: number): void {
     else if (swinging && swingWay) swingView3(dt);
     // (out of the ground again, out of the tunnel, or the gale gone: back behind the bug, looking where it walks)
     // (and while the view goes with the bug the gale threw, it stays where it was, not behind the shooter)
-    const above = burrowing || (tracking && match.inTunnel !== null) || sweeping || swinging || (hit.on && match.tick < galeAfter);
+    if (brooding && !burrowing && !swinging) broodView3(dt);
+    const above = burrowing || (tracking && match.inTunnel !== null) || sweeping || swinging || brooding || (hit.on && match.tick < galeAfter);
     if (overlooked && !above && tracking && match.activeUnit.bug.alive && !follow.gliding) {
       const b = match.activeUnit.bug;
       follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 1.1);
@@ -2787,7 +2897,30 @@ function frame(now: number): void {
       follow.chase(terrain, active.view.root.position, b.fx, b.fz, 1.1);
     }
     stage.controls.update();
-    if (!(swingWay !== null && match.tick < swingUntil)) follow.avoid(terrain, dt);
+    if (!(swingWay !== null && match.tick < swingUntil) && !(broodUntil > match.tick && match.projectiles.length === 0)) follow.avoid(terrain, dt);
+    // (an egg sac in flight: the view is never in the ground or behind it, looking at the sac)
+    if (match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > 12) {
+      const c = stage.camera.position;
+      const t = stage.controls.target;
+      const d = at2.copy(c).sub(t);
+      const l = d.length();
+      if (l > 1) {
+        d.divideScalar(l);
+        // (raised till it sees the sac over what is in the way; only if that is not enough, nearer)
+        let clear = terrain.raycast(t.x, t.y, t.z, d.x, d.y, d.z, l) < 0;
+        for (let up = 2; up <= 16 && !clear; up += 2) {
+          const e = at.copy(c).setY(c.y + up);
+          const q = at3.copy(e).sub(t);
+          const ql = q.length();
+          if (terrain.raycast(t.x, t.y, t.z, q.x / ql, q.y / ql, q.z / ql, ql) < 0 && terrain.sample(e.x, e.y, e.z) > 2) {
+            c.lerp(e, 0.35);
+            clear = true;
+          }
+        }
+        const hit = clear ? -1 : terrain.raycast(t.x, t.y, t.z, d.x, d.y, d.z, l);
+        if (hit >= 0) c.copy(t).addScaledVector(d, Math.max(6, hit - 2.5));
+      }
+    }
   }
   {
     // (the way to where the aim goes is kept free too, and all of it is wider looking up)

@@ -54,7 +54,8 @@ describe('Car Dashboard (car)', () => {
       expect(r.openEdges).toBe(0);
       expect(r.degenerate).toBe(0);
       expect(r.orientedOutward).toBeGreaterThan(0.99);
-    });
+      // (a whole map of its own meshed: some 3 s alone, past the usual 5 s while the whole suite runs at once)
+    }, 15_000);
   }
 
   describe('is solid where it is drawn', () => {

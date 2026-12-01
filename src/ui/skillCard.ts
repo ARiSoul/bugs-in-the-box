@@ -5,6 +5,9 @@ const EMBLEMS: Record<string, string> = {
   // a bow of silk, its string drawn, a dart on it
   'web-bow':
     '<path d="M14 5c17 6 17 32 0 38" fill="none" stroke-width="3.4"/><path d="M14 5 6 24l8 19" fill="none" stroke-width="1.6"/><path d="M6 24h35" stroke-width="2.4"/><path d="m36 18 8 6-8 6" fill="none" stroke-width="2.4"/><path d="M18 12c5 8 5 16 0 24M14 17l12 4M14 31l12-4" fill="none" stroke-width="1.1" opacity=".75"/>',
+  // an egg sac, split open, spiderlings running out of it
+  'egg-sac':
+    '<path d="M24 6c8 0 13 8 13 17 0 6-3 10-7 12l-3-5-3 5-3-5-3 5c-4-2-7-6-7-12C11 14 16 6 24 6z" stroke="none" fill="currentColor"/><path d="M24 4v-2" stroke-width="2"/><g stroke="none" fill="currentColor"><circle cx="9" cy="40" r="2.6"/><circle cx="24" cy="43" r="2.6"/><circle cx="39" cy="40" r="2.6"/></g><path d="M6 37l-3-2m3 6-4 1m10-5 3-2m-3 6 4 1M21 40l-3-2m3 6-4 1m10-5 3-2m-3 6 4 1M36 37l-3-2m3 6-4 1m10-5 3-2m-3 6 4 1" stroke-width="1.4"/>',
   // a thread from a ceiling, the arc of the swing, a spider at its end
   'silk-swing':
     '<path d="M4 4h40" stroke-width="3.4"/><path d="M24 5 36 32" stroke-width="1.8"/><path d="M8 26c6 12 22 14 34 4" fill="none" stroke-width="1.6" stroke-dasharray="3 3" opacity=".8"/><circle cx="37" cy="35" r="5" stroke="none" fill="currentColor"/><path d="M33 32l-5-3m5 6-6 1m7 3-4 5m8-12 5-3m-4 6 6 1m-6 3 4 5" stroke-width="1.8"/>',

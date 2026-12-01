@@ -4,7 +4,7 @@ import { classOf, classSpecial } from '../src/game/classes';
 import { Match, NO_INPUT, SKILL_FULL, SWING_FAST, SWING_RISE, SWING_SLOW, SWING_TICKS, swingHarm, type MatchEvent, type MatchInput } from '../src/game/match';
 import { ANT, SPIDER } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
-import { SILK_SWING, SPECIAL_AT, specialsAt, WEAPONS, WEB_BOW } from '../src/game/weapons';
+import { SILK_SWING, SPECIAL_AT, specialsAt, WEAPONS } from '../src/game/weapons';
 import { world } from './helpers/worlds';
 import { even } from './helpers/even';
 
@@ -52,11 +52,12 @@ function swing(m: Match, up = Math.SQRT1_2): MatchEvent[] {
 const of = <T extends MatchEvent['type']>(e: MatchEvent[], type: T) => e.filter((q): q is Extract<MatchEvent, { type: T }> => q.type === type);
 
 describe('Silk Swing', () => {
-  it("is the spider's second special, played to at its level, and the jumper's own", () => {
-    expect(specialsAt('spider', 1)).toEqual([WEB_BOW]);
-    expect(specialsAt('spider', SPECIAL_AT[1])).toEqual([WEB_BOW, SILK_SWING]);
-    expect(classSpecial(classOf('spider', 'jumper'), SPECIAL_AT[1])).toBe('silk-swing');
-    expect(classSpecial(classOf('spider', 'jumper'), 1)).toBeUndefined();
+  it('is put aside: no team is offered it, but one that names it still plays it', () => {
+    expect(SILK_SWING.off).toBe(true);
+    expect(specialsAt('spider', 99)).not.toContain(SILK_SWING);
+    expect(classSpecial(classOf('spider', 'jumper'), SPECIAL_AT[1])).not.toBe('silk-swing');
+    const m = setup([]);
+    expect(m.specialOf(m.units[0])).toBe(AT);
   });
 
   it('its bite is the harder the faster it goes', () => {

@@ -58,6 +58,21 @@ export class ScentMarks {
     scene.add(this.specks);
   }
 
+  private warm: THREE.Object3D[] | null = null;
+  /** What the map's warm-up compiles: a mark's gem, ring and beam as a mark draws them (hidden), and its specks. */
+  warmables(): THREE.Object3D[] {
+    this.warm ??= [
+      new THREE.Mesh(this.gemGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.95, depthTest: false, depthWrite: false })),
+      new THREE.Mesh(this.ringGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.6, depthTest: false, depthWrite: false })),
+      new THREE.Mesh(this.beamGeo, new THREE.MeshBasicMaterial({ color: this.color, transparent: true, opacity: 0.35, depthTest: false, depthWrite: false, blending: THREE.AdditiveBlending })),
+    ];
+    for (const o of this.warm) {
+      o.renderOrder = 21;
+      o.visible = false;
+    }
+    return [...this.warm, this.specks];
+  }
+
   /** Unit `unit` is marked (from `from`, the scout). */
   add(unit: number, from: THREE.Vector3, to: THREE.Vector3, now: number): void {
     this.remove(unit);

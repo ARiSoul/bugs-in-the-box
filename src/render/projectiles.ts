@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Projectile } from '../game/projectile';
 import { DUD, WEAPONS } from '../game/weapons';
 import type { DrawnGround } from './drawnGround';
@@ -25,6 +26,27 @@ function rock(): THREE.BufferGeometry {
   return g.toNonIndexed();
 }
 const rockGeometry = rock();
+/** An egg sac: a lumpy egg of silk, a knot of thread at one end, strands wound round it. */
+function sac(): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(0.65, 16, 12);
+  const p = g.getAttribute('position') as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    const k = 1 + 0.07 * Math.sin(v.x * 17 + v.y * 11) * Math.cos(v.z * 13);
+    v.multiplyScalar(k);
+    v.y *= 1.25;
+    if (v.y > 0.65) v.y = 0.65 + (v.y - 0.65) * 1.8;
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  const bands = [0.15, -0.2, 0.42].map((y, i) => new THREE.TorusGeometry(0.66 - Math.abs(y) * 0.35, 0.035, 5, 28).rotateX(Math.PI / 2 + (i - 1) * 0.5).rotateZ(i * 0.4).translate(0, y, 0));
+  const out = mergeGeometries([g.toNonIndexed(), ...bands.map((b) => b.toNonIndexed())]);
+  out.deleteAttribute('uv');
+  out.computeVertexNormals();
+  return out;
+}
+export const sacGeometry = sac();
+export const sacMaterial = new THREE.MeshStandardMaterial({ color: 0xf0e6c8, roughness: 0.75, emissive: 0x2a2418 });
 /** Earth, until a lift says what ground its block is of. */
 const EARTH = [0.24, 0.165, 0.1] as const;
 const rockMaterial = new THREE.MeshStandardMaterial({ vertexColors: true, flatShading: true, roughness: 0.92, color: new THREE.Color().setRGB(EARTH[0], EARTH[1], EARTH[2]) });
@@ -60,12 +82,15 @@ export class ProjectileViews {
     const block = new THREE.Mesh(rockGeometry, rockMaterial);
     block.castShadow = true;
     block.visible = false;
+    const egg = new THREE.Mesh(sacGeometry, sacMaterial);
+    egg.castShadow = true;
+    egg.visible = false;
     const shots = [...this.mats.values()].map((m) => {
       const s = new THREE.Mesh(geometry, m);
       s.visible = false;
       return s;
     });
-    return [block, ...shots];
+    return [block, egg, ...shots];
   }
 
   /** `alpha` interpolates between the previous and the current tick; a grenade lies on what is drawn (`ground`). */
@@ -78,8 +103,10 @@ export class ProjectileViews {
         mesh =
           p.weapon.kind === 'lift'
             ? (new THREE.Mesh(this.blockGeometry, this.blockMaterials) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
-            : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, this.material(p.weapon.color));
-        mesh.castShadow = p.weapon.kind === 'lift';
+            : p.weapon.kind === 'sac'
+              ? (new THREE.Mesh(sacGeometry, sacMaterial) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
+              : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, this.material(p.weapon.color));
+        mesh.castShadow = p.weapon.kind === 'lift' || p.weapon.kind === 'sac';
         this.scene.add(mesh);
         this.meshes.set(p.id, mesh);
       }
@@ -87,6 +114,8 @@ export class ProjectileViews {
       mesh.position.set(p.px + (p.x - p.px) * alpha, p.py + (p.y - p.py) * alpha, p.pz + (p.z - p.pz) * alpha);
       // (a block tumbles as it flies)
       if (p.weapon.kind === 'lift') mesh.rotation.set(p.age * 0.09, p.age * 0.05, 0);
+      // (a sac wobbles end over end)
+      if (p.weapon.kind === 'sac') mesh.rotation.set(p.age * 0.13, 0, p.age * 0.07);
       if (p.weapon.kind === 'grenade') {
         const { x, y, z } = mesh.position;
         const below = ground.rest(x, y + 1, z, 0, -1, 0, 1 + RADIUS) - 1;

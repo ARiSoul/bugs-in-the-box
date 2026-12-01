@@ -5,7 +5,7 @@ import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
 import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
+import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, broodTargets, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -94,6 +94,8 @@ const SWING_YAWS = [0, -0.3, 0.3, -0.6, 0.6];
 const SWING_NEAR = 9;
 /** From a place it could walk to, a swing held on to is followed this long (ticks): its first sweep. */
 const SPOT_SWING = 150;
+/** What a spiderling's venom in an enemy is worth, beside its bite. */
+const VENOM_WORTH = 4;
 const BURST_COST = 10;
 const BURST_NEAR = 8;
 const LANDS = 300;
@@ -394,6 +396,7 @@ export class Brain {
         if (!v) return -1;
         return this.harmScore(u, v, Math.round(w.damage * Math.min(1, Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz) / w.maxSpeed)));
       }
+      if (w.kind === 'sac') return this.broodScore(match, u, w, p.x, p.y, p.z);
       if (w.kind === 'web') {
         // (held for some turns: worth a little)
         let s = 0;
@@ -408,6 +411,24 @@ export class Brain {
       return this.blastScore(match, u, b, w, p.x, p.y, p.z);
     }
     return -1;
+  }
+
+  /**
+   * An egg sac burst at (x, y, z): what its brood would take, shared out as the match shares it; a spiderling sent far
+   * may not get there in time, so it counts the less the further; and a little for the venom.
+   */
+  private broodScore(match: Match, u: Unit, w: Weapon, x: number, y: number, z: number): number {
+    const targets = broodTargets(match.units, u.team, x, y, z, w.coverRadius, w.brood ?? 0);
+    const harm = new Map<number, number>();
+    for (const t of targets) {
+      if (t < 0) continue;
+      const q = match.units[t].bug;
+      const d = Math.sqrt((q.x - x) * (q.x - x) + (q.y - y) * (q.y - y) + (q.z - z) * (q.z - z));
+      harm.set(t, (harm.get(t) ?? 0) + w.damage * (1 - (0.55 * d) / w.coverRadius));
+    }
+    let s = 0;
+    for (const [t, h] of harm) s += this.harmScore(u, match.units[t], Math.round(h)) + VENOM_WORTH;
+    return s;
   }
 
   private blastScore(match: Match, u: Unit, at: Bug, w: Weapon, x: number, y: number, z: number): number {

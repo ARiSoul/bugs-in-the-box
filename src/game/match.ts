@@ -8,7 +8,7 @@ import { surfaceDistance, type TerrainField } from './field';
 import { rot, rotate2 } from './math';
 import { Projectile } from './projectile';
 import { dropNear } from './spawn';
-import { MARCHER, type BugSpecies } from './species';
+import { MARCHER, SPIDER, type BugSpecies } from './species';
 import { before, bridgePieces, laid, PIECE, SPAN, SPANS, toPiece, WALL_DEEP, wallPieces, type Site } from './build';
 import { Flock, layRings, type FlockInput, type Ring } from './flock';
 import { KEPT, type Tag } from './actions';
@@ -256,6 +256,12 @@ export type MatchEvent =
   /** A hunter leapt at an enemy; it landed on it (hit) or not. */
   | { type: 'pounce'; unit: number; target: number }
   | { type: 'pounceHit'; unit: number; target: number }
+  /** An egg sac burst: where, how many hatched, whom each runs to (-1: nobody, it is gone). */
+  | { type: 'hatch'; x: number; y: number; z: number; targets: number[] }
+  /** A spiderling bit (its index in the brood), and what it took. */
+  | { type: 'lingBite'; ling: number; target: number; amount: number }
+  /** A spiderling that is gone without a bite (its index). */
+  | { type: 'lingGone'; ling: number }
   /** A Silk Swing's thread shot up: where it holds. */
   | { type: 'swing'; unit: number; x: number; y: number; z: number }
   /** A swing's bite: whom, how fast the spider went, what it took. */
@@ -541,6 +547,48 @@ export function swingDamage(damage: number, speed: number): number {
 /** How near (beyond both bodies) a swinging spider bites. */
 export const SWING_BITE = 0.6;
 
+/** A brood out of an egg sac: each spiderling, whom it runs to, and whether it is still about; the ticks since it burst. */
+export interface Brood2 {
+  readonly x: number;
+  readonly y: number;
+  readonly z: number;
+  readonly lings: { bug: Bug; target: number; on: boolean }[];
+  ticks: number;
+}
+/** A spiderling: small and fast. Not a species one plays. */
+export const SPIDERLING: BugSpecies = { ...SPIDER, id: 'spiderling', radius: 0.45, walkSpeed: 11, turnRate: 6, silk: false };
+/** The ways the brood scatters as it hatches (on the level, unit). */
+const SCATTER: readonly (readonly [number, number])[] = [
+  [1, 0],
+  [0.5, 0.8660254],
+  [-0.5, 0.8660254],
+  [-1, 0],
+  [-0.5, -0.8660254],
+  [0.5, -0.8660254],
+];
+/** How long the brood runs before what has not bitten is gone; how near it bites (beyond both bodies); how long its bites are looked at. */
+export const BROOD_TICKS = Math.round(4.5 * TICK_RATE);
+export const LING_BITE = 0.5;
+const BROOD_LINGER = Math.round(1.2 * TICK_RATE);
+const LING_TAGS: readonly Tag[] = ['alive'];
+
+/** Who each spiderling of a sac burst at (x, y, z) runs to: the enemies of `team` within `reach`, nearest first, shared out in turn (-1: none). */
+export function broodTargets(units: readonly Unit[], team: number, x: number, y: number, z: number, reach: number, count: number): number[] {
+  const near: { id: number; d: number }[] = [];
+  for (const q of units) {
+    if (q.team === team || !q.bug.alive) continue;
+    const dx = q.bug.x - x;
+    const dy = q.bug.y - y;
+    const dz = q.bug.z - z;
+    const d = dx * dx + dy * dy + dz * dz;
+    if (d <= reach * reach) near.push({ id: q.id, d });
+  }
+  near.sort((a, b) => a.d - b.d || a.id - b.id);
+  const out: number[] = [];
+  for (let i = 0; i < count; i++) out.push(near.length > 0 ? near[i % near.length].id : -1);
+  return out;
+}
+
 /** A spider on its Silk Swing. */
 export interface Swing {
   readonly unit: number;
@@ -598,6 +646,7 @@ const SWARMING: readonly Tag[] = ['swarm'];
 const GALE_TAGS: readonly Tag[] = ['air'];
 const GRIP_TAGS: readonly Tag[] = ['alive'];
 const SWING_TAGS: readonly Tag[] = ['alive'];
+const lingInput: BugInput = { move: 0, turn: 0, jump: false, run: false, faceX: 0, faceZ: 0 };
 /** A Silk Swing's thread holds only this much above the spider, at least. */
 export const SWING_RISE = 4;
 /**
@@ -736,6 +785,8 @@ export class Match {
   gliding: { unit: number; dx: number; dz: number; ticks: number } | null = null;
   /** A spider on a Silk Swing (null: none). */
   swing: Swing | null = null;
+  /** A brood out of an egg sac, running (null: none). */
+  hatch: Brood2 | null = null;
   /** A spider pulling itself along its dragline (null: none). */
   reeling: { unit: number; x: number; y: number; z: number; ticks: number; went: number } | null = null;
   /** Enemies marked by scent: by which team, for how many more turns (of any team). */
@@ -1048,6 +1099,7 @@ export class Match {
       else if (this.comb) this.combTick(this.comb, unit);
       else if (this.flock) this.flockTick(this.flock, unit, input);
       else if (this.swing) this.swingTick(this.swing, input, fireDown);
+      else if (this.hatch) this.hatchTick(this.hatch);
       else if (this.lingerTicks > 0) {
         // (a special attack's hit is looked at first; then the shooter may walk away)
         if (--this.lingerTicks === 0) this.retreatTicks = this.ticks(RULE.retreat);
@@ -1122,6 +1174,7 @@ export class Match {
       if (r === 'explode') {
         if (p.weapon.kind === 'arrow') this.arrowHit(p);
         else if (p.weapon.kind === 'web') this.castWeb(p.x, p.y, p.z, p.weapon, p.owner);
+        else if (p.weapon.kind === 'sac') this.burstSac(p.x, p.y, p.z, p.weapon);
         else this.explode(p.x, p.y, p.z, p.weapon);
       }
       this.projectiles.splice(i--, 1);
@@ -1382,7 +1435,9 @@ export class Match {
     const t = this.teams[team];
     // (those it has played to: all of them, in a match with no levels)
     const own = specialsAt(t.species.id, t.growth ? t.growth.level : LEVELS);
-    const w = own.find((q) => q.id === t.special) ?? own[0];
+    // (one put aside is still played where a team names it: for testing, and its own tests)
+    const aside = WEAPONS.find((q) => q.off === true && q.id === t.special && q.species === t.species.id);
+    const w = own.find((q) => q.id === t.special) ?? aside ?? own[0];
     return w ? weaponIndex(w) : -1;
   }
 
@@ -2786,6 +2841,85 @@ export class Match {
     this.lingerTicks = linger;
   }
 
+  /** An egg sac bursts where it landed: its brood hatches, scattering a little, each to the enemy it runs to. */
+  private burstSac(x: number, y: number, z: number, w: Weapon): void {
+    const owner = this.units[this.active];
+    const n = w.brood ?? 0;
+    const targets = broodTargets(this.units, owner.team, x, y, z, w.coverRadius, n);
+    const lings: Brood2['lings'] = [];
+    for (let i = 0; i < n; i++) {
+      const b = new Bug(SPIDERLING);
+      b.physics = this.physics;
+      b.confine = owner.bug.confine;
+      const [sx, sz] = SCATTER[i % SCATTER.length];
+      // (out of the sac a little way, above where it burst: it drops onto what is there)
+      b.x = b.px = x + sx * 0.6;
+      b.y = b.py = y + 0.9;
+      b.z = b.pz = z + sz * 0.6;
+      b.fx = b.hx = sx;
+      b.fz = b.hz = sz;
+      b.vx = sx * 4;
+      b.vy = 3;
+      b.vz = sz * 4;
+      b.grounded = false;
+      lings.push({ bug: b, target: targets[i], on: true });
+    }
+    this.hatch = { x, y, z, lings, ticks: 0 };
+    this.events.push({ type: 'hatch', x, y, z, targets });
+  }
+
+  /** A tick of a brood: each spiderling runs to its enemy over whatever is in the way, and bites it once; time up, what is left is gone. */
+  private hatchTick(h: Brood2): void {
+    h.ticks++;
+    const w = this.currentWeapon;
+    let on = 0;
+    for (let i = 0; i < h.lings.length; i++) {
+      const l = h.lings[i];
+      if (!l.on) continue;
+      const b = l.bug;
+      const q = l.target >= 0 ? this.units[l.target] : null;
+      // (its enemy gone, its time up, or it fell off the world: gone)
+      if (!b.alive || h.ticks > BROOD_TICKS || !q || !q.bug.alive || b.airTicks > 90) {
+        l.on = false;
+        this.events.push({ type: 'lingGone', ling: i });
+        continue;
+      }
+      const dx = q.bug.x - b.x;
+      const dy = q.bug.y - b.y;
+      const dz = q.bug.z - b.z;
+      const r = b.species.radius + q.bug.species.radius + LING_BITE;
+      if (dx * dx + dy * dy + dz * dz <= r * r && h.ticks > 6) {
+        l.on = false;
+        const amount = Math.round(w.damage * this.hard);
+        this.events.push({ type: 'lingBite', ling: i, target: q.id, amount });
+        this.struck(q, amount, LING_TAGS);
+        // (with venom: it loses a little as its next turns start)
+        if (q.bug.alive) {
+          const k = this.venoms.findIndex((v) => v.unit === q.id);
+          if (k >= 0) this.venoms.splice(k, 1);
+          this.venoms.push({ unit: q.id, team: this.units[this.active].team, turns: this.tuning.get(RULE.venomTurns) });
+        }
+        continue;
+      }
+      on++;
+      // (it runs to it, turned its way on the level; leaping where it is stuck against something)
+      const hl = Math.sqrt(dx * dx + dz * dz) || 1;
+      lingInput.move = 1;
+      lingInput.turn = 0;
+      lingInput.faceX = dx / hl;
+      lingInput.faceZ = dz / hl;
+      lingInput.run = true;
+      const mx = b.x - b.px;
+      const mz = b.z - b.pz;
+      lingInput.jump = b.grounded && h.ticks > 20 && mx * mx + mz * mz < 0.0004 && (h.ticks + i * 7) % 30 === 0;
+      b.step(this.field, lingInput);
+    }
+    if (on === 0) {
+      this.hatch = null;
+      this.lingerTicks = BROOD_LINGER;
+    }
+  }
+
   /** Whether a unit lies playing dead (nobody aims at it). */
   playingDead(u: Unit): boolean {
     return this.dead.has(u.id);
@@ -3340,6 +3474,7 @@ export class Match {
         }
         this.reeling = null;
         this.swing = null;
+        this.hatch = null;
         this.pouncing = null;
         this.gliding = null;
         for (const [id, n] of [...this.alarmed]) {
