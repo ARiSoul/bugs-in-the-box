@@ -424,7 +424,7 @@ function broodView3(dt: number): void {
     const q = at3.copy(bugViews[t].view.root.position).project(stage.camera);
     if (q.z < 1 && (Math.abs(q.x) > 0.8 || Math.abs(q.y) > 0.75)) edge = true;
   }
-  broodWide = edge ? Math.min(1.6, broodWide + dt * 1.2) : Math.max(1, broodWide - dt * 0.15);
+  broodWide = edge ? Math.min(1.3, broodWide + dt * 1.2) : Math.max(1, broodWide - dt * 0.15);
   const far0 = Math.min(34, Math.max(14, spread * 1.5 + 7) * broodWide) * (1 - 0.25 * broodNear);
   // (the way it looks from, picked at the burst; picked again if the map comes between as the scene moves on, as when
   // the brood goes off an edge to those below: a lid over them would fill the picture)
@@ -3225,6 +3225,8 @@ function frame(now: number): void {
   // (a gale's release: the lens kicks wide and eases back)
   // (the Silk Swing's wider lens where its view stands close, eased in and out)
   if (!(swingWay !== null && match.tick < swingUntil)) swingWideTo = 0;
+  // (a bowled sac's view, high over a cramped spot: the lens narrows, so the ball keeps its size in the picture)
+  if (rollViewed() && projectiles.first(sacAt)) swingWideTo = -16 * Math.max(0, Math.min(1, (stage.camera.position.distanceTo(sacAt) - 8) / 7));
   if (Math.abs(swingWide - swingWideTo) > 0.01 || swingWide > 0.01) {
     swingWide += (swingWideTo - swingWide) * (1 - Math.exp(-dt * 5));
     if (swingWide < 0.02 && swingWideTo === 0) swingWide = 0;
