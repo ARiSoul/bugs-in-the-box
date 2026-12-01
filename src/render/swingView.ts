@@ -288,14 +288,16 @@ export class SwingView {
     }
     const t = (now - this.shot) / 1000;
     // (the dab: a flat blob of silk where it holds, while it is there)
-    const dab = t < DAB;
+    // (gone soon after it is let go of)
+    const dab = t < DAB && (this.loose < 0 || now - this.loose < 2000);
     this.dab.visible = this.anchors.visible = dab && t > SHOOT * 0.8;
     if (dab) {
       const k = Math.min(1, t / SHOOT);
       this.dab.position.copy(this.hold);
       this.dab.scale.set(0.75 * k, 0.28 * k, 0.75 * k);
-      this.dab.material.opacity = 0.9 * Math.min(1, (DAB - t) / 0.8);
-      (this.anchors.material as THREE.MeshBasicMaterial).opacity = 0.85 * Math.min(1, (DAB - t) / 0.8);
+      const fade = Math.min(1, (DAB - t) / 0.8, this.loose < 0 ? 1 : (2000 - (now - this.loose)) / 2000);
+      this.dab.material.opacity = 0.9 * fade;
+      (this.anchors.material as THREE.MeshBasicMaterial).opacity = 0.85 * fade;
     }
     const holds = s !== null && !s.free && this.loose < 0;
     if (holds) {

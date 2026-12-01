@@ -310,8 +310,26 @@ function swingView3(dt: number): void {
   const spider = bugViews[match.active].view.root.position;
   swingLow.copy(swingHold).setY(swingHold.y - swingRope);
   // (what it looks at: between the middle of the arc and the spider; off its thread, the spider as it falls)
+  const grounded = match.activeUnit.bug.grounded;
   if (match.swing && !match.swing.free) swingAim.copy(swingHold).lerp(swingLow, 0.55).lerp(spider, 0.45);
-  else swingAim.lerp(spider, 1 - Math.exp(-dt * 4));
+  // (landed: a little over it, so it and the ground it is on sit in the lower part of the picture)
+  else if (grounded) swingAim.lerp(at.copy(spider).setY(spider.y + 1.6), 1 - Math.exp(-dt * 8));
+  else swingAim.lerp(spider, 1 - Math.exp(-dt * 5));
+  // (the one it bit, while it flies: between the two, so both stay in the picture)
+  const victim = swingVictim >= 0 ? match.units[swingVictim].bug : null;
+  if (victim && victim.alive && (!victim.grounded || !grounded)) swingAim.lerp(at.copy(bugViews[swingVictim].view.root.position), 0.5 * (1 - Math.exp(-dt * 6)));
+  // (down, and hidden from where the view is: the way round is chosen again, once)
+  if (grounded && !swingLanded && !(match.swing && !match.swing.free)) {
+    swingLanded = true;
+    const c = stage.camera.position;
+    const d = at2.copy(spider).sub(c);
+    const l = d.length();
+    if (terrain.raycast(c.x, c.y, c.z, d.x / l, d.y / l, d.z / l, l - 1.5) >= 0) {
+      swingHold.copy(spider);
+      swingRope = 6;
+      swingEyeSet = false;
+    }
+  }
   swingPush = Math.max(0, swingPush - dt * 1.6);
   const far0 = Math.min(34, Math.max(14, 1.3 * swingRope + 4)) * (1 - 0.08 * swingPush);
   if (!swingEyeSet) {
@@ -347,15 +365,21 @@ function swingView3(dt: number): void {
         }
   }
   const k = 1 - Math.exp(-dt * 6);
+  // (looking down a little more in the low part of its arc, so the ground it skims is seen; and once it has landed)
+  const low = (match.swing && !match.swing.free && spider.y < swingLow.y + swingRope / 3) || grounded;
+  swingTilt += ((low ? 0.12 : 0) - swingTilt) * (1 - Math.exp(-dt * 4));
+  swingCam.copy(swingEye).setY(swingEye.y + swingTilt).normalize();
   stage.controls.target.lerp(swingAim, 1 - Math.exp(-dt * 8));
   // (never in the ground, nor right against it: no further out than the first solid along the way, less a margin)
   const t = stage.controls.target;
-  const hit = terrain.raycast(t.x, t.y, t.z, swingEye.x, swingEye.y, swingEye.z, far0 + 4);
+  const hit = terrain.raycast(t.x, t.y, t.z, swingCam.x, swingCam.y, swingCam.z, far0 + 4);
   const far = hit >= 0 ? Math.max(5, Math.min(far0, hit - 4)) : far0;
-  stage.camera.position.lerp(at.copy(t).addScaledVector(swingEye, far), k);
+  // (a view that must stand close sees more: a wider lens)
+  swingWideTo = far < far0 * 0.8 ? 13 : 0;
+  stage.camera.position.lerp(at.copy(t).addScaledVector(swingCam, far), k);
   // (and not through it on the way there)
   const c = stage.camera.position;
-  if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(swingEye, far);
+  if (terrain.sample(c.x, c.y, c.z) < 1.5) c.copy(t).addScaledVector(swingCam, far);
 }
 
 /** A camera shake left (s): an ant breaking out of the ground. */
@@ -386,6 +410,16 @@ let swingEyeSet = false;
 let swingPush = 0;
 /** When the swing last bit (ms; -1: not this turn): the spider tumbles off it till it lands, and its name is hidden a moment. */
 let swingBitAt = -1;
+/** Degrees the lens is widened by where the swing's view must stand close (eased), and what it eases to. */
+let swingWide = 0;
+/** How much further down the swing's view looks (eased). */
+let swingTilt = 0;
+/** The tick its swing ended (-1: it swings, or none). */
+let swingOff = -1;
+/** Who the swing bit (-1: nobody), and whether the view was chosen again once the spider was down. */
+let swingVictim = -1;
+let swingLanded = false;
+let swingWideTo = 0;
 let swingTumbles = false;
 const swingAim = new THREE.Vector3();
 const swingCam = new THREE.Vector3();
@@ -1104,6 +1138,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
         swingHold.set(e.x, e.y, e.z);
         swingRope = match.swing?.target ?? Math.max(4, e.y - b.y);
         swingEyeSet = false;
+        swingVictim = -1;
+        swingLanded = false;
         break;
       }
       case 'swingEnd':
@@ -1114,10 +1150,11 @@ function handleEvents(events: readonly MatchEvent[]): void {
         bugViews[e.target].view.flash = 1;
         bugViews[e.unit].view.flash = 0.5;
         const hard = swingHarm(e.speed);
-        wordOver(e.target, hard > 0.85 ? 'swung into!' : 'bitten!', 0xe8f0f4);
+        wordOver(e.target, 'bitten!', 0xe8f0f4);
         shake = Math.max(shake, 0.18 + 0.3 * hard);
         swingView.bit(lastFrame, hard, at.set(q.x, q.y, q.z), q.vx, q.vz);
         swingPush = 1;
+        swingVictim = e.target;
         swingBitAt = lastFrame;
         break;
       }
@@ -2543,7 +2580,12 @@ function frame(now: number): void {
       view.tumble = 0;
       swingTumbles = false;
     }
-    if (swingUntil === Number.MAX_SAFE_INTEGER && !match.swing) swingUntil = match.tick + Math.round(1.1 * TICK_RATE);
+    // (the swing's view stays till the spider is down, and a moment after; at most 4 s after its swing)
+    if (match.swing) swingOff = -1;
+    else if (swingUntil === Number.MAX_SAFE_INTEGER) {
+      if (swingOff < 0) swingOff = match.tick;
+      if (u.bug.grounded || !u.bug.alive || match.tick - swingOff > 4 * TICK_RATE) swingUntil = match.tick + Math.round(0.9 * TICK_RATE);
+    }
   }
   // (stung: it cries out)
   for (const v of bugViews) v.face.cry?.(sceneNow === flock && flock.cries(v.view));
@@ -2795,6 +2837,16 @@ function frame(now: number): void {
   placeLabels();
   burrows.update(match, scaled);
   // (a gale's release: the lens kicks wide and eases back)
+  // (the Silk Swing's wider lens where its view stands close, eased in and out)
+  if (!(swingWay !== null && match.tick < swingUntil)) swingWideTo = 0;
+  if (Math.abs(swingWide - swingWideTo) > 0.01 || swingWide > 0.01) {
+    swingWide += (swingWideTo - swingWide) * (1 - Math.exp(-dt * 5));
+    if (swingWide < 0.02 && swingWideTo === 0) swingWide = 0;
+    if (!inScene() && !debugCamera && punch <= 0) {
+      stage.camera.fov = bow.camera.fov + swingWide;
+      stage.camera.updateProjectionMatrix();
+    }
+  }
   if (punch > 0 && !inScene() && !debugCamera) {
     punch = Math.max(0, punch - dt * 2.2);
     stage.camera.fov = bow.camera.fov + 7 * punch * punch;

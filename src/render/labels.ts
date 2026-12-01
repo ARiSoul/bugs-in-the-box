@@ -108,6 +108,9 @@ export class UnitLabel {
 }
 
 const SNAP = new THREE.Vector3();
+/** The minimap's corner, about (its right edge and its foot, -1..1 across and up the picture). */
+const MAP_RIGHT = -0.74;
+const MAP_BOTTOM = 0.45;
 /** The foot of the HUD's strip at the top, in the picture's height (-1..1). */
 const STRIP = 0.85;
 
@@ -139,8 +142,18 @@ export class FloatingTexts {
     // (sprites keep one screen size, whatever the distance)
     sprite.scale.set((0.065 * size * wide) / 64, 0.065 * size, 1);
     sprite.position.copy(at);
+    // (others just shown here: this one over them, so they do not lie on one another)
+    const now = performance.now();
+    let y0 = at.y;
+    for (const f of this.items) {
+      if (now - f.t0 > 700 * f.life) continue;
+      const dx = f.sprite.position.x - at.x;
+      const dz = f.sprite.position.z - at.z;
+      if (dx * dx + dz * dz < 6 && Math.abs(f.y0 - y0) < 1.1) y0 = f.y0 + 1.1;
+    }
+    sprite.position.y = y0;
     this.scene.add(sprite);
-    this.items.push({ sprite, texture, t0: performance.now(), life, y0: at.y });
+    this.items.push({ sprite, texture, t0: now, life, y0 });
   }
 
   /** Away with those that are shown. */
@@ -148,13 +161,28 @@ export class FloatingTexts {
     for (const f of this.items) f.life = 0;
   }
 
-  /** Kept off the strip at the top of the screen. */
+  /** Kept off the strip at the top of the screen, off its sides, and off the minimap in its top left corner. */
   clamp(camera: THREE.Camera, top = STRIP - 0.07, bottom = -2): void {
     for (const f of this.items) {
-      const p = SNAP.copy(f.sprite.position).project(camera);
-      if (p.z > 1 || p.y > 1.2 || p.y < -1.2 || (p.y < top && p.y > bottom)) continue;
-      p.y = p.y < bottom ? bottom : top;
-      f.sprite.position.copy(p.unproject(camera));
+      // (about half its width on the screen: a word near an edge is moved in whole)
+      const half = Math.min(0.3, f.sprite.scale.x * 0.6);
+      const q = SNAP.copy(f.sprite.position).project(camera);
+      if (q.z > 1 || q.y > 1.2 || q.y < -1.2 || q.x > 1.4 || q.x < -1.4) continue;
+      let moved = false;
+      if (q.y > top || q.y < bottom) {
+        q.y = q.y < bottom ? bottom : top;
+        moved = true;
+      }
+      const edge = 0.92 - half;
+      if (q.x > edge || q.x < -edge) {
+        q.x = q.x > 0 ? edge : -edge;
+        moved = true;
+      }
+      if (q.x - half < MAP_RIGHT && q.y > MAP_BOTTOM) {
+        q.x = MAP_RIGHT + half;
+        moved = true;
+      }
+      if (moved) f.sprite.position.copy(q.unproject(camera));
     }
   }
 
