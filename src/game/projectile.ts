@@ -13,6 +13,12 @@ const MAX_SUBSTEPS = 12;
 export type ProjectileResult = 'fly' | 'explode' | 'lost';
 
 const n = new Float64Array(3);
+/** An egg sac rolling: how big it is against the ground, and how hard it must meet a wall to bounce off it (units/s). */
+export const ROLL_RADIUS = 0.6;
+const ROLL_WALL = 3;
+/** A rolling sac slower than this (units/s), past its first ticks, has stopped. */
+const ROLL_STOP = 0.8;
+const ROLL_TICKS = 600;
 
 /** A flying shot. Same determinism rules as Bug: fixed tick, + - * / sqrt only. */
 export class Projectile {
@@ -27,6 +33,11 @@ export class Projectile {
   vz = 0;
   age = 0;
   resting = false;
+  /** A rolling sac: how far it has rolled (units), and whether it is on the ground now. */
+  rolled = 0;
+  rolling = false;
+  /** Bugs it passes through without bursting (a rolling sac: its own side). */
+  friends: readonly Bug[] = [];
 
   constructor(
     readonly id: number,
@@ -45,6 +56,8 @@ export class Projectile {
     this.vz = vz;
     this.age = 0;
     this.resting = false;
+    this.rolled = 0;
+    this.rolling = false;
     return this;
   }
 
@@ -59,6 +72,7 @@ export class Projectile {
     this.py = this.y;
     this.pz = this.z;
     this.age++;
+    if (w.kind === 'sac') return this.roll(field, bugs, strictBounds);
     if (w.kind === 'grenade' && this.age >= w.fuseTicks) return 'explode';
 
     this.vx += windX * w.windFactor * DT;
@@ -90,6 +104,95 @@ export class Projectile {
       this.y = field.H;
       if (this.vy > 0) this.vy = 0;
     }
+    return 'fly';
+  }
+
+  /**
+   * An egg sac's tick: bowled along the ground, it rolls (no wind). Its first tick its way is laid flat along what its owner
+   * stands on (only which way, and how hard, are aimed). On the ground it loses speed (`rub`) and keeps to it, down slopes
+   * with gravity; off an edge it falls; a wall met hard sends it back. It bursts ('explode') on the first bug not of its
+   * side, or where its thread runs out, or once it stops.
+   */
+  private roll(field: TerrainField, bugs: readonly Bug[], strictBounds: boolean): ProjectileResult {
+    const w = this.weapon;
+    if (this.age === 1) {
+      const o = this.owner;
+      const ux = o ? o.nx : 0;
+      const uy = o ? o.ny : 1;
+      const uz = o ? o.nz : 0;
+      const sp = Math.sqrt(this.vx * this.vx + this.vy * this.vy + this.vz * this.vz);
+      const vn = this.vx * ux + this.vy * uy + this.vz * uz;
+      let fx = this.vx - ux * vn;
+      let fy = this.vy - uy * vn;
+      let fz = this.vz - uz * vn;
+      const fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
+      if (fl > 1e-6) {
+        fx /= fl;
+        fy /= fl;
+        fz /= fl;
+        this.vx = fx * sp;
+        this.vy = fy * sp;
+        this.vz = fz * sp;
+      }
+    }
+    this.vy -= this.physics.gravity * w.gravityFactor * DT;
+    const dx = this.vx * DT;
+    const dy = this.vy * DT;
+    const dz = this.vz * DT;
+    const len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    let steps = len > MAX_SUBSTEP ? Math.ceil(len / MAX_SUBSTEP) : 1;
+    if (steps > MAX_SUBSTEPS) steps = MAX_SUBSTEPS;
+    this.rolling = false;
+    for (let s = 0; s < steps; s++) {
+      const sx = this.x;
+      const sy = this.y;
+      const sz = this.z;
+      this.x += this.vx * DT / steps;
+      this.y += this.vy * DT / steps;
+      this.z += this.vz * DT / steps;
+      const d = surfaceDistance(field, this.x, this.y, this.z, n);
+      if (d < ROLL_RADIUS) {
+        // (on the ground, or against a wall: out of it, and what went into it is gone, or sent back if it met it hard)
+        const p = ROLL_RADIUS - d;
+        this.x += n[0] * p;
+        this.y += n[1] * p;
+        this.z += n[2] * p;
+        const vn = this.vx * n[0] + this.vy * n[1] + this.vz * n[2];
+        if (vn < 0) {
+          const back = vn < -ROLL_WALL ? -vn * w.bounce : 0;
+          this.vx += n[0] * (back - vn);
+          this.vy += n[1] * (back - vn);
+          this.vz += n[2] * (back - vn);
+        }
+        // (what holds it up is under it, not a wall or a ceiling)
+        if (n[1] > 0.3) this.rolling = true;
+      }
+      const ex = this.x - sx;
+      const ey = this.y - sy;
+      const ez = this.z - sz;
+      this.rolled += Math.sqrt(ex * ex + ey * ey + ez * ez);
+      for (const b of bugs) {
+        if (!b.alive || b === this.owner || this.friends.includes(b)) continue;
+        const bx = b.x - this.x;
+        const by = b.y - this.y;
+        const bz = b.z - this.z;
+        const r = b.species.radius + ROLL_RADIUS;
+        if (bx * bx + by * by + bz * bz < r * r) return 'explode';
+      }
+      if (this.rolled >= (w.thread ?? 0)) return 'explode';
+    }
+    // (rolling: it loses speed to the ground)
+    const sp = Math.sqrt(this.vx * this.vx + this.vy * this.vy + this.vz * this.vz);
+    if (this.rolling) {
+      const lose = (w.rub ?? 0) * DT;
+      const k = sp > lose ? (sp - lose) / sp : 0;
+      this.vx *= k;
+      this.vy *= k;
+      this.vz *= k;
+    }
+    if ((this.age > 20 && this.rolling && sp < ROLL_STOP) || this.age >= ROLL_TICKS) return 'explode';
+    const m = strictBounds ? 0 : 20;
+    if (this.y < KILL_Y || this.x < -m || this.z < -m || this.x > field.W + m || this.z > field.D + m) return 'lost';
     return 'fly';
   }
 

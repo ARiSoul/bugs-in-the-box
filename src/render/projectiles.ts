@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import type { Projectile } from '../game/projectile';
+import { ROLL_RADIUS, type Projectile } from '../game/projectile';
 import { DUD, WEAPONS } from '../game/weapons';
 import type { DrawnGround } from './drawnGround';
 
@@ -48,6 +48,36 @@ function sac(): THREE.BufferGeometry {
   return out;
 }
 export const sacGeometry = sac();
+
+/** A ball of silk, wound every way: the egg sac the spider bowls. */
+function yarn(): THREE.BufferGeometry {
+  const g = new THREE.SphereGeometry(0.6, 16, 12);
+  const p = g.getAttribute('position') as THREE.BufferAttribute;
+  const v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) {
+    v.fromBufferAttribute(p, i);
+    v.multiplyScalar(1 + 0.04 * Math.sin(v.x * 19 + v.y * 13) * Math.cos(v.z * 15));
+    p.setXYZ(i, v.x, v.y, v.z);
+  }
+  // (the strands wound round it, each its own way)
+  const turns: [number, number, number][] = [[0, 0, 0], [1.1, 0.3, 0], [0.5, 1.2, 0.4], [2.0, 0.7, 1.1], [0.2, 2.3, 1.6], [1.6, 1.7, 2.4], [2.6, 0.2, 0.8]];
+  const bands = turns.map(([a, b, c]) => new THREE.TorusGeometry(0.61, 0.034, 4, 32).rotateX(a).rotateY(b).rotateZ(c));
+  // (the ball cream, its strands a darker tan: its turning reads)
+  const paint = (q: THREE.BufferGeometry, r: number, gr: number, b: number): THREE.BufferGeometry => {
+    const n = q.getAttribute('position').count;
+    const c = new Float32Array(n * 3);
+    for (let i = 0; i < n; i++) c.set([r, gr, b], i * 3);
+    q.setAttribute('color', new THREE.BufferAttribute(c, 3));
+    return q;
+  };
+  const merged = mergeGeometries([paint(g.toNonIndexed(), 0.94, 0.9, 0.8), ...bands.map((q) => paint(q.toNonIndexed(), 0.55, 0.4, 0.24))]);
+  merged.deleteAttribute('uv');
+  const out = mergeVertices(merged, 1e-3);
+  out.computeVertexNormals();
+  return out;
+}
+export const yarnGeometry = yarn();
+export const yarnMaterial = new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.8, emissive: 0x2a2418 });
 export const sacMaterial = new THREE.MeshStandardMaterial({ color: 0xf0e6c8, roughness: 0.75, emissive: 0x2a2418 });
 /** Earth, until a lift says what ground its block is of. */
 const EARTH = [0.24, 0.165, 0.1] as const;
@@ -84,7 +114,7 @@ export class ProjectileViews {
     const block = new THREE.Mesh(rockGeometry, rockMaterial);
     block.castShadow = true;
     block.visible = false;
-    const egg = new THREE.Mesh(sacGeometry, sacMaterial);
+    const egg = new THREE.Mesh(yarnGeometry, yarnMaterial);
     egg.castShadow = true;
     egg.visible = false;
     const shots = [...this.mats.values()].map((m) => {
@@ -106,7 +136,7 @@ export class ProjectileViews {
           p.weapon.kind === 'lift'
             ? (new THREE.Mesh(this.blockGeometry, this.blockMaterials) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
             : p.weapon.kind === 'sac'
-              ? (new THREE.Mesh(sacGeometry, sacMaterial) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
+              ? (new THREE.Mesh(yarnGeometry, yarnMaterial) as unknown as THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>)
               : new THREE.Mesh<THREE.BufferGeometry, THREE.MeshBasicMaterial>(geometry, this.material(p.weapon.color));
         mesh.castShadow = p.weapon.kind === 'lift' || p.weapon.kind === 'sac';
         this.scene.add(mesh);
@@ -116,8 +146,16 @@ export class ProjectileViews {
       mesh.position.set(p.px + (p.x - p.px) * alpha, p.py + (p.y - p.py) * alpha, p.pz + (p.z - p.pz) * alpha);
       // (a block tumbles as it flies)
       if (p.weapon.kind === 'lift') mesh.rotation.set(p.age * 0.09, p.age * 0.05, 0);
-      // (a sac wobbles end over end)
-      if (p.weapon.kind === 'sac') mesh.rotation.set(p.age * 0.13, 0, p.age * 0.07);
+      // (a sac rolls the way it goes, and is smaller as its thread unwinds)
+      if (p.weapon.kind === 'sac') {
+        const sp = p.vx * p.vx + p.vz * p.vz;
+        if (sp > 0.04) mesh.userData.yaw = Math.atan2(p.vx, p.vz);
+        mesh.rotation.set(p.rolled / ROLL_RADIUS, mesh.userData.yaw ?? 0, 0, 'YXZ');
+        // (drawn bigger than it meets the ground, so it reads from the view behind it: its foot still on the ground)
+        const left = 1.6 - 0.8 * Math.min(1, p.rolled / (p.weapon.thread ?? 1));
+        mesh.scale.setScalar(left);
+        mesh.position.y += ROLL_RADIUS * (left - 1);
+      }
       if (p.weapon.kind === 'grenade') {
         const { x, y, z } = mesh.position;
         const below = ground.rest(x, y + 1, z, 0, -1, 0, 1 + RADIUS) - 1;

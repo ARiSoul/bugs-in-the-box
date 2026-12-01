@@ -1,7 +1,8 @@
 import * as THREE from 'three';
 import { MIN_POWER, type Match } from '../game/match';
-import { Projectile } from '../game/projectile';
-import { sacGeometry, sacMaterial } from './projectiles';
+import { Projectile, ROLL_RADIUS } from '../game/projectile';
+import { sacGeometry, sacMaterial, yarnGeometry, yarnMaterial } from './projectiles';
+import type { BugView } from './BugView';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 /** Spiderlings drawn at once (a sac's brood), bits of a burst sac, and how long its torn husk stays (s). */
@@ -11,6 +12,11 @@ const BITS_TIME = 0.7;
 const HUSK = 3;
 /** How much bigger than its body the match keeps a spiderling is drawn (so it reads). */
 const LING_SIZE = 1.6;
+/** A bowled sac's thread on the ground (its pieces), and the dots of its way while aimed. */
+const WOUND = 96;
+const WAY = 40;
+/** The bowl, from letting go to on all its legs again (ms). */
+const BOWL_MS = 700;
 /** Nearer the lens than this, a spiderling is not drawn (it would fill the picture). */
 const LENS = 3.5;
 /** The sac's making: threads drawn in to it, and motes of silk in the swirl. */
@@ -117,6 +123,21 @@ export class BroodLings {
   private cocoonR = 1;
   /** Where the brood is, about (the middle of the ones still running), for the view. */
   readonly middle = new THREE.Vector3();
+  /** The thread a bowled sac leaves on the ground as it unwinds: the points it passed (x, y, z), its sac's id, when it burst (ms). */
+  private readonly unwound: THREE.InstancedMesh<THREE.CylinderGeometry, THREE.MeshBasicMaterial>;
+  private readonly wound: number[] = [];
+  private woundOf = -1;
+  private woundGone = -1;
+  /** Where a bowl now would roll: dots along the ground. */
+  private readonly way: THREE.InstancedMesh<THREE.SphereGeometry, THREE.MeshBasicMaterial>;
+  /** The spider as it makes, holds and bowls the sac: how far up on its hind legs, when it bowled (ms), whether its pose is ours. */
+  private upK = 0;
+  private bowledAt = -1;
+  private bowledOf = -1;
+  private posed = false;
+  /** Where its front legs hold the sac (the world), and the same in its own frame (radii). */
+  private readonly chest = new THREE.Vector3();
+  private readonly hold = new THREE.Vector3();
   /** Where the view is (set before `update`): one right against the lens is not drawn. */
   readonly lens = new THREE.Vector3(1e9, 0, 0);
 
@@ -146,8 +167,11 @@ export class BroodLings {
     );
     this.cocoon.add(bands);
     // (its own material: it glows as it is made)
-    this.heldMat = sacMaterial.clone();
-    this.held = new THREE.Mesh(sacGeometry, this.heldMat);
+    this.heldMat = yarnMaterial.clone();
+    this.held = new THREE.Mesh(yarnGeometry, this.heldMat);
+    this.unwound = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.03, 0.03, 1, 4, 1, true).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.85, depthWrite: false, fog: false, toneMapped: false }), WOUND);
+    this.way = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffe6b0, transparent: true, opacity: 0.75, depthWrite: false, fog: false, toneMapped: false }), WAY);
+    this.unwound.frustumCulled = this.way.frustumCulled = false;
     const thread = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
     this.strands = new THREE.InstancedMesh(thread, new THREE.MeshBasicMaterial({ color: 0xf8f0dc, transparent: true, opacity: 0.9, depthWrite: false, fog: false, toneMapped: false }), STRANDS);
     this.swirl = new THREE.InstancedMesh(new THREE.SphereGeometry(0.07, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }), SWIRL);
@@ -156,7 +180,7 @@ export class BroodLings {
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.spot = new THREE.Mesh(new THREE.CircleGeometry(0.9, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.reach.renderOrder = this.spot.renderOrder = 9;
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl]) {
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way]) {
       o.visible = false;
       scene.add(o);
     }
@@ -164,7 +188,7 @@ export class BroodLings {
 
   /** What the map's warm-up compiles: all of it, hidden till a sac bursts. */
   warmables(): THREE.Object3D[] {
-    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl];
+    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl, this.unwound, this.way];
   }
 
   /** A bug of radius `r` at `at` was bitten to death by the brood, at `now` (ms): it is wrapped in silk there a while. */
@@ -193,6 +217,115 @@ export class BroodLings {
     this.cocoon.visible = false;
     this.lings.visible = this.legs.visible = this.edge.visible = this.mark.visible = this.trail.visible = this.bits.visible = this.husk.visible = false;
     this.trails.length = 0;
+    this.wound.length = 0;
+    this.woundOf = this.woundGone = -1;
+    this.unwound.visible = this.way.visible = false;
+  }
+
+  /**
+   * A bowled sac's thread: laid on the ground behind it as it rolls and unwinds (a point every 0.7 units it rolls, and on
+   * to where it is now); left there a while after it bursts, fading.
+   */
+  private unwind(match: Match, now: number): void {
+    const p = match.projectiles.find((q) => q.weapon.kind === 'sac');
+    if (p && p.id !== this.woundOf) {
+      this.woundOf = p.id;
+      this.woundGone = -1;
+      this.wound.length = 0;
+    }
+    if (p && p.age > 1) {
+      const w = this.wound;
+      const n = w.length;
+      const gy = p.y - ROLL_RADIUS + 0.04;
+      if (n === 0 || (w[n - 3] - p.x) ** 2 + (w[n - 2] - gy) ** 2 + (w[n - 1] - p.z) ** 2 > 0.5) {
+        if (n >= (WOUND - 1) * 3) w.splice(0, 3);
+        w.push(p.x, gy, p.z);
+      }
+    } else if (!p && this.woundOf >= 0 && this.woundGone < 0) this.woundGone = now;
+    const fade = this.woundGone < 0 ? 1 : 1 - (now - this.woundGone) / 3000;
+    let k = 0;
+    if (fade > 0)
+      for (let i = 3; i < this.wound.length && k < WOUND; i += 3) {
+        const w = this.wound;
+        this.p.set(w[i - 3], w[i - 2], w[i - 1]);
+        this.f.set(w[i] - w[i - 3], w[i + 1] - w[i - 2], w[i + 2] - w[i - 1]);
+        const l = this.f.length();
+        // (right against the lens it would be a band across the picture)
+        if (l < 0.01 || this.p.distanceToSquared(this.lens) < 36) continue;
+        this.q.setFromUnitVectors(UP, this.f.divideScalar(l));
+        this.m.compose(this.p, this.q, this.s.set(1, l, 1));
+        this.unwound.setMatrixAt(k++, this.m);
+      }
+    this.unwound.count = k;
+    this.unwound.visible = k > 0;
+    this.unwound.material.opacity = 0.85 * Math.max(0, fade);
+    if (k > 0) this.unwound.instanceMatrix.needsUpdate = true;
+  }
+
+  /**
+   * The spider with an egg sac (call before `aim`): as it makes the sac and holds it, up on its hind legs, the sac in its
+   * front two before its chest (weaving it as it is made); as it bowls it, it swings them down and forward, stooping,
+   * and lets it go along the ground, then comes down onto all its legs. Its pose is left alone when there is no sac.
+   */
+  poseSpider(view: BugView, match: Match, now: number, dt: number): void {
+    const u = match.activeUnit;
+    const ours = match.currentWeapon.kind === 'sac' && u.bug.alive;
+    const making = ours && match.phase === 'special';
+    const holding = ours && match.phase === 'aim' && match.stance;
+    const p0 = match.projectiles[0];
+    if (p0?.weapon.kind === 'sac' && p0.id !== this.bowledOf) {
+      this.bowledOf = p0.id;
+      this.bowledAt = now;
+    }
+    if (making || holding) this.bowledAt = -1;
+    const ts = this.bowledAt >= 0 ? (now - this.bowledAt) / BOWL_MS : -1;
+    const bowling = ts >= 0 && ts < 1;
+    if (!making && !holding && !bowling) {
+      this.upK = 0;
+      if (this.posed) {
+        view.pose.weight = 0;
+        view.pose.stoop = 0;
+        this.posed = false;
+      }
+      return;
+    }
+    this.posed = true;
+    view.rear = 0;
+    view.knit = 0;
+    const pose = view.pose;
+    this.upK = Math.min(1, this.upK + dt / 0.35);
+    const t = now / 1000;
+    const c = this.hold.set(0, 1.75, 1.35);
+    if (bowling) {
+      // (the swing: down and forward, the sac let go low before it; then down onto all its legs)
+      const e = Math.min(1, ts / 0.3);
+      c.lerp(this.f.set(0, 0.2, 2.3), e * e * (3 - 2 * e));
+      const back = Math.max(0, (ts - 0.3) / 0.7);
+      pose.weight = 1 - back * back * (3 - 2 * back);
+      pose.stoop = 0.65 * Math.sin(Math.PI * Math.min(1, ts / 0.7));
+    } else {
+      pose.weight = this.upK * this.upK * (3 - 2 * this.upK);
+      pose.stoop = 0;
+    }
+    pose.grip.copy(c).x += 0.36;
+    pose.nock.copy(c).x -= 0.36;
+    // (weaving: its front two to and fro round the sac in turn)
+    if (making && this.spinning < 0.88) {
+      const a = t * 25;
+      pose.grip.y += 0.2 * Math.sin(a);
+      pose.grip.z += 0.14 * Math.cos(a);
+      pose.nock.y -= 0.2 * Math.sin(a);
+      pose.nock.z -= 0.14 * Math.cos(a);
+    }
+    pose.lean = 0;
+    pose.look = 0.2;
+    pose.sway = Math.sin(t * 2.2);
+    pose.spread = 0.25;
+    pose.fold = 0.4;
+    pose.tie = pose.brace = pose.quake = 0;
+    pose.sink = 0.15;
+    this.chest.copy(c).multiplyScalar(u.bug.species.radius);
+    view.root.localToWorld(this.chest);
   }
 
   /**
@@ -220,13 +353,14 @@ export class BroodLings {
     }
     if (winds && spider) {
       const k = 0.3 + 0.7 * this.heldK * this.heldK * (3 - 2 * this.heldK);
-      if (eye.distanceTo(spider) < 4.5 || this.hideHeld) this.held.visible = false;
-      this.held.position.set(spider.x + u.bug.nx * 1.9, spider.y + u.bug.ny * 1.9, spider.z + u.bug.nz * 1.9);
+      if (eye.distanceTo(spider) < 3.5 || this.hideHeld) this.held.visible = false;
+      // (in its front legs, before its chest)
+      this.held.position.copy(this.chest);
       this.held.rotation.set(0.15 * Math.sin(now * 0.006), now * 0.0008, 0.12 * Math.sin(now * 0.0047));
       this.held.scale.setScalar(k * (1 + 0.04 * Math.sin(now * 0.011)));
     }
     const sights = winds && mine && match.phase === 'aim';
-    this.reach.visible = this.spot.visible = false;
+    this.reach.visible = this.spot.visible = this.way.visible = false;
     if (!sights) return;
     // (where it would land: the match's own shot, played out)
     const b = u.bug;
@@ -235,11 +369,26 @@ export class BroodLings {
     const out = b.species.radius + 0.5;
     const speed = power * w.maxSpeed;
     const p = new Projectile(0, w, b, match.physics).launch(b.x + this.dir[0] * out, b.y + this.dir[1] * out, b.z + this.dir[2] * out, this.dir[0] * speed, this.dir[1] * speed, this.dir[2] * speed);
+    p.friends = match.units.filter((q) => q.team === u.team).map((q) => q.bug);
     const bugs = match.units.map((q) => q.bug);
+    // (and its way along the ground, in dots)
+    let d = 0;
+    let next = 1.2;
+    const bright = match.charging ? 1 : 0.45;
     for (let n = 0; n < 600; n++) {
       const r = p.step(match.field, match.windX, match.windZ, bugs, match.options.strictBounds === true);
       if (r === 'lost') return;
+      if (p.rolled >= next && d < WAY) {
+        next += 1.6;
+        const k = 0.75 + 0.25 * Math.sin(now / 160 - d * 0.6);
+        this.m.makeScale(k, k * 0.5, k).setPosition(p.x, p.y - ROLL_RADIUS + 0.1, p.z);
+        this.way.setMatrixAt(d++, this.m);
+      }
       if (r !== 'explode') continue;
+      this.way.count = d;
+      this.way.visible = d > 0;
+      this.way.material.opacity = 0.75 * bright;
+      if (d > 0) this.way.instanceMatrix.needsUpdate = true;
       this.reach.visible = this.spot.visible = true;
       this.spot.position.set(p.x, p.y + 0.15, p.z);
       this.reach.position.copy(this.spot.position);
@@ -269,7 +418,7 @@ export class BroodLings {
     const fl = Math.hypot(b.fx, b.fz) || 1;
     const fx = b.fx / fl;
     const fz = b.fz / fl;
-    const k = this.knitAt.set(spider.x + fx * 1.55, spider.y + 1.15, spider.z + fz * 1.55);
+    const k = this.knitAt.copy(this.chest);
     const t = now / 1000;
     // (the sac: small, growing as it is wound, wobbling, glowing as the swirl winds in)
     const grow = Math.min(1, p / 0.88);
@@ -296,24 +445,7 @@ export class BroodLings {
         const wv = Math.sin(t * 11 + j * 1.7);
         const lx = k.x - fz * side * (0.7 + 0.15 * wv) - fx * 0.3;
         const lz = k.z + fx * side * (0.7 + 0.15 * wv) - fz * 0.3;
-        draw(lx, k.y - 0.35 + 0.2 * (j % 2), lz, k.x, k.y, k.z, 0.025 * fade);
-      }
-      // (each from the ground on the view's side, one every 0.12 s: it shoots to the sac, then its far end slides in, and it is gone)
-      const ca = Math.atan2(eye.x - spider.x, eye.z - spider.z);
-      for (let j = 0; j < 10; j++) {
-        const a = ca + ((j * 0.37) % 1 - 0.5) * 2.4;
-        const st = 0.04 + j * 0.045;
-        const q = (p - st) / 0.2;
-        if (q <= 0 || q > 1.6) continue;
-        const gx = spider.x + Math.sin(a) * 3.6;
-        const gz = spider.z + Math.cos(a) * 3.6;
-        const gy = spider.y - 0.9;
-        const shoot = Math.min(1, q * 3);
-        const slide = Math.max(0, Math.min(1, (q - 0.35) / 0.65));
-        const sx = gx + (k.x - gx) * slide * slide;
-        const sy = gy + (k.y - gy) * slide * slide;
-        const sz = gz + (k.z - gz) * slide * slide;
-        draw(sx, sy, sz, sx + (k.x - sx) * shoot, sy + (k.y - sy) * shoot, sz + (k.z - sz) * shoot, 0.034 * fade * (q > 1 ? Math.max(0, 1 - (q - 1) / 0.6) : 1));
+        draw(lx, k.y - 0.35 + 0.2 * (j % 2), lz, k.x, k.y, k.z, 0.012 * fade);
       }
     }
     this.strands.count = n;
@@ -348,6 +480,7 @@ export class BroodLings {
   /** Call once a frame. `alpha` interpolates between ticks. Returns whether a brood runs (and `middle` is where). */
   update(match: Match, alpha: number, now: number, at: (unit: number) => THREE.Vector3 | null): boolean {
     // (venom: now and then a green drop runs off each bug it is in, and falls; its body glows, see BugView.venom)
+    this.unwind(match, now);
     let d = 0;
     for (const v of match.venoms) {
       const p = at(v.unit);

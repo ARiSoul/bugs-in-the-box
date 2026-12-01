@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { Brain, SKILLS } from '../src/game/brain';
 import { classOf, classSpecial } from '../src/game/classes';
-import { BROOD_TICKS, broodTargets, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput } from '../src/game/match';
+import { BROOD_TICKS, broodTargets, CHARGE_TICKS, Match, NO_INPUT, SKILL_FULL, type MatchEvent, type MatchInput } from '../src/game/match';
 import { ANT, SPIDER } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
 import { EGG_SAC, SPECIAL_AT, specialsAt, WEAPONS, WEB_BOW } from '../src/game/weapons';
@@ -77,6 +77,71 @@ describe('Egg Sac', () => {
     expect(ant.bug.health).toBeLessThanOrEqual(100 - bites.length * EGG_SAC.damage + 1);
     expect(m.venoms.some((v) => v.unit === ant.id) || of(e, 'venom').some((q) => q.unit === ant.id)).toBe(true);
     expect(m.hatch).toBeNull();
+  });
+
+  it('is bowled along the ground: it rolls on it and bursts on the enemy it meets', () => {
+    const m = setup([[52, 32]]);
+    const ant = m.units[1];
+    const ys: number[] = [];
+    run(m, 1, { weapon: AT });
+    run(m, EGG_SAC.sceneTicks + 2);
+    // (aimed up: only which way and how hard count)
+    m.units[0].aimV = 0.6;
+    m.units[0].aimH = 0.8;
+    const e = run(m, Math.round(CHARGE_TICKS * 0.8), { fire: true });
+    for (let n = 0; n < 300 && of(e, 'hatch').length === 0; n++) {
+      e.push(...run(m, 1));
+      const p = m.projectiles[0];
+      if (p && p.age > 10) ys.push(p.y);
+    }
+    const [h] = of(e, 'hatch');
+    expect(h).toBeDefined();
+    expect(Math.abs(h.x - ant.bug.x)).toBeLessThan(2);
+    expect(ys.length).toBeGreaterThan(5);
+    // (on the ground, the sac's radius over it)
+    expect(ys[ys.length - 1]).toBeLessThan(11);
+  });
+
+  it('rolls past its own side, and back off a wall it meets hard', () => {
+    const t = world(4, 2, 2, (i, j) => Math.min(j - 10, i >= 70 && i <= 74 ? Math.max(j - 30, 70 - i, i - 74) : 99));
+    const m = new Match(t, [{ name: 'S', species: SPIDER, color: 0, size: 2, special: 'egg-sac' }, { name: 'A', species: ANT, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0, tuning: TUNING.make({}) });
+    even(m);
+    const [s, ally] = m.units.filter((u) => u.team === 0);
+    s.bug.drop(t, 30, 32, 20);
+    ally.bug.drop(t, 40, 32, 20);
+    m.units.find((u) => u.team === 1)?.bug.drop(t, 110, 50, 20);
+    run(m, 60, { faceX: 1, faceZ: 0 });
+    m.skill.fill(SKILL_FULL);
+    expect(m.active).toBe(s.id);
+    let most = 0;
+    run(m, 1, { weapon: AT });
+    run(m, EGG_SAC.sceneTicks + 2);
+    s.aimV = 0;
+    s.aimH = 1;
+    const e = run(m, CHARGE_TICKS, { fire: true });
+    for (let n = 0; n < 700 && of(e, 'hatch').length === 0; n++) {
+      e.push(...run(m, 1));
+      if (m.projectiles[0]) most = Math.max(most, m.projectiles[0].x);
+    }
+    const [h] = of(e, 'hatch');
+    expect(h).toBeDefined();
+    expect(most).toBeGreaterThan(60);
+    expect(most).toBeLessThan(70);
+    expect(h.x).toBeLessThan(most - 1);
+    expect(ally.bug.health).toBe(100);
+  });
+
+  it('bursts where its thread runs out, or where it stops', () => {
+    const m = setup([[120, 50]]);
+    const e = toss(m, 0, CHARGE_TICKS, 600);
+    const [h] = of(e, 'hatch');
+    expect(h).toBeDefined();
+    const d = Math.hypot(h.x - 30, h.z - 32);
+    expect(d).toBeGreaterThan(20);
+    expect(d).toBeLessThanOrEqual((EGG_SAC.thread ?? 0) + 2);
+    const weak = setup([[120, 50]]);
+    const [w] = of(toss(weak, 0, Math.round(CHARGE_TICKS * 0.3), 600), 'hatch');
+    expect(Math.hypot(w.x - 30, w.z - 32)).toBeLessThan(d - 10);
   });
 
   it('a brood that finds nobody near is gone, and the turn goes on', () => {

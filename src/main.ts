@@ -535,6 +535,15 @@ const knitEye = new THREE.Vector3();
 const knitLook = new THREE.Vector3();
 let knitWas = false;
 const sacAt = new THREE.Vector3();
+/** A bowled sac's view: which way it rolls (level), where the view would be; from how many ticks after the bowl. */
+const rollWay = new THREE.Vector3(0, 0, 1);
+const rollEye = new THREE.Vector3();
+const ROLL_VIEW = 24;
+/** Whether a bowled sac has the view now. */
+function rollViewed(): boolean {
+  const p = match.projectiles[0];
+  return p !== undefined && p.weapon.kind === 'sac' && p.age > ROLL_VIEW && !debugCamera && !menus.setup;
+}
 /** A bug the brood just bit to death (its number turns into the word); -1: none. */
 let swarmedNow = -1;
 /** What a brood took from each bug it bit, and the number shown for it. */
@@ -2746,14 +2755,11 @@ function frame(now: number): void {
   broodLings.lens.copy(stage.camera.position);
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   broodLings.hideHeld = follow.gliding;
+  // (the spider up on its hind legs with the sac, and bowling it)
+  broodLings.poseSpider(bugViews[match.active].view, match, now, scaled);
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
   {
-    // (an egg sac being made: the spider rears and weaves; at its end a flash, as a bite's)
-    const v = bugViews[match.active].view;
-    const s = broodLings.spinning;
-    const goal = s > 0 ? (s < 0.88 ? 1 : 1 - (s - 0.88) / 0.12) : 0;
-    v.rear += (goal - v.rear) * (1 - Math.exp(-dt * 8));
-    v.knit = s > 0 && s < 0.9 ? Math.min(1, s / 0.1) : Math.max(0, v.knit - dt * 4);
+    // (an egg sac being made: at its end a flash, as a bite's)
     if (broodLings.flash) {
       broodLings.flash = false;
       swingView.bit(lastFrame, 0.5, at.copy(broodLings.knitAt), 0, 0, 0.1);
@@ -2975,7 +2981,7 @@ function frame(now: number): void {
       stage.controls.target.copy(bugViews[match.active].view.root.position);
       follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 0.7);
     }
-    if (tracking && !swinging && !brooding && !held && !knitting) follow.update(target, dt);
+    if (tracking && !swinging && !brooding && !held && !knitting && !rollViewed()) follow.update(target, dt);
     else if (tracking && held && !swinging && !brooding) {
       const c = stage.camera.position;
       // (and lifts as it holds, as high as what lies between it and the bug the view goes to next (4 to 8), so the way on starts from above it)
@@ -3049,9 +3055,33 @@ function frame(now: number): void {
       follow.chase(terrain, active.view.root.position, b.fx, b.fz, 1.1);
     }
     stage.controls.update();
-    if (!(swingWay !== null && match.tick < swingUntil) && !(broodUntil > match.tick && match.projectiles.length === 0)) follow.avoid(terrain, dt);
-    // (an egg sac in flight: the view is never in the ground or behind it, looking at the sac)
-    if (match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > 12) {
+    if (!(swingWay !== null && match.tick < swingUntil) && !(broodUntil > match.tick && match.projectiles.length === 0) && !rollViewed()) follow.avoid(terrain, dt);
+    // (an egg sac bowled: once it is away, the view goes behind it, low, the way it rolls; dropping off an edge, it
+    // stays where it is and looks down after it)
+    const bowled = match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > ROLL_VIEW && !debugCamera && !inMenu ? match.projectiles[0] : null;
+    if (bowled && projectiles.first(sacAt)) {
+      if (bowled.vx * bowled.vx + bowled.vz * bowled.vz > 0.5) {
+        const l = Math.hypot(bowled.vx, bowled.vz);
+        rollWay.lerp(at3.set(bowled.vx / l, 0, bowled.vz / l), 1 - Math.exp(-dt * 3)).normalize();
+      }
+      // (behind it; where that is in the map or behind something, a little to a side, then higher)
+      const eye = rollEye;
+      const ya = Math.atan2(rollWay.x, rollWay.z);
+      search: for (const up of [4.5, 7, 10, 13])
+        for (const turn of [0, 0.6, -0.6, 1.1, -1.1]) {
+          eye.set(sacAt.x - Math.sin(ya + turn) * 8.5, sacAt.y + up, sacAt.z - Math.cos(ya + turn) * 8.5);
+          const d = at2.copy(eye).sub(sacAt);
+          const l = d.length();
+          if (terrain.raycast(sacAt.x, sacAt.y, sacAt.z, d.x / l, d.y / l, d.z / l, l) < 0 && terrain.sample(eye.x, eye.y, eye.z) > 1.5) break search;
+        }
+      const falls = bowled.vy < -5;
+      if (!falls) stage.camera.position.lerp(eye, 1 - Math.exp(-dt * 4));
+      // (on its way there, never in the map: over what it meets)
+      const cp = stage.camera.position;
+      for (let k = 0; k < 12 && terrain.sample(cp.x, cp.y, cp.z) < 1.5; k++) cp.y += 1;
+      stage.controls.target.lerp(sacAt, 1 - Math.exp(-dt * (falls ? 8 : 6)));
+      stage.camera.lookAt(stage.controls.target);
+    } else if (match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > 12) {
       const c = stage.camera.position;
       const t = stage.controls.target;
       const d = at2.copy(c).sub(t);

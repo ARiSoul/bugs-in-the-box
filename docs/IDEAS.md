@@ -34,7 +34,7 @@ Special abilities per species (for when each bug gets its proper treatment; to t
 
 Special skills as attacks, each with its own attack animation (a skill is a weapon only that species has):
 
-- **Egg Sac (spider, in the game):** thrown like a shot; it bursts into six spiderlings that run over the surfaces to the enemies near it and bite, with venom.
+- **Egg Sac (spider, in the game):** bowled along the ground, a ball of silk that unwinds as it rolls, made standing on its hind legs; it bursts on the first enemy it meets or where its thread runs out, into six spiderlings that run over the surfaces to the enemies near it and bite, with venom.
 - **Silk Swing (spider, put aside):** a thread shot up to a ceiling or a ledge; the spider swings on it, the player reels it and lets go, and it bites what it hits, by its speed. Built in full (game, computer, view, tests; `off` in `weapons.ts`, a team that names it still plays it), worked to 9/10 by a visual critic, then put aside: it needs a ceiling or a ledge over the enemy, and most maps seldom have one (spiders won 35% with it, 39% with the Web Bow). Worth another look on a map with many overhangs, or as a way to move rather than to hit.
 - **Spider web bow (in the game, as Web Bow):** the spider spins a web between two points and uses it as a bow: it pulls back and shoots, like an arrow. Aimed and charged like the other shots.
 - **Ant Column (in the game):** the ant calls its nest: a column of small ants charges over the terrain, steered by the player, swarms the first enemy it meets and digs the ground away under it.

@@ -123,6 +123,9 @@ export interface Weapon {
   readonly off?: boolean;
   /** An egg sac: how many hatch from it. */
   readonly brood?: number;
+  /** An egg sac rolled along the ground: the thread it is wound of (units: it bursts where that runs out), and how much speed it loses rolling (units/s²). */
+  readonly thread?: number;
+  readonly rub?: number;
   /** Render only. */
   readonly color: number;
 }
@@ -448,9 +451,11 @@ export const SILK_SWING: Weapon = {
 };
 
 /**
- * The spider's second special: an egg sac thrown like a shot (an arc, the wind). Where it lands it bursts and `brood`
- * spiderlings run over the surfaces to the enemies within `coverRadius` of it (the nearest first, shared out), each biting
- * once (`damage`), with venom. What finds no enemy, or no way to it in time, is gone.
+ * The spider's second special: an egg sac bowled along the ground (its way, and how hard: no arc, no wind). It rolls over
+ * what is there, down slopes, off edges and back off walls, unwinding as it goes; it bursts on the first enemy it meets, or
+ * where its `thread` runs out or it stops. Then `brood` spiderlings run over the surfaces to the enemies within
+ * `coverRadius` of it (the nearest first, shared out), each biting once (`damage`), with venom. What finds no enemy, or no
+ * way to it in time, is gone.
  */
 export const EGG_SAC: Weapon = {
   ...BASE,
@@ -458,8 +463,11 @@ export const EGG_SAC: Weapon = {
   name: 'Egg Sac',
   kind: 'sac',
   species: 'spider',
-  maxSpeed: 27,
-  windFactor: 0.8,
+  maxSpeed: 22,
+  windFactor: 0,
+  bounce: 0.3,
+  thread: 44,
+  rub: 5.5,
   damage: 14,
   coverRadius: 20,
   brood: 6,

@@ -62,6 +62,10 @@ const normal = new Float64Array(3);
 const WALKS = 4;
 /** How long a tried shot flies at most; how long it walks at most (ticks, in three steps). */
 const FLIGHT = 260;
+/** An egg sac bowled: the turns either way it tries (radians), and how much harder than just enough. */
+const ROLLS: readonly (readonly [number, number])[] = [[0, 1.15], [0, 1.5], [0.06, 1.3], [-0.06, 1.3], [0.12, 1.4], [-0.12, 1.4], [0, 2]];
+/** ...and a rolled egg sac (it rolls a while). */
+const ROLL_FLIGHT = 600;
 const WALK_STEP = 40;
 /** How often a spider would rather hold one than hurt it; falling faster than this (units a second) it takes its thread. */
 /** How far it goes for a box (ticks), and with how much of its turn left (ticks). */
@@ -309,6 +313,8 @@ export class Brain {
         for (const e of enemies) this.queue.push(() => this.tryGrip(match, u, w, index, e));
       } else if (w.kind === 'pounce') {
         for (const e of enemies) this.queue.push(() => this.tryPounce(match, u, w, index, e));
+      } else if (w.kind === 'sac') {
+        for (const e of enemies) for (let k = 0; k < ROLLS.length; k++) this.queue.push(() => this.tryRoll(match, u, bugs, w, index, e, k));
       } else if (w.kind === 'swing') {
         for (const e of enemies) for (const yaw of SWING_YAWS) this.queue.push(() => this.trySwing(match, u, w, index, e, yaw));
       } else {
@@ -322,6 +328,41 @@ export class Brain {
     const d = (q: Unit): number => (q.bug.x - b.x) * (q.bug.x - b.x) + (q.bug.y - b.y) * (q.bug.y - b.y) + (q.bug.z - b.z) * (q.bug.z - b.z);
     // (one playing dead is passed by)
     return match.units.filter((q) => q.team !== u.team && q.bug.alive && q.bug.health > 0 && !match.playingDead(q)).sort((p, q) => d(p) - d(q) || p.id - q.id);
+  }
+
+  /**
+   * An egg sac bowled at the enemy `e`: along the ground at it (turned a little either way, as `ROLLS[k]` has it), as hard
+   * as it takes to roll that far and a little more; then see where it goes.
+   */
+  private tryRoll(match: Match, u: Unit, bugs: readonly Bug[], w: Weapon, index: number, e: Unit, k: number): number {
+    const b = u.bug;
+    const [turn, more] = ROLLS[k];
+    // (its way laid along what it stands on)
+    let dx = e.bug.x - b.x;
+    let dy = e.bug.y - b.y;
+    let dz = e.bug.z - b.z;
+    const vn = dx * b.nx + dy * b.ny + dz * b.nz;
+    dx -= b.nx * vn;
+    dy -= b.ny * vn;
+    dz -= b.nz * vn;
+    const far = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    if (far < 1e-6) return -1e9;
+    rotate2(dx / far, dz / far, turn);
+    dx = rot[0] * far;
+    dz = rot[1] * far;
+    const l = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    dx /= l;
+    dy /= l;
+    dz /= l;
+    // (rubbing all the way: speed² = 2 · rub · way)
+    const speed = Math.sqrt(2 * (w.rub ?? 1) * (far + 1) * more);
+    const charge = Math.round((speed / w.maxSpeed) * CHARGE_TICKS);
+    if (charge > CHARGE_TICKS * match.chargeCap(u)) return -1e9;
+    const plan: Plan = { weapon: index, fx: 0, fz: 0, aimH: 1, aimV: 0, charge: Math.max(charge, Math.ceil(MIN_POWER * CHARGE_TICKS)), score: 0, target: e.id, mark: null };
+    if (!toAim(b, dx, dy, dz, plan)) return -1e9;
+    plan.score = this.shotScore(match, u, b, bugs, w, dx, dy, dz, plan.charge);
+    if (plan.score > 0) this.plans.push(plan);
+    return plan.score;
   }
 
   /** The arc that takes time `part` (of what it may take) to the target: aim and charge it, and see where it goes. */
@@ -378,7 +419,8 @@ export class Brain {
     const out = b.species.radius + 0.5;
     const up = w.kind === 'lift' ? b.species.radius + LIFT_HIGH : 0;
     const p = new Projectile(0, w, b, match.physics).launch(b.x + dx * out + b.nx * up, b.y + dy * out + b.ny * up, b.z + dz * out + b.nz * up, dx * speed, dy * speed, dz * speed);
-    for (let n = 0; n < FLIGHT; n++) {
+    if (w.kind === 'sac') p.friends = match.units.filter((q) => q.team === u.team).map((q) => q.bug);
+    for (let n = 0; n < (w.kind === 'sac' ? ROLL_FLIGHT : FLIGHT); n++) {
       const r = p.step(match.field, match.windX, match.windZ, bugs, match.options.strictBounds === true);
       // (a curtain of silk catches it)
       if (w.kind !== 'arrow' && match.curtainAt(p, u.team)) return -1;

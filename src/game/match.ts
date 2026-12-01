@@ -3633,7 +3633,7 @@ export class Match {
     const off = b.species.radius + 0.5;
     // (a lifted block goes from over its head)
     const up = w.kind === 'lift' ? b.species.radius + LIFT_HIGH : 0;
-    return new Projectile(this.nextProjectileId++, w, b, this.physics).launch(
+    const p = new Projectile(this.nextProjectileId++, w, b, this.physics).launch(
       b.x + dx * off + b.nx * up,
       b.y + dy * off + b.ny * up,
       b.z + dz * off + b.nz * up,
@@ -3641,6 +3641,9 @@ export class Match {
       dy * speed,
       dz * speed,
     );
+    // (a rolled egg sac goes past its own side)
+    if (w.kind === 'sac') p.friends = this.units.filter((q) => q.team === u.team).map((q) => q.bug);
+    return p;
   }
 
   // ---------------------------------------------------------------- tags that meet (see reactions.ts)
