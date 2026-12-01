@@ -85,6 +85,8 @@ const FLASH_WHITE = new THREE.Color(0xffffff);
 /** Set in caramel: the colour it takes, and the warm light it gives back. */
 const CARAMEL_DARK = new THREE.Color(0x4a1e04);
 const CARAMEL_GLOW = new THREE.Color(0x3a1400);
+/** Venom in it: a green glow that pulses (linear). */
+const VENOM_GLOW = new THREE.Color(0x3cff1a);
 /** What a dressed bug's coat goes to: dead, grey; set in caramel, dark amber (linear). */
 const CORPSE_COAT = new THREE.Color().setRGB(0.05, 0.045, 0.04, THREE.LinearSRGBColorSpace);
 const CARAMEL_COAT = new THREE.Color(0x6a3208);
@@ -117,6 +119,11 @@ export class BugView {
   tumble = 0;
   /** Hanging from a thread (0..1): its legs spread wide. */
   splay = 0;
+  /** Reared up on its back legs (0..1), and weaving with its front ones (0..1), as a spider spins an egg sac. */
+  rear = 0;
+  knit = 0;
+  private knitT = 0;
+  private fronts: Leg[] | null = null;
   /** It plays dead: on its back (1), its legs curled up and twitching; eased in and out. */
   onBack = 0;
   private backNow = 0;
@@ -126,6 +133,11 @@ export class BugView {
   /** Set in caramel (0..1): it takes a dark amber, its shape kept. */
   amber = 0;
   private amberNow = 0;
+  /** Venom in it (0..1): its body glows green, pulsing. */
+  venom = 0;
+  private venomNow = 0;
+  private venomBase: THREE.Color[] | null = null;
+  private venomT = 0;
   private amberBase: { color: THREE.Color; emissive: THREE.Color }[] | null = null;
   private flashing = false;
   private fight = 0;
@@ -396,6 +408,9 @@ export class BugView {
     this.side.crossVectors(this.up, this.fwd);
     this.basis.makeBasis(this.side, this.up, this.fwd);
     this.root.quaternion.setFromRotationMatrix(this.basis);
+    // (reared up: its front lifted, pitched back on its back legs)
+    if (this.rear > 0.001) this.root.rotateX(-0.85 * this.rear);
+    if (this.rear > 0.001) this.root.position.addScaledVector(this.up, this.species.radius * 0.45 * this.rear);
     // the body rides at its height over what is drawn under it
     let lift = 0;
     if (bug.grounded && ground) {
@@ -436,6 +451,17 @@ export class BugView {
       // (hanging from a thread: legs spread wide)
       if (this.splay > 0.01) leg.pivot.rotation.z -= leg.side * 0.6 * this.splay;
     }
+    // (weaving: its four front legs up before it, each to and fro in turn, as if knitting)
+    if (this.knit > 0.01) {
+      this.knitT += dt;
+      this.fronts ??= [...this.legs].sort((a, b) => b.home.z - a.home.z).slice(0, 4);
+      this.fronts.forEach((leg, j) => {
+        // (in pairs, a quarter of a second each way: one pair in to the sac as the other comes out)
+        const w = Math.sin(this.knitT * 25 + (j % 2) * Math.PI);
+        leg.pivot.rotation.z = leg.side * (0.35 - 1.25 * this.knit - 0.25 * w * this.knit);
+        leg.pivot.rotation.y = leg.side * (0.75 + 0.35 * w) * this.knit;
+      });
+    }
     if (this.struggle > 0.01) {
       // two legs at a time are torn loose, and stamped down again
       this.legs.forEach((leg, i) => {
@@ -463,6 +489,7 @@ export class BugView {
     }
     if (this.flash > 0 || this.flashing) this.glow(dt);
     if (this.amber > 0 || this.amberNow > 0.001) this.caramel(dt);
+    if (this.venom > 0 || this.venomNow > 0.001) this.poisoned(dt);
     if (this.cases.length > 0) this.moveArmour(dt);
     if (this.pose.weight > 0.001) this.stand(ground);
     else if (this.posed) this.unpose();
@@ -474,6 +501,21 @@ export class BugView {
     this.flashing = this.flash > 0;
     for (const tint of this.tints) tint.m.emissive.copy(tint.emissive).lerp(FLASH_WHITE, this.flash * 0.8);
     this.flash = Math.max(0, this.flash - dt / FLASH);
+  }
+
+  /** Venom in it: a green glow over its own, that pulses; gone with the venom. */
+  private poisoned(dt: number): void {
+    // (its own glow, as kept for its flashes: never one taken mid-flash, which would stay white)
+    if (!this.venomBase) this.venomBase = this.tints.map((t) => (this.flashing ? t.emissive : t.m.emissive).clone());
+    this.venomNow += (this.venom - this.venomNow) * (1 - Math.exp(-dt * 3));
+    this.venomT += dt;
+    // (over its own colour, never instead of it: a green light that comes and goes, twice a second)
+    const k = this.venomNow < 0.001 && this.venom === 0 ? 0 : this.venomNow * (0.08 + 0.22 * Math.pow(Math.max(0, Math.sin(this.venomT * 12.6)), 6));
+    if (!this.flashing && this.amberNow < 0.01) this.tints.forEach((t, i) => t.m.emissive.copy((this.venomBase as THREE.Color[])[i]).lerp(VENOM_GLOW, k));
+    if (k === 0) {
+      this.venomBase = null;
+      this.venomNow = 0;
+    }
   }
 
   /** Set in caramel: into dark amber, and out of it again. */

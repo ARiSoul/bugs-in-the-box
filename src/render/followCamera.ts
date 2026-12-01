@@ -228,7 +228,9 @@ export class FollowCamera {
       this.glideT += dt;
       const u = Math.min(1, this.glideT / this.glideTime);
       const e = u * u * (3 - 2 * u);
-      this.controls.target.lerpVectors(this.fromTarget, point, e);
+      // (it looks to where it goes early, in the first third, before it has moved far: what it goes to stays in the picture)
+      const a = Math.min(1, u / 0.3);
+      this.controls.target.lerpVectors(this.fromTarget, point, a * a * (3 - 2 * a));
       const to = this.delta.copy(point).add(this.chaseOffset);
       this.camera.position.lerpVectors(this.fromPos, to, e);
       // (up first, then along: going up it rises early, going down it sinks late)

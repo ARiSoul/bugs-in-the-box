@@ -518,6 +518,10 @@ let lingBit = -1;
 let blastAt = -1e9;
 let blastLift = 0;
 let blastNeed = -1;
+/** An egg sac's making: where the view stands, and whether it did last frame. */
+const knitEye = new THREE.Vector3();
+const knitLook = new THREE.Vector3();
+let knitWas = false;
 const sacAt = new THREE.Vector3();
 /** A bug the brood just bit to death (its number turns into the word); -1: none. */
 let swarmedNow = -1;
@@ -1283,7 +1287,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'lingBite': {
         // (its damage, that comes next, joins the brood's number)
         lingBit = e.target;
-        bugViews[e.target].view.flash = Math.max(bugViews[e.target].view.flash, 0.45);
+        // (a soft flash, not lit again while it is still on: bite after bite it would wash the bug out)
+        if (bugViews[e.target].view.flash <= 0) bugViews[e.target].view.flash = 0.12;
         // (bitten to death by the brood)
         if (!match.units[e.target].bug.alive || match.units[e.target].bug.health <= 0) {
           // (its number becomes the word: one line over it)
@@ -2681,6 +2686,7 @@ function frame(now: number): void {
     const v = bugViews[i];
     v.view.held = u.web >= 0 ? 1 : 0;
     // (in honey that hardened: in caramel)
+    v.view.venom = u.bug.alive && u.bug.health > 0 && match.venoms.some((q) => q.unit === i) ? 1 : 0;
     v.view.amber = u.web >= 0 && u.bug.alive && match.webs.some((w) => w.id === u.web && w.hardened === true) ? 1 : 0;
     v.view.cracked = u.bug.species.shell === true && !u.shell;
     v.view.update(u.bug, alpha, scaled, ground);
@@ -2722,7 +2728,21 @@ function frame(now: number): void {
   });
   // (an egg sac's brood, as it runs)
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
+  broodLings.hideHeld = follow.gliding;
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
+  {
+    // (an egg sac being made: the spider rears and weaves; at its end a flash, as a bite's)
+    const v = bugViews[match.active].view;
+    const s = broodLings.spinning;
+    const goal = s > 0 ? (s < 0.88 ? 1 : 1 - (s - 0.88) / 0.12) : 0;
+    v.rear += (goal - v.rear) * (1 - Math.exp(-dt * 8));
+    v.knit = s > 0 && s < 0.9 ? Math.min(1, s / 0.1) : Math.max(0, v.knit - dt * 4);
+    if (broodLings.flash) {
+      broodLings.flash = false;
+      swingView.bit(lastFrame, 0.5, at.copy(broodLings.knitAt), 0, 0, 0.1);
+      shake = Math.max(shake, 0.12);
+    }
+  }
   // (the brood done: its view holds on what came of it a moment)
   if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = Number.MAX_SAFE_INTEGER - 1;
   // (the moment after the brood over, the shooter gets away or the turn goes on: the usual view)
@@ -2778,7 +2798,7 @@ function frame(now: number): void {
   // (the bars of a film, and no names: while it stands and aims, and once the hit is seen, the names are back)
   // (a Titan Lift's throw is a cut: the bars and the HUD at once)
   document.body.classList.toggle('snap', sceneNow === lift && lift.releasing);
-  document.body.classList.toggle('special', sceneNow !== null && (!match.stance || sceneNow === flock) && !debugCamera);
+  document.body.classList.toggle('special', ((sceneNow !== null && (!match.stance || sceneNow === flock)) || broodLings.spinning > 0) && !debugCamera);
   // (the names and the damage numbers: a scene may hide them; once no scene has the view they are back. The scene is
   // asked again here: one that ended earlier in this frame, as the lift's does, must not keep them hidden)
   const sceneHud = inScene();
@@ -2915,7 +2935,30 @@ function frame(now: number): void {
     const brooding = tracking && broodUntil > match.tick && match.projectiles.length === 0;
     // (just after a blast: the view holds still, as it was, and rises out of the map if the blast left it inside)
     const held = lastFrame - blastAt < 500;
-    if (tracking && !swinging && !brooding && !held) follow.update(target, dt);
+    // (an egg sac being made: close, before it and aside, looking up at where it weaves)
+    const knitting = broodLings.spinning > 0 && match.activeUnit.bug.alive;
+    if (knitting) {
+      const b = match.activeUnit.bug;
+      const fl = Math.hypot(b.fx, b.fz) || 1;
+      const a = Math.atan2(b.fx / fl, b.fz / fl) + 1.2 + 0.25 * broodLings.spinning;
+      const sp = bugViews[match.active].view.root.position;
+      knitEye.set(sp.x + Math.sin(a) * 7.2, sp.y + 2.2, sp.z + Math.cos(a) * 7.2);
+      // (not in the map: higher, or nearer)
+      for (let k = 0; k < 10 && terrain.sample(knitEye.x, knitEye.y, knitEye.z) < 1.5; k++) knitEye.y += 0.8;
+      const kk = 1 - Math.exp(-dt * 5);
+      stage.camera.position.lerp(knitEye, kk);
+      // (between the spider and the sac it spins, so both are in the picture)
+      stage.controls.target.lerp(knitLook.copy(broodLings.knitAt).lerp(sp, 0.45), kk);
+      knitWas = true;
+    } else if (knitWas) {
+      // (made: back behind it, to aim)
+      knitWas = false;
+      const b = match.activeUnit.bug;
+      // (it looks at the spider at once, then goes behind it)
+      stage.controls.target.copy(bugViews[match.active].view.root.position);
+      follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 0.7);
+    }
+    if (tracking && !swinging && !brooding && !held && !knitting) follow.update(target, dt);
     else if (tracking && held && !swinging && !brooding) {
       const c = stage.camera.position;
       // (and lifts as it holds, as high as what lies between it and the bug the view goes to next (4 to 8), so the way on starts from above it)
@@ -3220,7 +3263,7 @@ function placeLabels(): void {
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
     // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
-    if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && match.phase === 'aim' && !follow.gliding) && !debugCamera) v.view.root.visible = false;
+    if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && (match.phase === 'aim' || match.phase === 'special') && !follow.gliding) && !debugCamera) v.view.root.visible = false;
     // (another bug between the view and what it looks at, big in the picture: not drawn either)
     else if (i !== match.active && !debugCamera && !menus.setup && dist < stage.camera.position.distanceTo(stage.controls.target) - 3) {
       const tall = (u.bug.species.radius * 2) / (dist * 2 * Math.tan((stage.camera.fov * Math.PI) / 360));
@@ -3230,7 +3273,8 @@ function placeLabels(): void {
     const seen = dist * (Math.tan((stage.camera.fov * Math.PI) / 360) / LENS);
     v.face.near(seen < 60, seen);
     // (a Silk Swing's bite: the spider's own name is hidden a moment, so the one it bit reads)
-    const bitNow = swingBitAt >= 0 && i === match.active && lastFrame - swingBitAt < 1200 && !u.bug.grounded;
+    // (and in an egg sac's making, its name is hidden with the HUD)
+    const bitNow = (swingBitAt >= 0 && i === match.active && lastFrame - swingBitAt < 1200 && !u.bug.grounded) || (i === match.active && broodLings.spinning > 0);
     v.label.update(v.view.root.position, v.height * v.view.root.scale.y, u.bug.health, u.bug.alive && !bitNow, dist, u.bug.alive && occluded(v.view.root.position, dist), i === match.active);
     // (its own name is in the way of what it points at)
     if (i === match.active && (antColumn.camera.active || flock.camera.active)) v.label.sprite.visible = false;
@@ -3262,6 +3306,8 @@ const debugApi = {
   online: () => online,
   newMatch,
   views: () => views,
+  /** The bugs as they are drawn (their views). */
+  bugViews: () => bugViews,
   /** Freeze the fly-through at `t` seconds (null: back to the clock). */
   seek(t: number | null): void {
     pathFrozenAt = t;

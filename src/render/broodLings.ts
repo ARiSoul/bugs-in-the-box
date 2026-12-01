@@ -11,6 +11,9 @@ const BITS_TIME = 0.7;
 const HUSK = 3;
 /** How much bigger than its body the match keeps a spiderling is drawn (so it reads). */
 const LING_SIZE = 1.6;
+/** The sac's making: threads drawn in to it, and motes of silk in the swirl. */
+const STRANDS = 16;
+const SWIRL = 36;
 /** Dots in each one's trail (frames). */
 const TRAIL = 8;
 const UP = new THREE.Vector3(0, 1, 0);
@@ -19,7 +22,7 @@ const ORIGIN = new THREE.Vector3();
 /** A spiderling: its body (a round abdomen, a smaller head), and its eight thin legs splayed out (along +z). */
 function spiderling(): [THREE.BufferGeometry, THREE.BufferGeometry] {
   // (a pale tan abdomen, a darker head, so the two read apart)
-  const body = mergeAll([new THREE.SphereGeometry(0.3, 10, 7).scale(1, 0.8, 1.2).translate(0, 0.34, -0.2), new THREE.SphereGeometry(0.17, 8, 6).scale(1, 0.85, 1).translate(0, 0.3, 0.2)], [0xe8d6b0, 0x8a5a3a]);
+  const body = mergeAll([new THREE.SphereGeometry(0.3, 10, 7).scale(1, 0.8, 1.2).translate(0, 0.34, -0.2), new THREE.SphereGeometry(0.17, 8, 6).scale(1, 0.85, 1).translate(0, 0.3, 0.2)], [0x5a2e12, 0x0c0603]);
   body.computeVertexNormals();
   const parts: THREE.BufferGeometry[] = [];
   for (let i = 0; i < 8; i++) {
@@ -93,6 +96,16 @@ export class BroodLings {
   private readonly spot: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
   private readonly dir = new Float64Array(3);
   private heldK = 0;
+  /** The egg sac's making, as its special begins: threads drawn in to it, then a swirl of silk, then a flash. */
+  private readonly strands: THREE.InstancedMesh;
+  private readonly swirl: THREE.InstancedMesh;
+  private readonly heldMat: THREE.MeshStandardMaterial;
+  private flashed = false;
+  /** Where the sac is spun, before the spider (for the view), and whether it is being spun now. */
+  readonly knitAt = new THREE.Vector3();
+  spinning = 0;
+  /** The view glides back to aim: the sac on its back is not drawn till it is there (it would fill the picture). */
+  hideHeld = false;
   /** Each spiderling as it was last drawn, and when it went (ms; -1: still about): it scuttles off and shrinks away. */
   private readonly last: { x: number; y: number; z: number; fx: number; fz: number; gone: number; was: boolean }[] = [];
   /** A bug the brood bit to death, wrapped in silk: where, how big, when. */
@@ -106,12 +119,12 @@ export class BroodLings {
   constructor(scene: THREE.Scene) {
     // (pale, as hatchlings are, so they read on any ground; their legs dark, a dark edge round them)
     const [body, legs] = spiderling();
-    this.lings = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.5, emissive: 0x2a1e12 }), LINGS);
+    this.lings = new THREE.InstancedMesh(body, new THREE.MeshStandardMaterial({ color: 0xffffff, vertexColors: true, roughness: 0.45, emissive: 0x1a0c04 }), LINGS);
     this.legs = new THREE.InstancedMesh(legs, new THREE.MeshStandardMaterial({ color: 0x4a1a10, roughness: 0.6 }), LINGS);
     this.edge = new THREE.InstancedMesh(body, new THREE.MeshBasicMaterial({ color: 0x140a06, side: THREE.BackSide }), LINGS);
-    this.mark = new THREE.InstancedMesh(new THREE.SphereGeometry(0.14, 8, 5).scale(1, 0.35, 1.5).translate(0, 0.58, -0.2), new THREE.MeshStandardMaterial({ color: 0xc0281c, roughness: 0.5 }), LINGS);
+    this.mark = new THREE.InstancedMesh(new THREE.SphereGeometry(0.1, 8, 5).scale(1, 0.35, 1.6).translate(0, 0.57, -0.24), new THREE.MeshStandardMaterial({ color: 0xc0281c, roughness: 0.5 }), LINGS);
     this.trail = new THREE.InstancedMesh(new THREE.SphereGeometry(0.18, 6, 4), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.6, depthWrite: false, fog: false, toneMapped: false }), LINGS * TRAIL);
-    this.drips = new THREE.InstancedMesh(new THREE.SphereGeometry(0.42, 10, 6).scale(1, 0.38, 1), new THREE.MeshStandardMaterial({ color: 0x5aff3a, emissive: 0x2a9a10, roughness: 0.25, transparent: true, opacity: 0.9 }), LINGS);
+    this.drips = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 8, 6), new THREE.MeshBasicMaterial({ color: 0x7aff4a, transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }), LINGS);
     this.threads = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.035, 0.035, 1, 5, 1, true).translate(0, 0.5, 0), new THREE.MeshBasicMaterial({ color: 0xf4eedc, transparent: true, opacity: 0.85, depthWrite: false, fog: false, toneMapped: false }), LINGS);
     for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads]) o.frustumCulled = false;
     this.lings.castShadow = this.legs.castShadow = true;
@@ -128,12 +141,18 @@ export class BroodLings {
       new THREE.MeshStandardMaterial({ color: 0xb8a888, roughness: 0.8 }),
     );
     this.cocoon.add(bands);
-    this.held = new THREE.Mesh(sacGeometry, sacMaterial);
+    // (its own material: it glows as it is made)
+    this.heldMat = sacMaterial.clone();
+    this.held = new THREE.Mesh(sacGeometry, this.heldMat);
+    const thread = new THREE.CylinderGeometry(1, 1, 1, 5, 1, true).translate(0, 0.5, 0);
+    this.strands = new THREE.InstancedMesh(thread, new THREE.MeshBasicMaterial({ color: 0xf8f0dc, transparent: true, opacity: 0.9, depthWrite: false, fog: false, toneMapped: false }), STRANDS);
+    this.swirl = new THREE.InstancedMesh(new THREE.SphereGeometry(0.07, 6, 4), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.95, depthWrite: false, fog: false, toneMapped: false, blending: THREE.AdditiveBlending }), SWIRL);
+    this.strands.frustumCulled = this.swirl.frustumCulled = false;
     this.held.castShadow = true;
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.spot = new THREE.Mesh(new THREE.CircleGeometry(0.9, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.reach.renderOrder = this.spot.renderOrder = 9;
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon]) {
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl]) {
       o.visible = false;
       scene.add(o);
     }
@@ -141,7 +160,7 @@ export class BroodLings {
 
   /** What the map's warm-up compiles: all of it, hidden till a sac bursts. */
   warmables(): THREE.Object3D[] {
-    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon];
+    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon, this.strands, this.swirl];
   }
 
   /** A bug of radius `r` at `at` was bitten to death by the brood, at `now` (ms): it is wrapped in silk there a while. */
@@ -183,8 +202,21 @@ export class BroodLings {
     const winds = spider !== null && w.kind === 'sac' && u.bug.alive && (match.phase === 'special' || (match.phase === 'aim' && match.stance));
     this.heldK = winds ? Math.min(1, this.heldK + dt / 0.6) : 0;
     this.held.visible = winds;
+    this.strands.visible = this.swirl.visible = false;
+    // (its special begins: the sac is spun before it, then goes over its back)
+    const spins = winds && spider !== null && match.phase === 'special';
+    this.spinning = spins ? 1 - match.specialTicks / Math.max(1, w.sceneTicks) : 0;
+    if (!spins) {
+      this.flashed = false;
+      this.heldMat.emissive.setRGB(0.16, 0.14, 0.09);
+    }
+    if (spins && spider) {
+      this.spin(u.bug, spider, this.spinning, now, eye);
+      return;
+    }
     if (winds && spider) {
       const k = 0.3 + 0.7 * this.heldK * this.heldK * (3 - 2 * this.heldK);
+      if (eye.distanceTo(spider) < 4.5 || this.hideHeld) this.held.visible = false;
       this.held.position.set(spider.x + u.bug.nx * 1.9, spider.y + u.bug.ny * 1.9, spider.z + u.bug.nz * 1.9);
       this.held.rotation.set(0.15 * Math.sin(now * 0.006), now * 0.0008, 0.12 * Math.sin(now * 0.0047));
       this.held.scale.setScalar(k * (1 + 0.04 * Math.sin(now * 0.011)));
@@ -221,17 +253,111 @@ export class BroodLings {
     }
   }
 
+  /** True once, the frame the sac is made (its flash). */
+  flash = false;
+
+  /**
+   * The making of the sac, at `p` (0..1) of the special's scene: before the spider, up where its front legs weave, threads
+   * drawn in to it from its legs and from the ground round it (0 to 0.6); then a swirl of silk winding in, the sac glowing
+   * more and more (0.5 to 0.9); then it is made, with a flash (0.9), and goes over its back.
+   */
+  private spin(b: { fx: number; fz: number; nx: number; ny: number; nz: number }, spider: THREE.Vector3, p: number, now: number, eye: THREE.Vector3): void {
+    const fl = Math.hypot(b.fx, b.fz) || 1;
+    const fx = b.fx / fl;
+    const fz = b.fz / fl;
+    const k = this.knitAt.set(spider.x + fx * 1.55, spider.y + 1.15, spider.z + fz * 1.55);
+    const t = now / 1000;
+    // (the sac: small, growing as it is wound, wobbling, glowing as the swirl winds in)
+    const grow = Math.min(1, p / 0.88);
+    const sz = 0.15 + 0.85 * grow * grow * (3 - 2 * grow);
+    this.held.position.copy(k);
+    this.held.rotation.set(0.3 * Math.sin(t * 7), t * 2.2, 0.2 * Math.sin(t * 5));
+    this.held.scale.setScalar(sz * (1 + 0.06 * Math.sin(t * 19)));
+    const glow = Math.max(0, (p - 0.45) / 0.45);
+    this.heldMat.emissive.setRGB(0.16 + 1.6 * glow * glow, 0.14 + 1.3 * glow * glow, 0.09 + 0.7 * glow * glow);
+    // (threads drawn in: four from its weaving legs, twisting; and from the ground all round, pulled in one by one)
+    let n = 0;
+    const draw = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, w: number): void => {
+      this.f.set(bx - ax, by - ay, bz - az);
+      const l = this.f.length();
+      if (l < 0.05 || n >= STRANDS) return;
+      this.q.setFromUnitVectors(UP, this.f.divideScalar(l));
+      this.m.compose(this.p.set(ax, ay, az), this.q, this.s.set(w, l, w));
+      this.strands.setMatrixAt(n++, this.m);
+    };
+    if (p < 0.75) {
+      const fade = p < 0.6 ? 1 : 1 - (p - 0.6) / 0.15;
+      for (let j = 0; j < 4; j++) {
+        const side = j < 2 ? 1 : -1;
+        const wv = Math.sin(t * 11 + j * 1.7);
+        const lx = k.x - fz * side * (0.7 + 0.15 * wv) - fx * 0.3;
+        const lz = k.z + fx * side * (0.7 + 0.15 * wv) - fz * 0.3;
+        draw(lx, k.y - 0.35 + 0.2 * (j % 2), lz, k.x, k.y, k.z, 0.025 * fade);
+      }
+      // (each from the ground on the view's side, one every 0.12 s: it shoots to the sac, then its far end slides in, and it is gone)
+      const ca = Math.atan2(eye.x - spider.x, eye.z - spider.z);
+      for (let j = 0; j < 10; j++) {
+        const a = ca + ((j * 0.37) % 1 - 0.5) * 2.4;
+        const st = 0.04 + j * 0.045;
+        const q = (p - st) / 0.2;
+        if (q <= 0 || q > 1.6) continue;
+        const gx = spider.x + Math.sin(a) * 3.6;
+        const gz = spider.z + Math.cos(a) * 3.6;
+        const gy = spider.y - 0.9;
+        const shoot = Math.min(1, q * 3);
+        const slide = Math.max(0, Math.min(1, (q - 0.35) / 0.65));
+        const sx = gx + (k.x - gx) * slide * slide;
+        const sy = gy + (k.y - gy) * slide * slide;
+        const sz = gz + (k.z - gz) * slide * slide;
+        draw(sx, sy, sz, sx + (k.x - sx) * shoot, sy + (k.y - sy) * shoot, sz + (k.z - sz) * shoot, 0.034 * fade * (q > 1 ? Math.max(0, 1 - (q - 1) / 0.6) : 1));
+      }
+    }
+    this.strands.count = n;
+    this.strands.visible = n > 0;
+    if (n > 0) this.strands.instanceMatrix.needsUpdate = true;
+    // (the swirl: motes of silk winding in round it, faster and nearer, brighter)
+    const sw = Math.max(0, Math.min(1, (p - 0.45) / 0.45));
+    let m = 0;
+    if (sw > 0 && p < 0.93)
+      for (let j = 0; j < SWIRL; j++) {
+        const turn = t * (5 + 9 * sw) + (j / SWIRL) * Math.PI * 2;
+        const r = (2.4 - 2.0 * sw) * (0.7 + 0.3 * ((j * 7) % 5) / 4);
+        const h = Math.sin(turn * 0.7 + j) * 0.8 * (1 - sw);
+        const sc = 0.5 + 0.6 * (r / 2.4);
+        // (a streak along the way it winds)
+        this.p.set(k.x + Math.cos(turn) * r, k.y + h, k.z + Math.sin(turn) * r);
+        this.f.set(-Math.sin(turn), 0, Math.cos(turn));
+        this.q.setFromUnitVectors(UP, this.f);
+        this.m.compose(this.p, this.q, this.s.set(sc, sc * 4, sc));
+        this.swirl.setMatrixAt(m++, this.m);
+      }
+    this.swirl.count = m;
+    this.swirl.visible = m > 0;
+    if (m > 0) this.swirl.instanceMatrix.needsUpdate = true;
+    // (made: the flash, once)
+    if (p >= 0.9 && !this.flashed) {
+      this.flashed = true;
+      this.flash = true;
+    }
+  }
+
   /** Call once a frame. `alpha` interpolates between ticks. Returns whether a brood runs (and `middle` is where). */
   update(match: Match, alpha: number, now: number, at: (unit: number) => THREE.Vector3 | null): boolean {
-    // (venom: a blot on the back of each bug it is in, pulsing)
+    // (venom: now and then a green drop runs off each bug it is in, and falls; its body glows, see BugView.venom)
     let d = 0;
     for (const v of match.venoms) {
       const p = at(v.unit);
       const b = match.units[v.unit]?.bug;
-      if (!p || !b || b.health <= 0 || d >= LINGS) continue;
-      const k = 1 + 0.18 * Math.sin(now * 0.008 + v.unit);
-      this.m.makeScale(k, k, k).setPosition(p.x + b.nx * b.species.radius * 0.85, p.y + b.ny * b.species.radius * 0.85, p.z + b.nz * b.species.radius * 0.85);
-      this.drips.setMatrixAt(d++, this.m);
+      if (!p || !b || b.health <= 0) continue;
+      for (const lag of [0, 0.34, 0.67]) {
+        if (d >= LINGS) break;
+        const ph = (now / 1050 + v.unit * 0.37 + lag) % 1;
+        const side = (v.unit * 7 + Math.floor(now / 1050 + lag) * 2 + Math.round(lag * 3)) % 3 - 1;
+        const r = b.species.radius;
+        const k = 0.36 * (ph < 0.2 ? ph / 0.2 : 1 - (ph - 0.2) / 0.8);
+        this.m.makeScale(k, k * 1.6, k).setPosition(p.x + side * r * 0.5, p.y - r * 0.3 - ph * ph * 1.2, p.z + side * r * 0.3);
+        this.drips.setMatrixAt(d++, this.m);
+      }
     }
     this.drips.count = d;
     this.drips.visible = d > 0;

@@ -463,7 +463,7 @@ export const EGG_SAC: Weapon = {
   damage: 14,
   coverRadius: 20,
   brood: 6,
-  sceneTicks: 60,
+  sceneTicks: 150,
   color: 0xf0e6c8,
 };
 
