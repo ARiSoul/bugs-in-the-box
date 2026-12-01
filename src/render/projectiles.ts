@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeGeometries, mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Projectile } from '../game/projectile';
 import { DUD, WEAPONS } from '../game/weapons';
 import type { DrawnGround } from './drawnGround';
@@ -40,8 +40,10 @@ function sac(): THREE.BufferGeometry {
     p.setXYZ(i, v.x, v.y, v.z);
   }
   const bands = [0.15, -0.2, 0.42].map((y, i) => new THREE.TorusGeometry(0.66 - Math.abs(y) * 0.35, 0.035, 5, 28).rotateX(Math.PI / 2 + (i - 1) * 0.5).rotateZ(i * 0.4).translate(0, y, 0));
-  const out = mergeGeometries([g.toNonIndexed(), ...bands.map((b) => b.toNonIndexed())]);
-  out.deleteAttribute('uv');
+  const merged = mergeGeometries([g.toNonIndexed(), ...bands.map((b) => b.toNonIndexed())]);
+  merged.deleteAttribute('uv');
+  // (smooth: its shared corners welded, so the light runs over it, not in facets)
+  const out = mergeVertices(merged, 1e-3);
   out.computeVertexNormals();
   return out;
 }

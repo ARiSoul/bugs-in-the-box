@@ -92,6 +92,13 @@ export class BroodLings {
   private readonly spot: THREE.Mesh<THREE.CircleGeometry, THREE.MeshBasicMaterial>;
   private readonly dir = new Float64Array(3);
   private heldK = 0;
+  /** Each spiderling as it was last drawn, and when it went (ms; -1: still about): it scuttles off and shrinks away. */
+  private readonly last: { x: number; y: number; z: number; fx: number; fz: number; gone: number; was: boolean }[] = [];
+  /** A bug the brood bit to death, wrapped in silk: where, how big, when. */
+  private readonly cocoon: THREE.Mesh;
+  private cocoonAt = -1;
+  private readonly cocoonPos = new THREE.Vector3();
+  private cocoonR = 1;
   /** Where the brood is, about (the middle of the ones still running), for the view. */
   readonly middle = new THREE.Vector3();
 
@@ -112,12 +119,14 @@ export class BroodLings {
     // (the torn husk: a flattened, open cup of silk)
     this.husk = new THREE.Mesh(new THREE.SphereGeometry(0.85, 12, 8, 0, Math.PI * 2, Math.PI * 0.35, Math.PI * 0.65), new THREE.MeshStandardMaterial({ color: 0xe6dcc0, roughness: 0.85, side: THREE.DoubleSide, transparent: true, opacity: 1 }));
     this.husk.castShadow = true;
+    this.cocoon = new THREE.Mesh(sacGeometry, sacMaterial);
+    this.cocoon.castShadow = true;
     this.held = new THREE.Mesh(sacGeometry, sacMaterial);
     this.held.castShadow = true;
     this.reach = new THREE.Mesh(new THREE.TorusGeometry(1, 0.012, 4, 64).rotateX(Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xf0e6c8, transparent: true, opacity: 0.55, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.spot = new THREE.Mesh(new THREE.CircleGeometry(0.9, 24).rotateX(-Math.PI / 2), new THREE.MeshBasicMaterial({ color: 0xffd9a0, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false, fog: false, toneMapped: false }));
     this.reach.renderOrder = this.spot.renderOrder = 9;
-    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot]) {
+    for (const o of [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon]) {
       o.visible = false;
       scene.add(o);
     }
@@ -125,7 +134,14 @@ export class BroodLings {
 
   /** What the map's warm-up compiles: all of it, hidden till a sac bursts. */
   warmables(): THREE.Object3D[] {
-    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot];
+    return [this.lings, this.legs, this.edge, this.mark, this.trail, this.drips, this.threads, this.bits, this.husk, this.held, this.reach, this.spot, this.cocoon];
+  }
+
+  /** A bug of radius `r` at `at` was bitten to death by the brood, at `now` (ms): it is wrapped in silk there a while. */
+  wrap(at: THREE.Vector3, r: number, now: number): void {
+    this.cocoonAt = now;
+    this.cocoonPos.copy(at);
+    this.cocoonR = r;
   }
 
   /** A sac burst at `at`, at `now` (ms): its bits fly, its husk is left. */
@@ -142,7 +158,9 @@ export class BroodLings {
   }
 
   clear(): void {
-    this.burstAt = -1;
+    this.burstAt = this.cocoonAt = -1;
+    this.last.length = 0;
+    this.cocoon.visible = false;
     this.lings.visible = this.legs.visible = this.edge.visible = this.mark.visible = this.trail.visible = this.bits.visible = this.husk.visible = false;
     this.trails.length = 0;
   }
@@ -201,7 +219,7 @@ export class BroodLings {
     for (const v of match.venoms) {
       const p = at(v.unit);
       const b = match.units[v.unit]?.bug;
-      if (!p || !b || d >= LINGS) continue;
+      if (!p || !b || b.health <= 0 || d >= LINGS) continue;
       const k = 1 + 0.18 * Math.sin(now * 0.008 + v.unit);
       this.m.makeScale(k, k, k).setPosition(p.x + b.nx * b.species.radius * 0.85, p.y + b.ny * b.species.radius * 0.85, p.z + b.nz * b.species.radius * 0.85);
       this.drips.setMatrixAt(d++, this.m);
@@ -212,6 +230,20 @@ export class BroodLings {
     const h = match.hatch;
     let n = 0;
     this.middle.set(0, 0, 0);
+    if (h)
+      h.lings.forEach((l, i) => {
+        const s = (this.last[i] ??= { x: 0, y: 0, z: 0, fx: 0, fz: 1, gone: -1, was: false });
+        if (h.ticks <= 1) s.was = false;
+        if (l.on) {
+          s.x = l.bug.x;
+          s.y = l.bug.y - l.bug.species.radius;
+          s.z = l.bug.z;
+          s.fx = l.bug.fx;
+          s.fz = l.bug.fz;
+          s.gone = -1;
+          s.was = true;
+        } else if (s.was && s.gone < 0) s.gone = now;
+      });
     if (h)
       for (const l of h.lings) {
         if (!l.on || n >= LINGS) continue;
@@ -277,6 +309,24 @@ export class BroodLings {
     this.threads.count = th;
     this.threads.visible = th > 0;
     if (th > 0) this.threads.instanceMatrix.needsUpdate = true;
+    // (those just gone: a little way off, back the way they came, shrinking away)
+    for (const s of this.last) {
+      if (s.gone < 0 || n >= LINGS) continue;
+      const t = (now - s.gone) / 1000;
+      if (t > 0.3) continue;
+      const k = LING_SIZE * (1 - t / 0.3);
+      this.p.set(s.x - s.fx * t * 5, s.y, s.z - s.fz * t * 5);
+      this.f.set(-s.fx, 0, -s.fz);
+      this.m.lookAt(ORIGIN, this.f.negate(), UP);
+      this.q.setFromRotationMatrix(this.m);
+      this.m.compose(this.p, this.q, this.s.set(k, k, k));
+      this.lings.setMatrixAt(n, this.m);
+      this.mark.setMatrixAt(n, this.m);
+      this.legs.setMatrixAt(n, this.m);
+      this.m.compose(this.p, this.q, this.s.set(k * 1.12, k * 1.12, k * 1.12));
+      this.edge.setMatrixAt(n, this.m);
+      n++;
+    }
     this.lings.count = this.legs.count = this.edge.count = this.mark.count = n;
     this.lings.visible = this.legs.visible = this.edge.visible = this.mark.visible = n > 0;
     if (n > 0) {
@@ -294,6 +344,15 @@ export class BroodLings {
         this.bits.setMatrixAt(i, this.m);
       }
       this.bits.instanceMatrix.needsUpdate = true;
+    }
+    // (the cocoon: wound round it quickly, then it stays a while)
+    const ct = (now - this.cocoonAt) / 1000;
+    this.cocoon.visible = this.cocoonAt >= 0 && ct < 3;
+    if (this.cocoon.visible) {
+      const k = Math.min(1, ct / 0.4);
+      this.cocoon.position.copy(this.cocoonPos);
+      this.cocoon.rotation.set(Math.PI / 2, ct * (1 - k) * 6, 0);
+      this.cocoon.scale.set(this.cocoonR * 1.7 * k, this.cocoonR * 2.5 * k, this.cocoonR * 1.6 * k);
     }
     this.husk.visible = this.burstAt >= 0 && t < HUSK;
     if (this.husk.visible) {

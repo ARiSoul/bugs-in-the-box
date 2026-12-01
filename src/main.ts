@@ -400,8 +400,12 @@ function broodView3(dt: number): void {
     const q = match.units[t];
     if (q?.bug.alive) spread = Math.max(spread, bugViews[t].view.root.position.distanceTo(broodAim));
   }
-  // (weighted to the brood while it runs: it, more than those it runs to, is the scene)
-  if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
+  // (weighted to the brood while it runs: it, more than those it runs to, is the scene; once it bites, those it bit)
+  if (broodHurt.size > 0) {
+    broodAim.set(0, 0, 0);
+    for (const unit of broodHurt.keys()) broodAim.add(bugViews[unit].view.root.position);
+    broodAim.divideScalar(broodHurt.size);
+  } else if (broodRuns) broodAim.lerp(broodLings.middle, 0.4);
   // (the brood at its enemy: nearer, for the swarm)
   const swarms = match.hatch?.lings.some((l) => l.on && l.target >= 0 && l.bug.grounded && Math.hypot(l.bug.x - match.units[l.target].bug.x, l.bug.y - match.units[l.target].bug.y, l.bug.z - match.units[l.target].bug.z) < 4) ?? false;
   broodNear += ((swarms || (broodUntil !== Number.MAX_SAFE_INTEGER && broodNear > 0.5) ? 1 : 0) - broodNear) * (1 - Math.exp(-dt / 0.15));
@@ -504,6 +508,12 @@ let broodUntil = -1;
 const broodAim = new THREE.Vector3();
 /** How far the brood's view has come in for the swarm (0..1). */
 let broodNear = 0;
+/** The bug a spiderling just bit (its damage, next, is the brood's); -1: none. */
+let lingBit = -1;
+/** A bug the brood just bit to death (its number turns into the word); -1: none. */
+let swarmedNow = -1;
+/** What a brood took from each bug it bit, and the number shown for it. */
+const broodHurt = new Map<number, { total: number; item: object; n: number }>();
 /** Degrees the lens is widened by where the swing's view must stand close (eased), and what it eases to. */
 let swingWide = 0;
 /** How much further down the swing's view looks (eased). */
@@ -1251,13 +1261,21 @@ function handleEvents(events: readonly MatchEvent[]): void {
         broodTargets = e.targets.filter((t) => t >= 0);
         broodEyeSet = false;
         broodNear = 0;
+        broodHurt.clear();
         broodUntil = Number.MAX_SAFE_INTEGER;
         break;
       }
       case 'lingBite': {
+        // (its damage, that comes next, joins the brood's number)
+        lingBit = e.target;
         bugViews[e.target].view.flash = Math.max(bugViews[e.target].view.flash, 0.45);
         // (bitten to death by the brood)
-        if (!match.units[e.target].bug.alive || match.units[e.target].bug.health <= 0) wordOver(e.target, 'swarmed!', 0xf0e6c8);
+        if (!match.units[e.target].bug.alive || match.units[e.target].bug.health <= 0) {
+          // (its number becomes the word: one line over it)
+          swarmedNow = e.target;
+          // (wrapped in silk where it fell)
+          broodLings.wrap(bugViews[e.target].view.root.position, match.units[e.target].bug.species.radius, lastFrame);
+        }
         break;
       }
       case 'swingEnd':
@@ -1331,8 +1349,23 @@ function handleEvents(events: readonly MatchEvent[]): void {
           if (held) held.amount += e.amount;
           else heldDamage.push({ unit: e.unit, amount: e.amount });
         }
-        // (a brood's bites: over the bitten bug, stacked)
-        else showDamage(e.unit, e.amount, false, match.hatch !== null || broodUntil > match.tick);
+        // (a brood's bites: one number over the bitten bug that grows with each bite, a little bigger each time)
+        else if (lingBit === e.unit) {
+          lingBit = -1;
+          const was = broodHurt.get(e.unit);
+          const total = (was?.total ?? 0) + e.amount;
+          texts.drop(was?.item);
+          const u = match.units[e.unit];
+          const item = texts.spawn(`-${total}`, match.teams[u.team].color, at.set(u.bug.x, u.bug.y + bugViews[e.unit].height + 1.8, u.bug.z), 1.6, Math.min(1.6, 1 + 0.1 * ((was?.n ?? 0) + 1)), false);
+          broodHurt.set(e.unit, { total, item, n: (was?.n ?? 0) + 1 });
+          // (bitten to death: "swarmed!" and the total, one line, in place of the number)
+          if (swarmedNow === e.unit) {
+            swarmedNow = -1;
+            texts.drop(item);
+            const h = broodHurt.get(e.unit);
+            if (h) h.item = texts.spawn(`swarmed!  -${total}`, 0xf0e6c8, at.set(u.bug.x, u.bug.y + bugViews[e.unit].height + 1.8, u.bug.z), 1.8, 1.25, false);
+          }
+        } else showDamage(e.unit, e.amount, false);
         break;
       default:
         break;
@@ -2675,7 +2708,9 @@ function frame(now: number): void {
   // (an egg sac's brood, as it runs)
   broodRuns = broodLings.update(match, alpha, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   broodLings.aim(match, match.activeUnit.bug.alive && !inMenu && !menus.over ? bugViews[match.active].view.root.position : null, !notMine(), scaled, now, stage.camera.position);
-  if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = match.tick + Math.round(1.1 * TICK_RATE);
+  // (the brood done: its view holds on what came of it till the turn is over, then the next turn's view takes it)
+  if (broodUntil === Number.MAX_SAFE_INTEGER && !match.hatch) broodUntil = Number.MAX_SAFE_INTEGER - 1;
+  if (broodUntil === Number.MAX_SAFE_INTEGER - 1 && match.phase === 'aim') broodUntil = -1;
   // (a Silk Swing: its sight while it is aimed, its thread; on it, the spider hangs from it, back to where it holds)
   {
     const u = match.activeUnit;

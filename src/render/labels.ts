@@ -129,7 +129,8 @@ export class FloatingTexts {
 
   constructor(private readonly scene: THREE.Scene) {}
 
-  spawn(text: string, color: number, at: THREE.Vector3, life = 1, size = 1): void {
+  /** `stack`: false, it is put where asked even with others there (a number that takes another's place). Returns a handle for `drop`. */
+  spawn(text: string, color: number, at: THREE.Vector3, life = 1, size = 1, stack = true): object {
     const wide = Math.max(128, 24 + text.length * 27);
     const { sprite, ctx, texture } = textSprite(wide, 64);
     ctx.font = `800 44px ${FONT}`;
@@ -145,7 +146,7 @@ export class FloatingTexts {
     // (others just shown here: this one over them, so they do not lie on one another)
     const now = performance.now();
     let y0 = at.y;
-    for (const f of this.items) {
+    for (const f of stack ? this.items : []) {
       if (now - f.t0 > 700 * f.life) continue;
       const dx = f.sprite.position.x - at.x;
       const dz = f.sprite.position.z - at.z;
@@ -153,7 +154,15 @@ export class FloatingTexts {
     }
     sprite.position.y = y0;
     this.scene.add(sprite);
-    this.items.push({ sprite, texture, t0: now, life, y0 });
+    const item = { sprite, texture, t0: now, life, y0 };
+    this.items.push(item);
+    return item;
+  }
+
+  /** Away with one shown (a handle from `spawn`). */
+  drop(item: object | null | undefined): void {
+    const f = this.items.find((q) => q === item);
+    if (f) f.life = 0;
   }
 
   /** Away with those that are shown. */
