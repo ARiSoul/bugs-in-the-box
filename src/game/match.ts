@@ -284,6 +284,8 @@ export type MatchEvent =
   | { type: 'hum'; unit: number; x: number; y: number; z: number; reach: number; hit: number[] }
   /** Venom took this much from a unit as its turn started. */
   | { type: 'venom'; unit: number; amount: number }
+  /** A bug left dizzy by a hard blow (`on`), and when it has its head back (not `on`). */
+  | { type: 'dizzy'; unit: number; on: boolean }
   /** A scent is gone: its blow was struck, or its time ran out. */
   | { type: 'scentGone'; target: number; team: number; struck: boolean }
   /** Tags met on a bug: what came of it, in a word (a web burnt off it, its shelter burnt, a swarm slowed...). */
@@ -779,6 +781,8 @@ export class Match {
   private nextWireId = 0;
   /** Units a hunter's venom is in: for how many more of their turns, and whose. */
   readonly venoms: { unit: number; team: number; turns: number }[] = [];
+  /** Bugs a hard blow left dizzy: 0, for their next turn; more, the ticks of their turn they still turn left for right. */
+  readonly dizzy = new Map<number, number>();
   /** A hunter in its leap (null: none). */
   pouncing: { unit: number; target: number; ticks: number } | null = null;
   /** Cockroaches playing dead (unit ids), and whether each still has its first blow halved. */
@@ -1078,6 +1082,15 @@ export class Match {
       const fz = input.faceX !== 0 || input.faceZ !== 0 ? input.faceZ : b.hz;
       const sgn = fx * tun.ax + fz * tun.az >= 0 ? 1 : -1;
       input = { ...input, faceX: tun.ax * sgn, faceZ: tun.az * sgn, turn: 0, fire: false };
+    }
+    // (dizzy: its turn keys the wrong way round, for a while)
+    const daze = this.dizzy.get(unit.id) ?? 0;
+    if (daze > 0 && (this.phase === 'aim' || this.phase === 'flight')) {
+      if (daze === 1) {
+        this.dizzy.delete(unit.id);
+        this.events.push({ type: 'dizzy', unit: unit.id, on: false });
+      } else this.dizzy.set(unit.id, daze - 1);
+      input = { ...input, turn: input.turn === 0 ? 0 : (-input.turn as -1 | 1) };
     }
     const fireDown = input.fire && !this.fireWasDown;
     this.fireWasDown = input.fire;
@@ -3427,7 +3440,18 @@ export class Match {
   }
 
   /** The turn is over: the turntable turns first (if there is one and the match goes on), then the next team. */
+  /** Ticks of its turn a unit still turns left for right (0: none; a dizzy bug waiting for its turn counts as none). */
+  dizzyLeft(unit: number): number {
+    return this.dizzy.get(unit) ?? 0;
+  }
+
   private endTurn(): void {
+    // (what is left of a dizzy turn goes with it)
+    const was = this.units[this.active];
+    if ((this.dizzy.get(was.id) ?? 0) > 0) {
+      this.dizzy.delete(was.id);
+      this.events.push({ type: 'dizzy', unit: was.id, on: false });
+    }
     const tt = this.options.turntable;
     let alive = 0;
     for (let t = 0; t < this.teams.length; t++) if (this.teamHealth(t) > 0) alive++;
@@ -3619,6 +3643,8 @@ export class Match {
           if (box) this.events.push({ type: 'box', id: box.id });
         }
         this.events.push({ type: 'turn', unit: u.id });
+        // (dizzy from a blow before: its turn starts with left and right swapped)
+        if (this.dizzy.get(u.id) === 0) this.dizzy.set(u.id, Math.max(1, Math.round(this.tuning.get(RULE.dizzyTime) * TICK_RATE)));
         this.triggers.emit('turnStart', { turn: this.turnNumber, team: u.team, unit: u.id });
         this.load(u.team, this.tuning.get(RULE.skillTurn));
         return;
@@ -4296,6 +4322,12 @@ export class Match {
       if (u.cover) continue;
       const speed = this.tuning.get(RULE.knockback) * f * (Math.min(60, w.damage) / 45) * (hasPerk(u.cls, 'clinging') ? this.tuning.get(RULE.clinging) : 1) * (hasPerk(u.cls, 'heavy') ? this.tuning.get(RULE.heavy) : 1);
       b.push(kx * speed, ky * speed, kz * speed);
+      // (thrown hard: dizzy for its next turn)
+      const daze = this.tuning.get(RULE.dizzySpeed);
+      if (daze > 0 && speed >= daze && b.alive && !this.dizzy.has(u.id)) {
+        this.dizzy.set(u.id, 0);
+        this.events.push({ type: 'dizzy', unit: u.id, on: true });
+      }
     }
     if (w.arcs > 0) this.arc(x, y, z, w);
   }

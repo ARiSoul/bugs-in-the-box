@@ -187,7 +187,17 @@ export class Brain {
   ) {}
 
   /** What it does this tick (reused: read it, do not keep it). Call it only while it is its turn. */
+  /** What it does this tick; dizzy, it knows its turn keys are the wrong way round (and turns them back). */
   next(match: Match): Readonly<MatchInput> {
+    const o = this.tick(match);
+    if (match.dizzyLeft(match.activeUnit.id) <= 0) return o;
+    Object.assign(this.dazed, o);
+    this.dazed.turn = o.turn === 0 ? 0 : (-o.turn as -1 | 1);
+    return this.dazed;
+  }
+  private readonly dazed: MatchInput = { ...NO_INPUT };
+
+  private tick(match: Match): Readonly<MatchInput> {
     const o = this.out;
     o.move = o.turn = o.aim = 0;
     o.faceX = o.faceZ = 0;

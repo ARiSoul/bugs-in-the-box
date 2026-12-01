@@ -50,6 +50,8 @@ for (const q of PASSIVES) {
 export const RULE = {
   fallSafe: TUNING.define({ id: 'rules.fall.safe', group: 'Rules', label: 'Safe landing speed', unit: 'units/s', min: 5, max: 40, step: 0.5, value: 15, help: 'Landing faster than this hurts.' }),
   fallDamage: TUNING.define({ id: 'rules.fall.damage', group: 'Rules', label: 'Fall damage', unit: 'health per unit/s', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What each unit/s over the safe speed takes.' }),
+  dizzySpeed: TUNING.define({ id: 'rules.dizzySpeed', group: 'Rules', label: 'Dizzy: blow', unit: 'units/s', min: 0, max: 40, step: 0.5, value: 11, help: 'A blast that throws a bug this hard leaves it dizzy for its next turn (0: never).' }),
+  dizzyTime: TUNING.define({ id: 'rules.dizzyTime', group: 'Rules', label: 'Dizzy: time', unit: 's', min: 0, max: 15, step: 0.5, value: 5, help: 'How long, from the start of its next turn, a dizzy bug turns left for right.' }),
   knockback: TUNING.define({ id: 'rules.knockback', group: 'Rules', label: 'Knockback', unit: 'units/s', min: 0, max: 40, step: 0.5, value: 14, help: 'How hard a full blast throws a bug.' }),
   patch: TUNING.define({ id: 'rules.patch', group: 'Rules', label: 'Patch heals', unit: '× full health', min: 0, max: 1, step: 0.05, value: 0.35, help: 'What a patch from a box heals.' }),
   readTurn: TUNING.define({ id: 'rules.readTurn', group: 'Rules', label: 'Reading: a turn', unit: 's', min: 0, max: 120, step: 1, value: 20, help: 'On its own turn, the clock stands still this long while a player reads the inventory or the map.' }),

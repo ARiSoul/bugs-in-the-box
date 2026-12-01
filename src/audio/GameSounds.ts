@@ -356,6 +356,13 @@ export class GameSounds {
       case 'glide':
         if (e.on) engine.play('wings', { at: match.units[e.unit].bug, rate: 0.8, level: 0.8 });
         break;
+      case 'dizzy':
+        // (a cartoon bonk and a little whistle of birds; nothing when its head comes back)
+        if (e.on) {
+          engine.play('impact', { at: match.units[e.unit].bug, rate: 1.9, level: 0.5 });
+          engine.play('ring', { at: match.units[e.unit].bug, rate: 1.6, level: 0.35 });
+        }
+        break;
       case 'venom':
         engine.play('spit', { at: match.units[e.unit].bug, rate: 0.55, level: 0.7 });
         break;
