@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
+import type { ConfigStore } from './config';
 
 /** A player's account, as the server keeps it (never with its password). */
 export interface User {
@@ -12,6 +13,8 @@ export interface User {
   /** Its email (lowercase; none for one made by Discord), and whether its owner confirmed it (Discord's: yes). */
   readonly email: string | null;
   readonly confirmed: boolean;
+  /** An admin may change the server's settings (the back office). */
+  readonly admin: boolean;
 }
 
 /** What a player shows of themselves: the names they give their bugs, by species (in the order their team takes them). */
@@ -29,7 +32,9 @@ export type LinkKind = 'confirm' | 'reset';
  * keeps them in one file (Node's own SQLite); another store (PostgreSQL) can take its place without the rest changing.
  * Tokens (sessions, links) are kept only as their hashes: a copy of the file signs nobody in.
  */
-export interface Store {
+export interface Store extends ConfigStore {
+  /** Make an account an admin, or not (by its name). False: no such account. */
+  setAdmin(name: string, on: boolean): boolean;
   /** A new account (`pass`: its password's hash, none for one made by Discord). Null: the name, or the email, is taken. */
   createUser(name: string, email: string | null, pass: string | null, discord: string | null, now: number): User | null;
   /** An account by its name (any case), with its password's hash. */
@@ -82,6 +87,10 @@ export class SqliteStore implements Store {
         user INTEGER PRIMARY KEY REFERENCES users(id),
         json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS settings (
+        id TEXT PRIMARY KEY,
+        value REAL NOT NULL
+      );
       CREATE TABLE IF NOT EXISTS links (
         token TEXT PRIMARY KEY,
         user INTEGER NOT NULL REFERENCES users(id),
@@ -96,14 +105,30 @@ export class SqliteStore implements Store {
       this.db.exec('ALTER TABLE users ADD COLUMN email TEXT; ALTER TABLE users ADD COLUMN confirmed INTEGER NOT NULL DEFAULT 0;');
       this.db.exec('UPDATE users SET confirmed = 1 WHERE discord IS NOT NULL;');
     }
+    if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'admin')) this.db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;');
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email);');
+  }
+
+  setAdmin(name: string, on: boolean): boolean {
+    return Number(this.db.prepare('UPDATE users SET admin = ? WHERE name = ? COLLATE NOCASE').run(on ? 1 : 0, name).changes) > 0;
+  }
+
+  configValues(): Record<string, number> {
+    const out: Record<string, number> = {};
+    for (const r of this.db.prepare('SELECT id, value FROM settings').all() as { id: string; value: number }[]) out[r.id] = Number(r.value);
+    return out;
+  }
+
+  setConfigValue(id: string, value: number | null): void {
+    if (value === null) this.db.prepare('DELETE FROM settings WHERE id = ?').run(id);
+    else this.db.prepare('INSERT INTO settings (id, value) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET value = excluded.value').run(id, value);
   }
 
   createUser(name: string, email: string | null, pass: string | null, discord: string | null, now: number): User | null {
     if (this.userByName(name) || (email && this.userByEmail(email))) return null;
     const confirmed = discord !== null;
     const r = this.db.prepare('INSERT INTO users (name, email, pass, discord, created, confirmed) VALUES (?, ?, ?, ?, ?, ?)').run(name, email, pass, discord, now, confirmed ? 1 : 0);
-    return { id: Number(r.lastInsertRowid), name, created: now, discord, email, confirmed };
+    return { id: Number(r.lastInsertRowid), name, created: now, discord, email, confirmed, admin: false };
   }
 
   userByName(name: string): (User & { pass: string | null }) | null {
@@ -188,7 +213,7 @@ export class SqliteStore implements Store {
   }
 }
 
-const COLS = 'id, name, pass, discord, created, email, confirmed';
+const COLS = 'id, name, pass, discord, created, email, confirmed, admin';
 interface Row {
   id: number;
   name: string;
@@ -197,5 +222,6 @@ interface Row {
   created: number;
   email: string | null;
   confirmed: number;
+  admin: number;
 }
-const user = (r: Row): User => ({ id: Number(r.id), name: r.name, created: Number(r.created), discord: r.discord ?? null, email: r.email ?? null, confirmed: Number(r.confirmed) === 1 });
+const user = (r: Row): User => ({ id: Number(r.id), name: r.name, created: Number(r.created), discord: r.discord ?? null, email: r.email ?? null, confirmed: Number(r.confirmed) === 1, admin: Number(r.admin) === 1 });

@@ -22,6 +22,8 @@ const lobby = new Lobby();
 const dbPath = process.env.DB ?? 'server/data/bugs.db';
 if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
 const store = new SqliteStore(dbPath);
+// (the accounts named in `ADMINS`, by commas, are admins: they may change the server's settings)
+for (const name of (process.env.ADMINS ?? '').split(',').map((n) => n.trim()).filter(Boolean)) if (!store.setAdmin(name, true)) console.warn(`[admin] no account named ${name} yet`);
 const discord = process.env.DISCORD_ID && process.env.DISCORD_SECRET && process.env.DISCORD_CALLBACK ? { id: process.env.DISCORD_ID, secret: process.env.DISCORD_SECRET, callback: process.env.DISCORD_CALLBACK } : null;
 // (emails by Resend, with `RESEND_API_KEY` and `MAIL_FROM`; else in this log; links back only to `GAME_ORIGINS`, by commas)
 const mailer = process.env.RESEND_API_KEY && process.env.MAIL_FROM ? new ResendMailer(process.env.RESEND_API_KEY, process.env.MAIL_FROM) : undefined;

@@ -2,6 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
+import { Config } from './config';
 import { LogMailer, mailOf, type Mailer } from './mail';
 import type { Store, User } from './store';
 
@@ -62,6 +63,7 @@ export interface ApiOptions {
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
  *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
+ * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
  * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
  *   `GET /api/info`: `{ discord }`, whether this server signs in with Discord.
  * The emails' links go to the game (`back#confirm=…`, `back#reset=…`), which sends their token here: a link opened by a
@@ -80,6 +82,8 @@ export class Api {
   private readonly origins: readonly string[];
   private readonly clock: () => number;
   private readonly fetcher: typeof fetch;
+  /** The server's settings (the rankings' numbers), changed by an admin. */
+  readonly config: Config;
 
   constructor(
     private readonly store: Store,
@@ -90,6 +94,7 @@ export class Api {
     this.origins = o.origins ?? [];
     this.clock = o.clock ?? (() => Date.now());
     this.fetcher = o.fetcher ?? fetch;
+    this.config = new Config(store);
   }
 
   /** Whether this request is the API's: then it answers it. */
@@ -169,6 +174,17 @@ export class Api {
       this.again.set(user.id, this.clock());
       await this.sendConfirm(user, back);
       return send(res, 200, { ok: true });
+    }
+    // (the back office: the server's settings, an admin's only)
+    if (url.pathname === '/api/admin/config') {
+      if (!user.admin) return send(res, 403, { error: 'for admins' });
+      if (req.method === 'GET') return send(res, 200, { settings: this.config.all() });
+      if (req.method === 'PUT') {
+        const body = (await readBody(req)) ?? {};
+        const value = body.value === null ? null : typeof body.value === 'number' ? body.value : Number.NaN;
+        const why = this.config.set(typeof body.id === 'string' ? body.id : '', value);
+        return why ? send(res, 400, { error: why }) : send(res, 200, { settings: this.config.all() });
+      }
     }
     if (route === 'PUT /api/profile') {
       const body = await readBody(req);
@@ -289,7 +305,7 @@ const linkTo = (back: string, kind: 'confirm' | 'reset', token: string): string 
 };
 
 /** What an account's owner sees of it. */
-const ownUser = (u: User): { id: number; name: string; discord: boolean; email: string | null; confirmed: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null, email: u.email, confirmed: u.confirmed });
+const ownUser = (u: User): { id: number; name: string; discord: boolean; email: string | null; confirmed: boolean; admin: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null, email: u.email, confirmed: u.confirmed, admin: u.admin });
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {
