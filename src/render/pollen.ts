@@ -95,12 +95,15 @@ export class PollenView {
       for (let i = 0; i < SPRAY; i++) {
         const side = ((i * 0.618) % 1) * 2 - 1;
         const up = ((i * 0.381) % 1) * 2 - 1;
-        const go = (6 + 4 * ((i * 0.7) % 1)) * (1 - Math.exp(-a * 6)) / 6;
+        // (most slow, near the nose; a few thrown far)
+        const r = (i * 0.7) % 1;
+        const go = (1.5 + 8.5 * r * r) * (1 - Math.exp(-a * 6)) / 6;
         const sx = -s.fz * side * 0.5;
         const sz = s.fx * side * 0.5;
         this.p.set(s.at.x + (s.fx + sx) * go * 3, s.at.y + up * go * 0.8 - a * a * 2, s.at.z + (s.fz + sz) * go * 3);
         // (fine specks, from the face out in a cone, falling and gone in 0.4 s)
-        const k = 0.9 * (1 - a / SPRAY_LIFE);
+        // (a burst at the face first: a few of them big)
+        const k = 0.9 * (1 - a / SPRAY_LIFE) * (a < 0.1 && i % 4 === 0 ? 2.6 : 1);
         this.m.makeScale(k, k, k).setPosition(this.p);
         this.motes.setMatrixAt(n++, this.m);
       }

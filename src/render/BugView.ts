@@ -128,8 +128,10 @@ export class BugView {
   paddle = 0;
   /** A sneeze (render only): drawn back as it comes (`rear`), then snapped forward (0..1). */
   nod = 0;
-  /** Landed hard after a balloon popped (0..1): squashed flat a moment. */
+  /** Landed hard after a balloon popped (0..1): squashed flat a moment. Hanging after the pop (0..1): it looks down. */
   squash = 0;
+  peer = 0;
+  private peered = false;
   knit = 0;
   private knitT = 0;
   private fronts: Leg[] | null = null;
@@ -424,8 +426,15 @@ export class BugView {
     const t = performance.now() / 1000;
     if (this.wobble <= 0.001 && this.wobbled) this.head.rotation.z = 0;
     this.wobbled = this.wobble > 0.001;
-    if (this.paddle > 0.001) this.root.rotateY(t * 0.8 * this.paddle);
-    if (this.nod > 0.001) this.root.rotateX(0.9 * this.nod);
+    if (this.paddle > 0.001) {
+      this.root.rotateY(t * 0.8 * this.paddle);
+      // (it sways on the string)
+      this.root.position.addScaledVector(this.side, 0.3 * this.paddle * Math.sin(t * 1.7));
+    }
+    if (this.peer > 0.001) this.head.rotation.x = 0.5 * this.peer;
+    else if (this.peered) this.head.rotation.x = 0;
+    this.peered = this.peer > 0.001;
+    if (this.nod > 0.001) this.root.rotateX(0.9 * Math.min(1, this.nod));
     if (this.wobble > 0.001) {
       this.root.rotateZ(0.36 * this.wobble * Math.sin(t * 3.1));
       this.root.rotateX(0.2 * this.wobble * Math.cos(t * 3.1));

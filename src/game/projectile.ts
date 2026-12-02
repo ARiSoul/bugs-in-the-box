@@ -57,6 +57,9 @@ export class Projectile {
   steer = 0;
   /** Bugs it passes through without bursting (a rolling sac: its own side). */
   friends: readonly Bug[] = [];
+  /** A sneeze's dribble: ticks it sits where it comes down, fizzing, before it goes off (0: at once); whether it sits now. */
+  sputter = 0;
+  sitting = false;
 
   constructor(
     readonly id: number,
@@ -77,6 +80,7 @@ export class Projectile {
     this.resting = false;
     this.rolled = 0;
     this.rolling = false;
+    this.sitting = false;
     return this;
   }
 
@@ -93,6 +97,7 @@ export class Projectile {
     this.age++;
     if (w.kind === 'sac') return this.roll(field, bugs, strictBounds);
     if (w.kind === 'grenade' && this.age >= w.fuseTicks) return 'explode';
+    if (this.sitting) return --this.sputter <= 0 ? 'explode' : 'fly';
 
     this.vx += windX * w.windFactor * DT;
     this.vy -= this.physics.gravity * w.gravityFactor * DT;
@@ -109,7 +114,16 @@ export class Projectile {
       this.y += dy / steps;
       this.z += dz / steps;
       if (w.kind !== 'grenade') {
-        if (field.sample(this.x, this.y, this.z) < PROJECTILE_RADIUS) return 'explode';
+        if (field.sample(this.x, this.y, this.z) < PROJECTILE_RADIUS) {
+          if (this.sputter <= 0) return 'explode';
+          // (a dribble: it sits where it came down, a moment)
+          this.x -= dx / steps;
+          this.y -= dy / steps;
+          this.z -= dz / steps;
+          this.vx = this.vy = this.vz = 0;
+          this.sitting = true;
+          return 'fly';
+        }
         if (this.touched(bugs) !== null) return 'explode';
       } else if (this.bounceOffTerrain(field)) {
         break; // velocity changed: finish this tick from the bounce point

@@ -96,4 +96,18 @@ describe('Pollen Puff', () => {
     };
     expect(trace()).toEqual(trace());
   });
+
+  it("a sneeze's dribble sits where it comes down a moment, then goes off", () => {
+    const t = world(4, 2, 2, (_i, j) => j - 10);
+    const p = new Projectile(1, SOLDER_BLOB, null).launch(30, 12, 30, 0, -4, 0);
+    p.sputter = 24;
+    let n = 0;
+    let r = 'fly';
+    for (; n < 200 && r === 'fly'; n++) r = p.step(t, 0, 0, []);
+    expect(r).toBe('explode');
+    expect(p.sitting).toBe(true);
+    // (it came down within a few ticks, then sat its 24)
+    expect(n).toBeGreaterThan(24);
+    expect(n).toBeLessThan(24 + 40);
+  });
 });

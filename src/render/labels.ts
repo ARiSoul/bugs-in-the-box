@@ -121,6 +121,14 @@ interface Floating {
   /** How long it lasts, times the usual. */
   life: number;
   y0: number;
+  /** Where it was put across, its size as made; whether it shakes as it comes. */
+  x0: number;
+  z0: number;
+  sx: number;
+  sy: number;
+  shake: boolean;
+  /** It sinks as it goes, instead of rising (a flop). */
+  sink: boolean;
 }
 
 /** "-23" numbers that rise and fade where a bug got hurt. */
@@ -130,7 +138,7 @@ export class FloatingTexts {
   constructor(private readonly scene: THREE.Scene) {}
 
   /** `stack`: false, it is put where asked even with others there (a number that takes another's place). Returns a handle for `drop`. */
-  spawn(text: string, color: number, at: THREE.Vector3, life = 1, size = 1, stack = true): object {
+  spawn(text: string, color: number, at: THREE.Vector3, life = 1, size = 1, stack = true, shake = false, sink = false): object {
     const wide = Math.max(128, 24 + text.length * 27);
     const { sprite, ctx, texture } = textSprite(wide, 64);
     ctx.font = `800 44px ${FONT}`;
@@ -154,7 +162,7 @@ export class FloatingTexts {
     }
     sprite.position.y = y0;
     this.scene.add(sprite);
-    const item = { sprite, texture, t0: now, life, y0 };
+    const item = { sprite, texture, t0: now, life, y0, x0: at.x, z0: at.z, sx: sprite.scale.x, sy: sprite.scale.y, shake, sink };
     this.items.push(item);
     return item;
   }
@@ -163,6 +171,16 @@ export class FloatingTexts {
   drop(item: object | null | undefined): void {
     const f = this.items.find((q) => q === item);
     if (f) f.life = 0;
+  }
+
+  /** One shown (a handle from `spawn`) put at `at`, as if made there: it goes on rising from it. */
+  move(item: object | null | undefined, at: THREE.Vector3): void {
+    const f = this.items.find((q) => q === item);
+    if (!f) return;
+    f.x0 = at.x;
+    f.z0 = at.z;
+    f.y0 = at.y;
+    f.sprite.position.set(at.x, at.y, at.z);
   }
 
   /** Away with those that are shown. */
@@ -206,7 +224,17 @@ export class FloatingTexts {
         this.items.splice(i, 1);
         continue;
       }
-      f.sprite.position.y = f.y0 + k * 2;
+      f.sprite.position.y = f.sink ? f.y0 - k * 0.8 : f.y0 + k * 2;
+      // (it pops in, half as big again, and settles to its size; a shaking one jitters a moment)
+      const age = now - f.t0;
+      const pop = age < 160 ? 1 + 0.5 * (1 - age / 160) : 1;
+      f.sprite.scale.set(f.sx * pop, f.sy * pop, 1);
+      if (f.shake && age < 450) {
+        const j = 0.18 * (1 - age / 450);
+        f.sprite.position.x = f.x0 + j * Math.sin(age * 0.11);
+        f.sprite.position.z = f.z0 + j * Math.cos(age * 0.13);
+        f.sprite.position.y += j * Math.sin(age * 0.17);
+      }
       f.sprite.material.opacity = k < 0.6 ? 1 : 1 - (k - 0.6) / 0.4;
     }
   }

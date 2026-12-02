@@ -256,9 +256,20 @@ export class GaleView {
     this.puffs.push({ points, vel, t0: performance.now() });
   }
 
+  /** Samples of what is made later, for the warm-up: a ring of dust and one of air. */
+  warmables(): THREE.Object3D[] {
+    const out: THREE.Object3D[] = [];
+    for (const air of [false, true]) {
+      const m = new THREE.Mesh(new THREE.RingGeometry(0.95, 1.05, 48), new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0, blending: air ? THREE.AdditiveBlending : THREE.NormalBlending, depthWrite: false, side: THREE.DoubleSide }));
+      m.renderOrder = 5;
+      out.push(m);
+    }
+    return out;
+  }
+
   /** Where a bug a gale threw lands: a small ring of dust. */
-  land(at: THREE.Vector3): void {
-    this.ring(at, 5, 0.2, 0.5, 0, 0x9a948a);
+  land(at: THREE.Vector3, color = 0x9a948a): void {
+    this.ring(at, 5, 0.2, 0.5, 0, color);
   }
 
   /** A ring of air (or dust) on the ground at `at`: 1 across, out to `to` times that in `time` s, `delay` ms from now. */

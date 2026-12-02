@@ -287,8 +287,9 @@ export type MatchEvent =
   /** A puff of pollen burst at (x, y, z): the bugs in its cloud. A bug sneezes (and lost the charge it had: `lost`). */
   | { type: 'pollen'; x: number; y: number; z: number; units: number[] }
   | { type: 'sneeze'; unit: number; lost: boolean }
-  /** A decoy box put down. */
+  /** A decoy box put down. A decoy's glove (`glove`) or bite comes at whoever opened it, after its peek. */
   | { type: 'decoyPut'; unit: number; id: number; x: number; y: number; z: number }
+  | { type: 'gotcha'; unit: number; glove: boolean }
   /** A balloon tied to a bug (`on`; `unit` -1: it missed), or popped (not `on`), where it was. */
   | { type: 'balloon'; unit: number; on: boolean; x: number; y: number; z: number }
   /** A bug left dizzy by a hard blow (`on`), and when it has its head back (not `on`). */
@@ -665,17 +666,21 @@ const LING_STUCK = 30;
 const LING_SCATTER = 48;
 /** A decoy: how often it is the glove (else a bite), how hard the glove throws, what the bite takes. */
 const GLOVE_ODDS = 0.7;
-const GLOVE_THROW = 22;
+const GLOVE_THROW = 26;
+/** Ticks an opened decoy keeps whoever opened it peeking in, before what is in it comes out. */
+export const DECOY_PEEK = 21;
 const DECOY_BITE = 16;
 /** Pollen: the first sneeze comes this many ticks into its turn at least, then one every so many at least, give or take. */
 const SNEEZE_FIRST = 90;
 const SNEEZE_GAP = 150;
 const SNEEZE_SPREAD = 360;
+/** Ticks a sneeze's dribble sits where it lands before it goes off. */
+const DRIBBLE_SIT = 24;
 /** A balloon over a bug's head: how high over it, how big (what pops it reaches it from this much further). */
 export const BALLOON_UP = 2.4;
 const BALLOON_SIZE = 1;
 /** Ticks a bug hangs in the air when its balloon pops, before it falls. */
-const POP_HANG = 22;
+const POP_HANG = 36;
 /** How much of the wind carries a bug under a balloon. */
 const BALLOON_WIND = 0.35;
 const crawlN = new Float64Array(3);
@@ -811,6 +816,8 @@ export class Match {
   readonly balloons = new Map<number, number>();
   /** Bugs a hard blow left dizzy: 0, for their next turn; more, the ticks of their turn they still turn left for right. */
   readonly dizzy = new Map<number, number>();
+  /** Decoys opened, whoever opened each held peeking in: ticks left, the box's place, glove or bite. */
+  private readonly peeks: { unit: number; x: number; z: number; ticks: number; glove: boolean }[] = [];
   /** A hunter in its leap (null: none). */
   pouncing: { unit: number; target: number; ticks: number } | null = null;
   /** Cockroaches playing dead (unit ids), and whether each still has its first blow halved. */
@@ -1207,7 +1214,9 @@ export class Match {
         b.vx += this.windX * BALLOON_WIND * DT;
         b.vz += this.windZ * BALLOON_WIND * DT;
       }
-      b.step(this.field, u === unit ? move : IDLE);
+      const peeking = this.peeks.length > 0 && this.peeks.some((p) => p.unit === u.id);
+      if (peeking && b.grounded) b.vx = b.vz = 0;
+      b.step(this.field, u === unit && !peeking ? move : IDLE);
       if (!b.alive && this.balloons.has(u.id)) this.pop(u);
       if (b.justLanded && this.soft.delete(u.id)) {
         // (it meant to)
@@ -1710,13 +1719,17 @@ export class Match {
   private sneeze(u: Unit): void {
     const b = u.bug;
     const s = this.tuning.get(RULE.sneeze);
-    b.push(-b.fx * s, s * 0.55, -b.fz * s);
+    b.push(-b.fx * s, s * 0.8, -b.fz * s);
     const lost = this.charging;
     this.events.push({ type: 'sneeze', unit: u.id, lost });
     // (charging a shot: it goes off with the sneeze, the weakest it can be: a dribble)
     if (lost && this.phase === 'aim' && this.currentWeapon.maxSpeed > 0) {
       this.power = 0;
+      const n = this.projectiles.length;
       this.fire(u, this.currentWeapon);
+      // (a shot that goes off where it lands sits there a moment first: "pfft...")
+      const p = this.projectiles.length > n ? this.projectiles[this.projectiles.length - 1] : null;
+      if (p && p.weapon.kind !== 'grenade' && p.weapon.kind !== 'sac') p.sputter = DRIBBLE_SIT;
     } else {
       this.charging = false;
       this.power = 0;
@@ -3277,24 +3290,39 @@ export class Match {
 
   /** An enemy opened a decoy: a boxing glove on a spring (thrown, hurt a little, dizzy), or a cockroach that bites. */
   private gotcha(u: Unit, it: Item): number {
-    const b = u.bug;
-    let dx = b.x - it.x;
-    let dz = b.z - it.z;
-    const l = Math.sqrt(dx * dx + dz * dz);
-    dx = l > 1e-6 ? dx / l : -b.fx;
-    dz = l > 1e-6 ? dz / l : -b.fz;
-    if (this.luck() < GLOVE_ODDS) {
-      this.struck(u, Math.round(DECOY_BOX.damage * this.hard), ['blast']);
-      b.push(dx * GLOVE_THROW, GLOVE_THROW * 0.7, dz * GLOVE_THROW);
-      if (b.alive && !this.dizzy.has(u.id)) {
-        this.dizzy.set(u.id, 0);
-        this.events.push({ type: 'dizzy', unit: u.id, on: true });
+    // (it peeks in first, held still: then what is in it comes out)
+    const glove = this.luck() < GLOVE_ODDS;
+    this.peeks.push({ unit: u.id, x: it.x, z: it.z, ticks: DECOY_PEEK, glove });
+    return glove ? 1 : 2;
+  }
+
+  /** The decoys being peeked into: what is in each comes out when its peek is over. */
+  private peekTick(): void {
+    for (let i = this.peeks.length - 1; i >= 0; i--) {
+      const p = this.peeks[i];
+      if (--p.ticks > 0) continue;
+      this.peeks.splice(i, 1);
+      const u = this.units[p.unit];
+      const b = u.bug;
+      if (!b.alive) continue;
+      let dx = b.x - p.x;
+      let dz = b.z - p.z;
+      const l = Math.sqrt(dx * dx + dz * dz);
+      dx = l > 1e-6 ? dx / l : -b.fx;
+      dz = l > 1e-6 ? dz / l : -b.fz;
+      this.events.push({ type: 'gotcha', unit: u.id, glove: p.glove });
+      if (p.glove) {
+        this.struck(u, Math.round(DECOY_BOX.damage * this.hard), ['blast']);
+        b.push(dx * GLOVE_THROW, GLOVE_THROW * 0.7, dz * GLOVE_THROW);
+        if (b.alive && !this.dizzy.has(u.id)) {
+          this.dizzy.set(u.id, 0);
+          this.events.push({ type: 'dizzy', unit: u.id, on: true });
+        }
+      } else {
+        this.struck(u, Math.round(DECOY_BITE * this.hard), ['alive']);
+        b.push(dx * 4, 3, dz * 4);
       }
-      return 1;
     }
-    this.struck(u, Math.round(DECOY_BITE * this.hard), ['alive']);
-    b.push(dx * 4, 3, dz * 4);
-    return 2;
   }
 
   private share(u: Unit, w: Weapon): void {
@@ -3576,7 +3604,7 @@ export class Match {
       return;
     }
     this.settleTicks++;
-    let still = this.projectiles.length === 0;
+    let still = this.projectiles.length === 0 && this.peeks.length === 0;
     for (const b of this.bugs) if (!b.settled) still = false;
     this.stillTicks = still ? this.stillTicks + 1 : 0;
     if ((this.stillTicks < SETTLE_HOLD_TICKS || this.lookTicks > 0) && this.settleTicks < SETTLE_MAX_TICKS) return;
@@ -4545,6 +4573,7 @@ export class Match {
 
   /** The boxes move on; a bug that touches one opens it. */
   private boxes(): void {
+    if (this.peeks.length > 0) this.peekTick();
     this.items.step(this.tick);
     if (this.items.list.length === 0) return;
     for (const u of this.units) {

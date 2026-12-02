@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { Match, NO_INPUT, type MatchEvent, type MatchInput } from '../src/game/match';
+import { DECOY_PEEK, Match, NO_INPUT, type MatchEvent, type MatchInput } from '../src/game/match';
 import { ANT, SPIDER } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
 import { BALLOON, DECOY_BOX, POLLEN_PUFF, WEAPONS } from '../src/game/weapons';
@@ -65,6 +65,14 @@ describe('Decoy Box', () => {
       const e = run(m, 3);
       const [o] = of(e, 'open');
       expect(o?.kind).toBe('decoy');
+      // (it peeks in first, held where it is, unhurt; then what is in it comes out)
+      const x0 = ant.bug.x;
+      const peek = run(m, DECOY_PEEK - 4);
+      expect(of(peek, 'gotcha')).toHaveLength(0);
+      expect(ant.bug.health).toBe(100);
+      expect(Math.abs(ant.bug.x - x0)).toBeLessThan(0.2);
+      const [g] = of(run(m, 6), 'gotcha');
+      expect(g?.glove).toBe(o.gain === 1);
       expect(ant.bug.health).toBeLessThan(100);
       if (o.gain === 1) expect(m.dizzy.has(ant.id)).toBe(true);
       seen.add(o.gain);

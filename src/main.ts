@@ -10,7 +10,7 @@ import { PerfLog } from './debug/perf';
 import { viewsFor, type ScenarioViews } from './debug/views';
 import { Brain, SKILLS } from './game/brain';
 import { DT, GRAVITY, KILL_Y, TICK_RATE } from './game/bug';
-import { CHARGE_TICKS, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, swingHarm, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
+import { CHARGE_TICKS, DECOY_PEEK, galeDirection, GALE_SPEED, LIFT_HIGH, marked, Match, NO_INPUT, SKILL_FULL, swingHarm, type MatchEvent, type MatchInput, type TeamSpec } from './game/match';
 import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from './game/species';
 import { ALARM, SOLDER_BLOB, WEAPONS } from './game/weapons';
 import { Controls, keepKeysIn } from './input/controls';
@@ -277,13 +277,30 @@ const balloons = new Balloons(stage.scene);
 const pollen = new PollenView(stage.scene);
 /** A decoy box opened: the glove on its spring. */
 const gotcha = new Gotcha(stage.scene);
-/** When a decoy was last opened (ms), and when a dizzy bug was last told its keys were the wrong way (ms); words said before a sneeze. */
-let gotchaAt = -1e9;
+/** What is to be done a moment later, by the frames' clock (ms; it runs with the match, paused or played by hand). */
+const later: { at: number; run: () => void }[] = [];
+/** A dizzy bug whose turn it is, to be told its keys are swapped once the view has come to it (-1: none); since when (ms). */
+let swapSay = -1;
+/** Dizzy bugs already shown which key they pressed and where they went (once a dizzy turn). */
+const wrongShown = new Set<number>();
+let swapFrom = 0;
+/** Whether the view has come to a bug: near it, and it is near the middle of the picture. */
+function swapInView(unit: number): boolean {
+  const p = bugViews[unit].view.root.position;
+  if (stage.camera.position.distanceTo(p) > 22) return false;
+  const q = at3.copy(p).project(stage.camera);
+  return q.z < 1 && Math.abs(q.x) < 0.45 && Math.abs(q.y) < 0.45;
+}
+function soon(ms: number, run: () => void): void {
+  later.push({ at: lastFrame + ms, run });
+}
+/** When a dizzy bug was last told its keys were the wrong way (ms); words said before a sneeze. */
 let wrongWayAt = -1e9;
 const sneezeSaid = new Map<number, number>();
 /** The word shown before a bug's sneeze (replaced by the next, so they do not pile up), and bugs whose balloon popped (ms). */
 const sneezeWord = new Map<number, object>();
 const poppedAt = new Map<number, number>();
+const ohWord = new Map<number, object>();
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
@@ -583,15 +600,30 @@ let gagUntil = 0;
 const gagEye = new THREE.Vector3();
 const GAG_BACK = 9;
 /** The view goes to `unit` for `ms`, to see what a gag does to it. */
-function gagLook(unit: number, ms: number, cut = false, side = 0): void {
+function gagLook(unit: number, ms: number, cut = false, side = 0, rise = 0, steady = false): void {
   if (debugCamera || menus.setup) return;
+  gagSteady = steady;
+  gagYawSet = false;
   gagUnit = unit;
   gagUntil = lastFrame + ms;
+  gagRise = rise;
+  gagFrom = lastFrame;
   gagCut = cut;
   gagSide = side;
 }
 /** How far round from behind the bug the gag view stands (radians): from its side, for a sneeze. */
 let gagSide = 0;
+/** How far over the bug the gag view looks at first (a balloon's pop, over its head), easing down to it; since when (ms). */
+let gagRise = 0;
+/** A steady gag view: further up, kept where it first stood round the bug (a dizzy bug's turn, turned the wrong way). */
+let gagSteady = false;
+let gagYaw = 0;
+let gagYawSet = false;
+let gagFrom = 0;
+/** How high over the bug the gag view stands, tried in turn: a sneeze's, the others'. */
+const GAG_LOW = [2.4, 3.6, 5.5, 8];
+const GAG_UP = [4.5, 7, 10];
+const GAG_STEADY = [6.5, 8.5, 11];
 /** The next gag view starts at once, not by a glide (the moment would be gone before it got there). */
 let gagCut = false;
 /** Whether a gag has the view now. */
@@ -640,7 +672,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables(), ...gales.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -987,8 +1019,13 @@ function newTeams(s: number, turns = 0): void {
 
 /** Damage a special attack did, to show when its flash is over. */
 const heldDamage: { unit: number; amount: number }[] = [];
-function showDamage(unit: number, amount: number, long: boolean, over = false): void {
+function showDamage(unit: number, amount: number, long: boolean, over = false, low = false): object | null {
   const u = match.units[unit];
+  // (the glove's bug: shown as it lands)
+  if (gloved.has(unit)) {
+    gloveHurt.set(unit, (gloveHurt.get(unit) ?? 0) + amount);
+    return null;
+  }
   const stung = flock.camera.active;
   if (stung) texts.clear();
   // (beside it: over it is the one that stung it)
@@ -997,23 +1034,36 @@ function showDamage(unit: number, amount: number, long: boolean, over = false): 
   // (not up in the HUD's band at the top: then beside its name instead)
   // (beside its name it goes sooner, before it rises past it)
   // (`over`: always over it, its bites one over the other)
-  const beside = !stung && !over && at3.copy(at).project(stage.camera).y > 0.6;
+  // (a decoy's glove: on the bug it threw, which the view is going to)
+  // (a balloon's bug, landed, the view near: beside it, low, by its "splat!")
+  if (poppedAt.has(unit) || low) {
+    at2.set(1.2, 0, 0).applyQuaternion(stage.camera.quaternion);
+    at.set(u.bug.x, u.bug.y + (low ? bugViews[unit].height + 0.6 : 1.1), u.bug.z).add(at2);
+  }
+  const beside = !stung && !over && !gloved.has(unit) && !poppedAt.has(unit) && at3.copy(at).project(stage.camera).y > 0.6;
   if (beside) {
     at2.set(unit % 2 ? 3.6 : -3.6, 0, 0).applyQuaternion(stage.camera.quaternion);
     at.set(u.bug.x, u.bug.y + bugViews[unit].height - 0.2, u.bug.z).add(at2);
   }
-  texts.spawn(`-${amount}`, stung ? 0xffc83a : match.teams[u.team].color, at, beside ? 1.2 : long && !stung ? 2.6 : 1.1, stung ? 1.8 : 1);
+  return texts.spawn(`-${amount}`, stung ? 0xffc83a : match.teams[u.team].color, at, beside ? 1.2 : long && !stung ? 2.6 : 1.1, stung ? 1.8 : 1);
 }
 
 /** A word over a bug (what was done to it): over it, or, up in the HUD's band, beside its name (the side its damage is not). */
-function wordOver(unit: number, word: string, color: number): void {
+function wordOver(unit: number, word: string, color: number): object {
   const u = match.units[unit];
   at.set(u.bug.x, u.bug.y + bugViews[unit].height + 2.2, u.bug.z);
   if (at3.copy(at).project(stage.camera).y > 0.6) {
     at2.set(unit % 2 ? -3.8 : 3.8, 0, 0).applyQuaternion(stage.camera.quaternion);
     at.set(u.bug.x, u.bug.y + bugViews[unit].height + 0.4, u.bug.z).add(at2);
   }
-  texts.spawn(word, color, at, 1.2);
+  return texts.spawn(word, color, at, 1.2);
+}
+/** Words of the gags shown now: gone when the turn changes, so they never lie over the next turn's. */
+const gagWords: object[] = [];
+function gagWord(w: object): object {
+  gagWords.push(w);
+  if (gagWords.length > 16) gagWords.shift();
+  return w;
 }
 
 /** The sight of a special attack: where its dart points, and how far the string is drawn. */
@@ -1078,17 +1128,26 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'open': {
         const look = ITEM_LOOKS[e.kind];
         const what = e.kept ? `${look.name} kept` : e.kind === 'patch' ? `+${e.gain}` : look.name;
-        // (a decoy's word high over the box, clear of what the bug it threw says)
-        texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + (e.kind === 'decoy' ? 3.6 : 2.2), e.z), 1.5, e.kind === 'decoy' ? 1.5 : 1);
+        // (a decoy's word comes when what is in it comes out)
+        if (e.kind !== 'decoy') texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + 2.2, e.z), 1.5, 1);
         hud.found(match, e.unit, e.kind, look, e.kept);
         if (e.kind === 'dud') break;
         // (a decoy: the glove at whoever opened it, or a cockroach's bite)
         if (e.kind === 'decoy') {
-          gotchaAt = lastFrame;
-          gagLook(e.unit, 1800);
-          if (e.gain === 1) gotcha.open(at.set(e.x, e.y, e.z), bugViews[e.unit].view.root.position, lastFrame);
-          else wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
-          shake = Math.max(shake, 0.15);
+          // (it peeks in first: "?"; then the glove, or the bite)
+          decoyAt.set(e.x, e.y, e.z);
+          decoyBy = e.unit;
+          decoyOpened = lastFrame;
+          // (at once: the peek is short)
+          gagLook(e.unit, 3000, true);
+          gotcha.open(decoyAt, bugViews[e.unit].view.root.position, lastFrame, e.gain === 1);
+          // (a frame later, once the view is on it: a word is kept on the screen by the view it is put in)
+          const who = e.unit;
+          soon(1, () => {
+            const u = match.units[who].bug;
+            at2.set(1.3, 0, 0).applyQuaternion(stage.camera.quaternion);
+            gagWord(texts.spawn('?', 0xf2f2ee, at.set(u.x, u.y + bugViews[who].height + 0.4, u.z).add(at2), 0.5, 2, false));
+          });
           break;
         }
         flashes.spawn(at.set(e.x, e.y, e.z), 0.9);
@@ -1210,10 +1269,16 @@ function handleEvents(events: readonly MatchEvent[]): void {
         for (let k = 0; k <= 4; k++) ground.dropLoose(e.x1 + ((e.x2 - e.x1) * k) / 4, e.y1 + ((e.y2 - e.y1) * k) / 4, e.z1 + ((e.z2 - e.z1) * k) / 4, e.radius + 2);
         break;
       case 'turn':
+        for (const w of gagWords) texts.drop(w);
+        gagWords.length = 0;
         // (dizzy from a blow before: said, so the player knows why its keys turn it the wrong way)
+        // (once the view is on it: big, over it, a moment)
         if (match.dizzyLeft(e.unit) > 0) {
-          const q = match.units[e.unit].bug;
-          texts.spawn('dizzy: keys swapped!', 0xffe14a, at.set(q.x, q.y + bugViews[e.unit].height + 2.6, q.z), 1.8, 1.5, false);
+          wrongShown.delete(e.unit);
+          swapSay = e.unit;
+          swapFrom = lastFrame;
+          // (a still view on it, in open air: it turns the wrong way against a world that keeps still)
+          gagLook(e.unit, 2600, false, 0, 0, true);
         }
         aimUsed = false;
         chasePending = true;
@@ -1439,14 +1504,25 @@ function handleEvents(events: readonly MatchEvent[]): void {
         wordOver(e.target, 'pounced!', 0xc890ff);
         shake = Math.max(shake, 0.3);
         break;
+      case 'gotcha': {
+        // ("Gotcha!" over the box; the glove's bug flies, spinning)
+        gagWord(texts.spawn('Gotcha!', e.glove ? ITEM_LOOK_DECOY : 0xff5a4a, at.copy(decoyAt).setY(decoyAt.y + 3.4), 0.95, 1.7, false));
+        if (e.glove) {
+          flung.set(e.unit, match.tick);
+          gloved.add(e.unit);
+          shake = Math.max(shake, 0.2);
+        } else {
+          wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
+          shake = Math.max(shake, 0.12);
+        }
+        break;
+      }
       case 'dizzy':
+        // (one the glove threw: said as it lands)
+        if (e.on && gloved.has(e.unit)) break;
         // (the bug the blow left dizzy, a moment, unless it is one whose turn it is, already in view)
-        if (e.on && e.unit !== match.active && lastFrame - gotchaAt > 100) gagLook(e.unit, 1100);
-        // (after a decoy's "Gotcha!", a moment later, not over it)
-        if (e.on && lastFrame - gotchaAt < 100) {
-          const u = e.unit;
-          window.setTimeout(() => wordOver(u, 'dizzy!', 0xffe14a), 550);
-        } else if (e.on) wordOver(e.unit, 'dizzy!', 0xffe14a);
+        if (e.on && e.unit !== match.active) gagLook(e.unit, 1100);
+        if (e.on) gagWord(wordOver(e.unit, 'dizzy!', 0xffe14a));
         break;
       case 'pollen':
         pollen.burst(at.set(e.x, e.y, e.z), match.currentWeapon.coverRadius || 5, lastFrame);
@@ -1456,13 +1532,21 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'sneeze': {
         const b = match.units[e.unit].bug;
         const v = bugViews[e.unit];
-        pollen.sneeze(at.set(v.view.root.position.x + b.fx * b.species.radius, v.view.root.position.y + v.height * 0.5, v.view.root.position.z + b.fz * b.species.radius), b.fx, b.fz, lastFrame);
+        pollen.sneeze(at.set(v.view.root.position.x + b.fx * b.species.radius * 1.5, v.view.root.position.y + v.height * 0.5, v.view.root.position.z + b.fz * b.species.radius * 1.5), b.fx, b.fz, lastFrame);
         texts.drop(sneezeWord.get(e.unit));
         sneezeWord.delete(e.unit);
-        texts.spawn(e.lost ? 'ACHOO! pfft...' : 'ACHOO!', 0xffd23a, at.set(b.x, b.y + v.height + 1.8, b.z), 1.3, 2, false);
-        // (snapped forward)
-        v.view.nod = 1;
+        gagWord(texts.spawn('ACHOO!', 0xffd23a, at.set(b.x, b.y + v.height + 1.8, b.z), 1.3, 2.4, false, true));
+        // (a shot lost to it: it dribbles out, and sits there; said a moment later, small)
+        if (e.lost)
+          soon(380, () => {
+            // (by the shot where it sits, if it does)
+            const p = match.projectiles[0];
+            gagWord(texts.spawn('pfft...', 0xc8c8c4, p ? at.set(p.x, p.y + 1.4, p.z) : at.set(b.x, b.y + v.height + 0.4, b.z), 1.1, 1.8, false, false, true));
+          });
+        // (snapped forward, held there a moment; a puff of dust where it stood)
+        v.view.nod = 1.35;
         v.view.rear = 0;
+        gales.land(at.set(b.x, b.y - b.species.radius + 0.05, b.z), 0xeae4d6);
         shake = Math.max(shake, 0.1);
         break;
       }
@@ -1474,16 +1558,16 @@ function handleEvents(events: readonly MatchEvent[]): void {
         else if (e.on) texts.spawn('missed', 0xff7a90, at.set(e.x, e.y + 1.5, e.z), 1);
         else {
           balloons.pop(at.set(e.x, e.y, e.z), lastFrame);
-          texts.spawn('POP!', 0xff7a90, at.set(e.x, e.y + 1.2, e.z), 1.2, 2.4, false);
+          gagWord(texts.spawn('POP!', 0xff7a90, at.set(e.x, e.y + 1.2, e.z), 1.2, 2.4, false));
           // (it hangs there a moment...)
           const u = e.unit;
           poppedAt.set(u, lastFrame);
           // (its fall to the ground and its landing, seen)
-          gagLook(u, 2600, true);
-          window.setTimeout(() => {
+          gagLook(u, 2600, true, 0, 1.4);
+          soon(150, () => {
             const q = match.units[u]?.bug;
-            if (q) texts.spawn('...oh.', 0xf2f2ee, at.set(q.x, q.y - 1.2, q.z), 1, 2, false);
-          }, 120);
+            if (q) ohWord.set(u, gagWord(texts.spawn('...oh.', 0xf2f2ee, at.set(q.x, q.y - 1.4, q.z), 1.8, 2.4, false)));
+          });
           shake = Math.max(shake, 0.08);
         }
         break;
@@ -2213,6 +2297,15 @@ let galeVictim = -1;
 let galeAfter = -1;
 /** Bugs a gale threw: the tick it got to each (they tumble while they fly). */
 const flung = new Map<number, number>();
+/** Bugs a decoy's glove threw, till they land (their stars come then); where the last decoy was opened. */
+const gloved = new Set<number>();
+const gloveHurt = new Map<number, number>();
+const decoyAt = new THREE.Vector3();
+/** Who opened the last decoy, when (ms): it is drawn a little back from the box as it peeks in, leaning to the lid. */
+let decoyBy = -1;
+let decoyOpened = -1e9;
+const DECOY_PEEK_MS = (DECOY_PEEK / TICK_RATE) * 1000;
+const ITEM_LOOK_DECOY = parseInt(ITEM_LOOKS.decoy.color.slice(1), 16);
 /** A gale's release kicks the lens wide (1), easing back. */
 let punch = 0;
 /** The computer's hits stay in view until the next turn; a player gets back to the shooter sooner, or at once by walking. */
@@ -2722,6 +2815,12 @@ function frame(now: number): void {
   const interval = now - lastFrame;
   frameMs[frameCount++ % frameMs.length] = interval;
   lastFrame = now;
+  for (let i = later.length - 1; i >= 0; i--)
+    if (later[i].at <= now) {
+      const l = later[i];
+      later.splice(i, 1);
+      l.run();
+    }
 
   if (mapLoading) {
     // (the map is being made in steps: the old match, its views and its ground are not touched; the menus go on)
@@ -3022,6 +3121,21 @@ function frame(now: number): void {
     v.tumble = flying ? Math.min(1, (match.tick - t0) / 6) : 0;
     if (flying) buildViews.trail(v.root.position);
     if (!flying && match.tick - t0 > 6) {
+      // (the glove's bug: flat as it lands, and then, only then, dizzy)
+      if (gloved.delete(i) && b.alive) {
+        v.squash = 1;
+        const hurt = gloveHurt.get(i);
+        gloveHurt.delete(i);
+        const said = hurt ? showDamage(i, hurt, false, true, true) : null;
+        if (said) gagWord(said);
+        // (stacked on it: the "-7", and "dizzy!" just over it)
+        if (match.dizzy.has(i))
+          soon(220, () => {
+            const q = match.units[i].bug;
+            at2.set(1.2, 0, 0).applyQuaternion(stage.camera.quaternion);
+            gagWord(texts.spawn('dizzy!', 0xffe14a, at.set(q.x, q.y + bugViews[i].height + 1.6, q.z).add(at2), 1.2, 1.5, false, true));
+          });
+      }
       // (where it comes down: a ring of dust, and the view jolts)
       if (b.alive && b.grounded) {
         gales.land(at.set(b.x, b.y - b.species.radius + 0.05, b.z));
@@ -3074,8 +3188,11 @@ function frame(now: number): void {
       target.copy(broodLings.middle);
     } else if (looksAtHit()) target.copy(hit.at);
     else if (deathFocus >= 0 && match.phase === 'settle') target.copy(bugViews[deathFocus].view.root.position);
-    else if (match.activeUnit.bug.alive) target.copy(active.view.root.position);
-    else tracking = false;
+    else if (match.activeUnit.bug.alive) {
+      target.copy(active.view.root.position);
+      // (under a balloon: the view on the bug and its balloon both)
+      if (match.activeUnit.bug.buoyant) target.y += 1.8;
+    } else tracking = false;
     // (a burrow being aimed: the view between the ant and where it comes up, from above)
     const under = match.underground;
     if (burrowAfter > 0) burrowAfter = Math.max(0, burrowAfter - dt);
@@ -3205,20 +3322,27 @@ function frame(now: number): void {
       const uz = (c.z - p.z) / l;
       // (from its side, for a sneeze: from the way it faces, a quarter round)
       const b0 = match.units[gagUnit].bug;
-      const ya = gagSide !== 0 ? Math.atan2(-b0.fx, -b0.fz) + gagSide : Math.atan2(ux, uz);
-      search: for (const up of [4.5, 7, 10])
+      if (!gagSteady || !gagYawSet) {
+        gagYawSet = true;
+        gagYaw = gagSide !== 0 ? Math.atan2(-b0.fx, -b0.fz) + gagSide : Math.atan2(ux, uz);
+      }
+      const ya = gagYaw;
+      // (a sneeze nearer and lower, so the body's rear and snap read; the others from a little above)
+      const back = gagSide !== 0 || gagSteady ? 7 : GAG_BACK;
+      search: for (const up of gagSide !== 0 ? GAG_LOW : gagSteady ? GAG_STEADY : GAG_UP)
         for (const turn of [0, 0.7, -0.7, 1.4, -1.4]) {
-          gagEye.set(p.x + Math.sin(ya + turn) * GAG_BACK, p.y + up, p.z + Math.cos(ya + turn) * GAG_BACK);
+          gagEye.set(p.x + Math.sin(ya + turn) * back, p.y + up, p.z + Math.cos(ya + turn) * back);
           const d = at2.copy(gagEye).sub(p);
           const dl = d.length();
           if (terrain.raycast(p.x, p.y + 0.5, p.z, d.x / dl, d.y / dl, d.z / dl, dl) < 0 && terrain.sample(gagEye.x, gagEye.y, gagEye.z) > 3) break search;
         }
       const k = gagCut ? 1 : 1 - Math.exp(-dt * 5);
       c.lerp(gagEye, k);
-      if (gagCut) stage.controls.target.copy(p);
+      if (gagCut) stage.controls.target.copy(p).setY(p.y + 0.6 + gagRise);
       gagCut = false;
       for (let n = 0; n < 10 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.y += 1;
-      stage.controls.target.lerp(at2.copy(p).setY(p.y + 0.6), 1 - Math.exp(-dt * 7));
+      const rise = gagRise * Math.max(0, 1 - (lastFrame - gagFrom) / 700);
+      stage.controls.target.lerp(at2.copy(p).setY(p.y + 0.6 + rise), 1 - Math.exp(-dt * 7));
       stage.camera.lookAt(stage.controls.target);
     }
     // (never out past the map's sides: outside a device there is nothing to see, only black)
@@ -3376,7 +3500,7 @@ function frame(now: number): void {
       // (the view to its side as it comes, for the wind-up and the sneeze)
       if (step === 1) gagLook(unit, 1700, false, 1.5);
       texts.drop(sneezeWord.get(unit));
-      sneezeWord.set(unit, texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.8, b.z), 0.9, step === 1 ? 1.2 : 1.6, false));
+      sneezeWord.set(unit, texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.8, b.z), 0.9, step === 1 ? 1.3 : 1.7, false));
     }
   }
   // (a dizzy bug sways; its player, turning it, is told it goes the wrong way)
@@ -3386,27 +3510,63 @@ function frame(now: number): void {
     // (under a balloon its legs paddle; landed after it popped, squashed; a sneeze coming draws it back, and it snaps forward)
     v.paddle += ((q?.buoyant ? 1 : 0) - v.paddle) * (1 - Math.exp(-scaled * 5));
     const pop = poppedAt.get(i);
-    if (pop !== undefined && q?.grounded && lastFrame - pop > 150) {
-      poppedAt.delete(i);
+    // (its "...oh." stays where it hung: gone as it falls)
+    // (its "...oh." goes down with it, under it, till it lands)
+    if (q && ohWord.has(i)) texts.move(ohWord.get(i), at.set(v.root.position.x, v.root.position.y - 1.4, v.root.position.z));
+    // (hanging after its pop: it looks down)
+    v.peer += ((pop !== undefined && pop > 0 && q?.hang ? 1 : 0) - v.peer) * (1 - Math.exp(-scaled * 14));
+    if (pop !== undefined && pop > 0 && q?.grounded && lastFrame - pop > 150) {
+      // (kept till the next frame, so the fall's damage is shown over it)
+      poppedAt.set(i, -1e9);
       v.squash = 1;
+      // (flat, in a puff of dust: splat)
+      // (its "...oh." is left up where it hung: gone as it lands)
+      texts.drop(ohWord.get(i));
+      ohWord.delete(i);
+      if (q.alive) {
+        gales.land(at.set(q.x, q.y - q.species.radius + 0.05, q.z));
+        at2.set(1.2, 0, 0).applyQuaternion(stage.camera.quaternion);
+        gagWord(texts.spawn('splat!', 0xf2f2ee, at.set(q.x, q.y + 0.3, q.z).add(at2), 0.8, 1.5, false));
+        shake = Math.max(shake, 0.12);
+      }
     } else if (pop !== undefined && lastFrame - pop > 5000) poppedAt.delete(i);
-    v.squash = Math.max(0, v.squash - scaled / 0.25);
+    v.squash = Math.max(0, v.squash - scaled / 0.55);
+    if (v.squash > 0.01) v.splay = Math.max(v.splay, Math.min(1, v.squash * 3));
+    else if (i !== match.active && v.splay > 0 && v.squash === 0) v.splay = 0;
     v.nod = Math.max(0, v.nod - scaled / 0.35);
+    // (a sneeze's snap is held a moment before it eases back: over 1 it stays at 1)
     const sn = match.sneezy.get(i);
     if (sn && sn.length > 0 && i === match.active && broodLings.spinning === 0) {
       const left = sn[0] - match.tick;
-      v.rear = left <= 34 && left >= 0 ? 1.1 * (1 - left / 34) : v.rear * Math.exp(-scaled * 6);
+      // (up on its back legs fast, and held there, front legs off the ground, till it comes)
+      v.rear = left <= 34 && left >= 0 ? 1.2 * Math.min(1, (34 - left) / 14) : v.rear * Math.exp(-scaled * 6);
     }
     const want = match.dizzy.has(i) ? (match.dizzyLeft(i) > 0 ? 1 : 0.5) : 0;
     v.wobble += (want - v.wobble) * (1 - Math.exp(-scaled * 4));
   }
+  if (swapSay >= 0 && (swapSay !== match.active || match.phase !== 'aim' || lastFrame - swapFrom > 4000)) swapSay = -1;
+  else if (swapSay >= 0 && lastFrame - swapFrom > 500 && swapInView(swapSay)) {
+    const q = match.units[swapSay].bug;
+    gagWord(texts.spawn('← keys swapped! →', 0xffe14a, at.set(q.x, q.y + bugViews[swapSay].height + 0.9, q.z), 1.3, 2.2, false, true));
+    swapSay = -1;
+    wrongWayAt = lastFrame;
+  }
   if (match.dizzyLeft(match.active) > 0 && controls.turnHeld !== 0 && !notMine() && lastFrame - wrongWayAt > 1400) {
     wrongWayAt = lastFrame;
-    wordOver(match.active, 'wrong way!', 0xffe14a);
+    const q = match.activeUnit.bug;
+    gagWord(texts.spawn('wrong way!', 0xffe14a, at.set(q.x, q.y + bugViews[match.active].height + 1.0, q.z), 1, 1.8, false, true));
+    // (the first time: the key pressed, under it, and the way it went)
+    if (!wrongShown.has(match.active)) {
+      wrongShown.add(match.active);
+      const right = controls.turnHeld > 0;
+      gagWord(texts.spawn(right ? 'pressed →   went ←' : 'pressed ←   went →', 0xf2f2ee, at.set(q.x, q.y - 1.7, q.z), 1.3, 1.4, false));
+    }
+    // (it stumbles as it goes the wrong way)
+    bugViews[match.active].view.nod = 0.7;
   }
   pollen.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height);
   balloons.update(match, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
-  dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);
+  dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible && !gloved.has(i) ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);
   // (guarded by a shield: a blue gem over it while it is)
   const wards = [...match.wards.values()];
   for (const i of wards) if (!warded.has(i)) warded.add(i, bugViews[i].view.root.position, bugViews[i].view.root.position, now);
@@ -3561,8 +3721,21 @@ function placeLabels(): void {
     // (a scene that moves the bug places it)
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
+    // (peeking into a decoy: a little back from it, its head bent to the lid)
+    if (i === decoyBy && lastFrame - decoyOpened < DECOY_PEEK_MS) {
+      at3.copy(v.view.root.position).sub(decoyAt).setY(0);
+      const l = at3.length();
+      if (l > 1e-3) v.view.root.position.addScaledVector(at3, 0.45 / l);
+      v.view.nod = Math.max(v.view.nod, 0.35);
+    }
     // (landed flat after its balloon popped: squashed a moment)
-    if (v.view.squash > 0.01) v.view.root.scale.multiply(at3.set(1 + 0.45 * v.view.squash, 1 - 0.5 * v.view.squash, 1 + 0.45 * v.view.squash));
+    if (v.view.squash > 0.01) {
+      // (flat, held a moment; up past its height with a spring; then itself)
+      const a = 1 - v.view.squash;
+      const h = a < 0.375 ? 0.3 : a < 0.5 ? 0.3 + (1.15 - 0.3) * ((a - 0.375) / 0.125) : 1.15 - 0.15 * ((a - 0.5) / 0.5);
+      const w = 1 / Math.sqrt(h);
+      v.view.root.scale.multiply(at3.set(w, h, w));
+    }
     // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
     if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && (match.phase === 'aim' || match.phase === 'special') && (!follow.gliding || match.stance)) && !debugCamera) v.view.root.visible = false;
     // (another bug between the view and what it looks at, big in the picture: not drawn either)

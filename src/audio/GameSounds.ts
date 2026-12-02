@@ -369,11 +369,22 @@ export class GameSounds {
         break;
       case 'balloon':
         // (blown up as it is tied; a pop, and a little rip of rubber)
-        if (e.on && e.unit >= 0) engine.play('pour', { at: match.units[e.unit].bug, rate: 2, level: 0.5 });
+        if (e.on && e.unit >= 0) {
+          engine.play('pour', { at: match.units[e.unit].bug, rate: 2, level: 0.5 });
+          // (and the rubber's squeak as it is tied)
+          engine.play('thread', { at: match.units[e.unit].bug, rate: 2.4, level: 0.6 });
+        }
         else if (!e.on) {
           engine.play('impact', { at: { x: e.x, y: e.y, z: e.z }, rate: 2.4, level: 0.8 });
           engine.play('cloth', { at: { x: e.x, y: e.y, z: e.z }, rate: 1.6, level: 0.5 });
         }
+        break;
+      case 'gotcha':
+        // (the glove: a spring's boing and a punch; else a bite)
+        if (e.glove) {
+          engine.play('thread', { at: match.units[e.unit].bug, rate: 0.55, level: 1 });
+          engine.play('impact', { at: match.units[e.unit].bug, rate: 1.5, level: 0.9 });
+        } else engine.play('bite', { at: match.units[e.unit].bug, level: 0.9 });
         break;
       case 'dizzy':
         // (a cartoon bonk and a little whistle of birds; nothing when its head comes back)
@@ -443,10 +454,9 @@ export class GameSounds {
         break;
       }
       case 'open':
-        // (a decoy: a spring's twang and a punch)
+        // (a decoy: its lid creaks as it is peeked into; what comes out of it, a moment later)
         if (e.kind === 'decoy') {
-          engine.play('thread', { at: e, rate: 0.55, level: 0.9 });
-          engine.play('impact', { at: e, rate: 1.5, level: 0.8 });
+          engine.play('tick', { at: e, rate: 0.6, level: 0.9 });
           break;
         }
         engine.play(e.kind === 'dud' ? 'fuse' : 'skillReady', { at: e, level: 0.9 });

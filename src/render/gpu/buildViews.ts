@@ -365,7 +365,18 @@ export class BuildViews {
 
   /** A new map: nothing is built on it. */
   /** What a lift's crumbs and a hit's debris draw (the real meshes), for the map's warm-up to compile. */
+  private flakeSample: THREE.InstancedMesh | null = null;
   hitWarmables(): THREE.Object3D[] {
+    // (the flakes are none at the warm-up, and none drawn, so their shadow's pipeline is not made by it; the warm-up's
+    // shadow pass is not the one they are drawn by: one flake too small to see is always drawn, from the first frames on)
+    if (!this.flakeSample) {
+      this.flakeSample = new THREE.InstancedMesh(this.flakes.geometry, this.flakes.material, 1);
+      this.flakeSample.castShadow = true;
+      this.flakeSample.frustumCulled = false;
+      this.flakeSample.setColorAt(0, new THREE.Color(0xffffff));
+      this.flakeSample.setMatrixAt(0, new THREE.Matrix4().makeScale(0.001, 0.001, 0.001));
+      this.root.add(this.flakeSample);
+    }
     return [this.flakes, this.debris];
   }
 
