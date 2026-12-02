@@ -31,5 +31,7 @@ wss.on('connection', (ws: WebSocket) => {
   ws.on('error', () => lobby.gone(peer));
 });
 setInterval(() => lobby.sweep(IDLE_MS), 60 * 1000).unref();
+// (the clock: who holds the match too long, or is gone, has the computer play for them)
+setInterval(() => lobby.pulse(), 100).unref();
 http.listen(port);
 console.log(`Bugs in the Box rooms: ws://localhost:${port}`);

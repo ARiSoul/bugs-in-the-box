@@ -7,7 +7,7 @@ import { PauseReserve } from '../src/ui/pause';
 import { Lockstep } from '../src/net/lockstep';
 import { isCode, PROTOCOL, readToServer, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, setUp, type MatchSetup } from '../src/sim';
-import { Lobby, type Peer } from '../server/room';
+import { GONE_MS, Lobby, STALL_MS, type Peer, type Room } from '../server/room';
 
 const SETUP: MatchSetup = {
   scenario: 'pc-case',
@@ -32,6 +32,7 @@ class Client {
   brain: Brain | null = null;
   refused: string[] = [];
   desync = -1;
+  standIn: [number, boolean][] = [];
   private sentChecks = 0;
   readonly peer: Peer = { send: (m) => this.inbox.push(JSON.parse(JSON.stringify(m)) as ToClient) };
 
@@ -53,9 +54,10 @@ class Client {
         this.lock = new Lockstep(match, this.seat);
         this.brain = new Brain(SKILLS[1], 100 + this.seat);
         if (m.known > 0) this.lock.take({ t: 'inputs', from: 0, upTo: m.known, changes: m.inputs });
-      } else if (m.t === 'inputs') expect(this.lock?.take(m)).toBe(true);
+      } else if (m.t === 'inputs') expect(this.lock?.take(m), `batch ${m.from}..${m.upTo} at tick ${this.lock?.tick} known ${this.lock?.knownUpTo} own ${this.lock?.own}`).toBe(true);
       else if (m.t === 'refused') this.refused.push(m.why);
       else if (m.t === 'desync' && this.desync < 0) this.desync = m.tick;
+      else if (m.t === 'standIn') this.standIn.push([m.seat, m.on]);
     }
   }
 
@@ -279,3 +281,101 @@ describe('the pause online', () => {
     expect([TUNING.get(RULE.readTurn).value, TUNING.get(RULE.readMatch).value, TUNING.get(RULE.pauseMatch).value]).toEqual([20, 90, 60]);
   });
 });
+
+describe('the server keeps the clock', () => {
+  /** The room's clock run by hand from `t0`, a tenth of a second at a time, while `go` says so. */
+  const clock = (r: Room, t0: number, ms: number, each = (): void => {}): number => {
+    let t = t0;
+    r.clock = () => t;
+    for (; t < t0 + ms; t += 100) {
+      r.pulse(t);
+      each();
+    }
+    return t;
+  };
+
+  it('a seat whose player is gone on its turn is played by the computer after a while; the others play on, the same as the server', () => {
+    const { lobby, a, b } = room();
+    const r = lobby.rooms.get(a.code) as Room;
+    const server = r.lock as Lockstep;
+    const t0 = Date.now();
+    r.clock = () => t0;
+    r.pulse(t0);
+    // (the first turn is the first seat's: its player goes)
+    lobby.gone(a.peer);
+    let t = clock(r, t0, GONE_MS - 500, () => b.read());
+    expect(r.standsIn(0)).toBe(false);
+    t = clock(r, t, 1000, () => b.read());
+    expect(r.standsIn(0)).toBe(true);
+    expect(b.standIn).toEqual([[0, true]]);
+    // (the server plays it at the match's pace; the other sees its ticks, and plays its own turn when it comes)
+    t = clock(r, t, 60_000, () => {
+      b.read();
+      b.play(8);
+    });
+    b.read();
+    expect(server.match.turnNumber).toBeGreaterThan(3);
+    expect(b.lock?.tick).toBeGreaterThan(server.tick - 10);
+    expect(b.lock?.digests).toEqual(server.digests.slice(0, b.lock?.digests.length));
+    expect([b.desync, b.refused]).toEqual([-1, []]);
+  });
+
+  it('it comes back with its token: the others are told, it gets every input so far, and plays on from there', () => {
+    const { lobby, a, b } = room();
+    const r = lobby.rooms.get(a.code) as Room;
+    const t0 = Date.now();
+    r.clock = () => t0;
+    r.pulse(t0);
+    lobby.gone(a.peer);
+    let t = clock(r, t0, GONE_MS + 2000, () => {
+      b.read();
+      b.play(8);
+    });
+    expect(r.standsIn(0)).toBe(true);
+    const back = new Client(lobby, 'Ana');
+    back.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token: a.token });
+    back.read();
+    b.read();
+    expect(r.standsIn(0)).toBe(false);
+    expect(b.standIn).toEqual([[0, true], [0, false]]);
+    expect(back.lock?.knownUpTo).toBe(r.lock?.tick);
+    // (and plays on with the other, the room's clock going on as they play)
+    playOut(lobby, back, b, (r.lock?.tick ?? 0) + 1800, () => {
+      t += 50;
+      r.clock = () => t;
+      r.pulse(t);
+    });
+    const server = r.lock as Lockstep;
+    expect(back.lock?.digests).toEqual(server.digests.slice(0, back.lock?.digests.length));
+    expect(b.lock?.digests.slice(0, back.lock?.digests.length)).toEqual(back.lock?.digests);
+    expect([back.desync, b.desync, back.refused, b.refused]).toEqual([-1, -1, [], []]);
+  });
+
+  it('one connected but silent on its turn is played by the computer, after what it may hold the match for', () => {
+    const { lobby, a } = room();
+    const r = lobby.rooms.get(a.code) as Room;
+    const t0 = Date.now();
+    r.clock = () => t0;
+    r.pulse(t0);
+    // (reading: 20 s a turn, so the clock waits for it as long)
+    a.say({ t: 'hold', why: 'reading', left: 20 });
+    let t = clock(r, t0, 18_000);
+    expect(r.standsIn(0)).toBe(false);
+    // (spent: the clock runs, and once it has been silent too long, the computer plays)
+    t = clock(r, t, 2000 + STALL_MS + 500);
+    expect(r.standsIn(0)).toBe(true);
+    a.read();
+    expect(a.refused).toContain('no time left to hold the match');
+    // (its own batches are not taken now: it has to come back first)
+    a.say({ t: 'inputs', from: r.lock?.tick ?? 0, upTo: (r.lock?.tick ?? 0) + 6, changes: [] });
+    a.read();
+    expect(a.refused.at(-1)).toBe('the computer plays this seat: come back first');
+    expect(t).toBeGreaterThan(t0);
+  });
+
+  it("the readings are the match's own settings, kept by the server too", () => {
+    expect(TUNING.defaults().get(RULE.readTurn)).toBe(20);
+    expect(STALL_MS).toBeGreaterThan(GONE_MS);
+  });
+});
+

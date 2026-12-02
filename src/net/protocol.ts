@@ -47,6 +47,8 @@ export type ToClient =
   | { readonly t: 'presence'; readonly here: readonly boolean[]; readonly names: readonly string[] }
   /** A client's match went another way from the server's at this checkpoint. */
   | { readonly t: 'desync'; readonly tick: number; readonly seat: number }
+  /** The server plays `seat` itself (`on`), its player gone or holding the match too long; or no longer. */
+  | { readonly t: 'standIn'; readonly seat: number; readonly on: boolean }
   /** What was sent was not taken (not its turn, a tick out of order...). */
   | { readonly t: 'refused'; readonly why: string }
   | { readonly t: 'error'; readonly message: string };

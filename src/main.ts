@@ -185,6 +185,8 @@ interface Online {
   early: Inputs[];
   /** The other holds the match on its turn: why, and until when (ms, this clock); null: it does not. */
   held: { why: HoldWhy; until: number } | null;
+  /** The seats the server plays (their players gone, or holding too long). */
+  standIn: boolean[];
 }
 /** Back to the menu from a room (the room is left). */
 function leaveRoom(): void {
@@ -218,7 +220,7 @@ async function enterRoom(code: string): Promise<Online> {
     const s = await started;
     wait.root.remove();
     say('warming up the box');
-    const o: Online = { code, seat, client, setup: s.setup, lock: null, start: { inputs: s.inputs, known: s.known }, here: seen.here, names: seen.names, desync: -1, sentChecks: 0, early: [], held: null };
+    const o: Online = { code, seat, client, setup: s.setup, lock: null, start: { inputs: s.inputs, known: s.known }, here: seen.here, names: seen.names, desync: -1, sentChecks: 0, early: [], held: null, standIn: s.setup.teams.map(() => false) };
     client.on((m) => {
       if (m.t === 'presence') [o.here, o.names] = [m.here, m.names];
     });
@@ -2794,6 +2796,7 @@ if (online) {
       else if (!o.lock.take(m)) location.reload();
     } else if (m.t === 'held') o.held = m.why ? { why: m.why, until: performance.now() + m.left * 1000 } : null;
     else if (m.t === 'desync') o.desync = m.tick;
+    else if (m.t === 'standIn') o.standIn[m.seat] = m.on;
     else if (m.t === 'refused') console.warn(`the room refused: ${m.why}`);
   });
   online.client.onLost = () => {
@@ -2820,7 +2823,7 @@ function playOnline(): void {
   const them = o.names[other] || `the ${SIDES[other]?.name ?? 'other'} player`;
   const hold = o.held && !l.own ? `${them} ${o.held.why === 'reading' ? 'is reading' : 'paused'} · ${Math.max(0, Math.ceil((o.held.until - performance.now()) / 1000))} s left` : '';
   const mine = l.own && pauseMenu.open ? (pauseReserve.left > 0 ? ` · paused: ${Math.ceil(pauseReserve.left)} s left` : ' · no pause left: your turn goes on') : '';
-  const turn = l.own ? `your turn${mine}` : !o.here[other] ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
+  const turn = l.own ? `your turn${mine}` : o.standIn[other] ? `${them} is away: the computer plays for them` : !o.here[other] ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
   const off = o.desync >= 0 ? ` · out of step since tick ${o.desync}` : tuning.hash !== o.setup.tuning.hash ? ' · another version of the game' : '';
   onlineStatus.show(`Room ${o.code} · ${o.setup.teams.map((_, i) => o.names[i] || SIDES[i].name).join(' vs ')} · ${turn}${off}`, off !== '' || !o.here[other]);
 }

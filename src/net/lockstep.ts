@@ -68,6 +68,12 @@ export class Lockstep {
       if (this.mineFrom < 0) this.mineFrom = this.tick;
       if (c) this.mine.push([this.tick, c]);
     } else return false;
+    this.advance(c);
+    return true;
+  }
+
+  /** One tick with the change `c` to the stream's input (none: as it was). */
+  private advance(c: Readonly<Record<string, unknown>> | null): void {
     if (c) {
       this.input = withChange(this.input, c);
       this.history.push([this.tick, c]);
@@ -78,7 +84,18 @@ export class Lockstep {
       this.digests.push(matchDigest(this.match, this.events));
       this.events = '';
     }
-    return true;
+  }
+
+  /**
+   * The server's own tick, for the seat whose turn it is while it plays it (its player gone, or holding it too long):
+   * stepped with `input`, as the seat would have; its change to the stream, to pass on to every seat.
+   */
+  serve(input: Readonly<MatchInput>): Readonly<Record<string, unknown>> | null {
+    const c = inputChange(this.input, input);
+    this.advance(c);
+    // (what is known follows: the seat's own batches, when it comes back, follow on from here)
+    this.known = this.tick;
+    return c;
   }
 
   /**
