@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import type { Match } from '../game/match';
 
 /** Stars round each head, and how many bugs may have them at once. */
-const STARS = 3;
+const STARS = 5;
 const BUGS = 16;
 
 /** A five-pointed star, flat, a unit across. */
@@ -51,8 +51,9 @@ export class DizzyStars {
       const spin = left > 0 ? 6 : 3;
       for (let i = 0; i < STARS; i++) {
         const a = t * spin + (i / STARS) * Math.PI * 2;
-        this.p.set(p.x + Math.cos(a) * r * 1.1, p.y + height(unit) + 0.35 + 0.12 * Math.sin(a * 2), p.z + Math.sin(a) * r * 1.1);
-        const k = r * (0.55 + 0.1 * Math.sin(t * 9 + i));
+        // (a tilted ring, so they go over and under it)
+        this.p.set(p.x + Math.cos(a) * r * 1.5, p.y + height(unit) + 0.45 + 0.35 * Math.sin(a), p.z + Math.sin(a) * r * 1.5);
+        const k = r * (1.1 + 0.2 * Math.sin(t * 9 + i));
         this.m.compose(this.p, face, this.s.set(k, k, k));
         this.stars.setMatrixAt(n++, this.m);
       }

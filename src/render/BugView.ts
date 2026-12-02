@@ -121,6 +121,8 @@ export class BugView {
   splay = 0;
   /** Reared up on its back legs (0..1), and weaving with its front ones (0..1), as a spider spins an egg sac. */
   rear = 0;
+  /** Dizzy (0..1): the body sways round in a slow circle. */
+  wobble = 0;
   knit = 0;
   private knitT = 0;
   private fronts: Leg[] | null = null;
@@ -412,6 +414,11 @@ export class BugView {
     this.root.quaternion.setFromRotationMatrix(this.basis);
     // (reared up: its front lifted, pitched back on its back legs)
     if (this.rear > 0.001) this.root.rotateX(-0.85 * this.rear);
+    if (this.wobble > 0.001) {
+      const t = performance.now() / 1000;
+      this.root.rotateZ(0.22 * this.wobble * Math.sin(t * 3.1));
+      this.root.rotateX(0.14 * this.wobble * Math.cos(t * 3.1));
+    }
     if (this.rear > 0.001) this.root.position.addScaledVector(this.up, this.species.radius * 0.45 * this.rear);
     // the body rides at its height over what is drawn under it
     let lift = 0;

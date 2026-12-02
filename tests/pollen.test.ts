@@ -63,7 +63,7 @@ describe('Pollen Puff', () => {
     expect(m.sneezy.has(a.id)).toBe(false);
   });
 
-  it('a sneeze loses the charge of a shot being charged', () => {
+  it('a sneeze lets a shot being charged go off, the weakest it can be: a dribble', () => {
     const m = setup();
     puff(m);
     pass(m);
@@ -76,7 +76,10 @@ describe('Pollen Puff', () => {
     const e = run(m, 20, { fire: true });
     expect(of(e, 'sneeze')).toEqual([{ type: 'sneeze', unit: a.id, lost: true }]);
     expect(m.charging).toBe(false);
-    expect(m.projectiles.length).toBe(0);
+    expect(m.phase).toBe('flight');
+    expect(m.projectiles.length).toBe(1);
+    const p = m.projectiles[0];
+    expect(Math.hypot(p.vx, p.vy, p.vz)).toBeLessThan(SOLDER_BLOB.maxSpeed * 0.3);
   });
 
   it('plays the same every time', () => {

@@ -7,6 +7,7 @@ const BITS = 14;
 const POPS = 4;
 /** A pop's bits fly this long (s). */
 const POP_LIFE = 0.7;
+const SQUASH = 0.1;
 const UP_V = new THREE.Vector3(0, 1, 0);
 
 /**
@@ -91,7 +92,18 @@ export class Balloons {
     // (the bits of those popped: thrown out all round, falling, turning, gone)
     let b = 0;
     for (const pop of this.pops) {
-      const a = (now - pop.t0) / 1000;
+      const a0 = (now - pop.t0) / 1000;
+      // (squashed a moment, then it bursts)
+      if (a0 < SQUASH && n < UP) {
+        const k = a0 / SQUASH;
+        this.m.compose(pop.at, this.q.identity(), this.s.set(1 + 0.35 * k, 1 - 0.4 * k, 1 + 0.35 * k));
+        this.balls.setMatrixAt(n++, this.m);
+        this.balls.count = n;
+        this.balls.visible = true;
+        this.balls.instanceMatrix.needsUpdate = true;
+        continue;
+      }
+      const a = a0 - SQUASH;
       if (a > POP_LIFE) continue;
       for (let i = 0; i < BITS; i++) {
         const u = (i / BITS) * Math.PI * 2 + pop.seed;
@@ -107,6 +119,6 @@ export class Balloons {
     this.bits.count = b;
     this.bits.visible = b > 0;
     if (b > 0) this.bits.instanceMatrix.needsUpdate = true;
-    while (this.pops.length > 0 && (now - this.pops[0].t0) / 1000 > POP_LIFE) this.pops.shift();
+    while (this.pops.length > 0 && (now - this.pops[0].t0) / 1000 > POP_LIFE + SQUASH) this.pops.shift();
   }
 }

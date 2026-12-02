@@ -1,9 +1,9 @@
 import * as THREE from 'three';
 
 /** How long the glove is out (s), how many coils its spring has, how far out it goes (units). */
-const OUT = 0.75;
-const COILS = 7;
-const REACH = 2.2;
+const OUT = 1.3;
+const COILS = 10;
+const REACH = 3.2;
 
 /**
  * A decoy box opened (render only): a boxing glove on a spring shoots out of it at whoever opened it, wobbles, and goes
@@ -59,13 +59,15 @@ export class Gotcha {
     this.glove.visible = this.spring.visible = this.box.visible = on;
     if (!on) return;
     // (out at once, past its length and back a little, wobbling; then back into the box at the end)
-    const k = a < 0.08 ? a / 0.08 : a > OUT - 0.15 ? Math.max(0, (OUT - a) / 0.15) : 1 + 0.18 * Math.sin((a - 0.08) * 32) * Math.exp(-(a - 0.08) * 6);
+    // (out at once; it holds there, wobbling; then slowly back in, with a last boing)
+    const k = a < 0.07 ? a / 0.07 : a > OUT - 0.4 ? Math.max(0, (OUT - a) / 0.4) : 1 + 0.2 * Math.sin((a - 0.07) * 30) * Math.exp(-(a - 0.07) * 4);
     const len = REACH * k;
     this.box.position.copy(this.at);
     this.box.rotation.set(0, Math.atan2(this.way.x, this.way.z), 0);
     this.q.setFromUnitVectors(this.s.set(0, 0, 1), this.way);
-    this.glove.position.copy(this.at).addScaledVector(this.way, len + 0.4);
+    this.glove.position.copy(this.at).addScaledVector(this.way, len + 0.9);
     this.glove.quaternion.copy(this.q);
+    this.glove.scale.setScalar(2);
     for (let i = 0; i < COILS; i++) {
       this.p.copy(this.at).addScaledVector(this.way, (len * (i + 0.5)) / COILS);
       this.m.compose(this.p, this.q, this.s.set(1, 1, 1));

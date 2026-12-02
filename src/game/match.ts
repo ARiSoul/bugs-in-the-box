@@ -674,6 +674,8 @@ const SNEEZE_SPREAD = 360;
 /** A balloon over a bug's head: how high over it, how big (what pops it reaches it from this much further). */
 export const BALLOON_UP = 2.4;
 const BALLOON_SIZE = 1;
+/** Ticks a bug hangs in the air when its balloon pops, before it falls. */
+const POP_HANG = 22;
 /** How much of the wind carries a bug under a balloon. */
 const BALLOON_WIND = 0.35;
 const crawlN = new Float64Array(3);
@@ -1710,9 +1712,15 @@ export class Match {
     const s = this.tuning.get(RULE.sneeze);
     b.push(-b.fx * s, s * 0.55, -b.fz * s);
     const lost = this.charging;
-    this.charging = false;
-    this.power = 0;
     this.events.push({ type: 'sneeze', unit: u.id, lost });
+    // (charging a shot: it goes off with the sneeze, the weakest it can be: a dribble)
+    if (lost && this.phase === 'aim' && this.currentWeapon.maxSpeed > 0) {
+      this.power = 0;
+      this.fire(u, this.currentWeapon);
+    } else {
+      this.charging = false;
+      this.power = 0;
+    }
   }
 
   /** A balloon shot lands: on a bug, a balloon is tied to it, and up it goes. */
@@ -1739,6 +1747,9 @@ export class Match {
   private pop(u: Unit): void {
     if (!this.balloons.delete(u.id)) return;
     u.bug.buoyant = false;
+    // (a moment in the air, as if it has not seen yet that it has nothing to hold it; then down)
+    u.bug.vx = u.bug.vy = u.bug.vz = 0;
+    u.bug.floating = POP_HANG;
     const [x, y, z] = this.balloonAt(u.bug);
     this.events.push({ type: 'balloon', unit: u.id, on: false, x, y, z });
   }

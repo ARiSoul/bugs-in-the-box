@@ -277,6 +277,10 @@ const balloons = new Balloons(stage.scene);
 const pollen = new PollenView(stage.scene);
 /** A decoy box opened: the glove on its spring. */
 const gotcha = new Gotcha(stage.scene);
+/** When a decoy was last opened (ms), and when a dizzy bug was last told its keys were the wrong way (ms); words said before a sneeze. */
+let gotchaAt = -1e9;
+let wrongWayAt = -1e9;
+const sneezeSaid = new Map<number, number>();
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
@@ -1055,6 +1059,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         if (e.kind === 'dud') break;
         // (a decoy: the glove at whoever opened it, or a cockroach's bite)
         if (e.kind === 'decoy') {
+          gotchaAt = lastFrame;
           if (e.gain === 1) gotcha.open(at.set(e.x, e.y, e.z), bugViews[e.unit].view.root.position, lastFrame);
           else wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
           shake = Math.max(shake, 0.15);
@@ -1406,7 +1411,11 @@ function handleEvents(events: readonly MatchEvent[]): void {
         shake = Math.max(shake, 0.3);
         break;
       case 'dizzy':
-        if (e.on) wordOver(e.unit, 'dizzy!', 0xffe14a);
+        // (after a decoy's "Gotcha!", a moment later, not over it)
+        if (e.on && lastFrame - gotchaAt < 100) {
+          const u = e.unit;
+          window.setTimeout(() => wordOver(u, 'dizzy!', 0xffe14a), 550);
+        } else if (e.on) wordOver(e.unit, 'dizzy!', 0xffe14a);
         break;
       case 'pollen':
         pollen.burst(at.set(e.x, e.y, e.z), match.currentWeapon.coverRadius || 5, lastFrame);
@@ -1417,7 +1426,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         const b = match.units[e.unit].bug;
         const v = bugViews[e.unit];
         pollen.sneeze(at.set(v.view.root.position.x + b.fx * b.species.radius, v.view.root.position.y + v.height * 0.5, v.view.root.position.z + b.fz * b.species.radius), b.fx, b.fz, lastFrame);
-        wordOver(e.unit, e.lost ? 'ACHOO! (the shot too)' : 'ACHOO!', 0xffd23a);
+        texts.spawn(e.lost ? 'ACHOO! pfft...' : 'ACHOO!', 0xffd23a, at.set(b.x, b.y + v.height + 1.8, b.z), 1.3, 2, false);
         shake = Math.max(shake, 0.1);
         break;
       }
@@ -1426,7 +1435,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         else if (e.on) texts.spawn('missed', 0xff7a90, at.set(e.x, e.y + 1.5, e.z), 1);
         else {
           balloons.pop(at.set(e.x, e.y, e.z), lastFrame);
-          texts.spawn('POP!', 0xff7a90, at.set(e.x, e.y + 1.2, e.z), 1.1, 1.4, false);
+          texts.spawn('POP!', 0xff7a90, at.set(e.x, e.y + 1.2, e.z), 1.2, 2.4, false);
+          // (it hangs there a moment...)
+          const u = e.unit;
+          window.setTimeout(() => wordOver(u, '...oh.', 0xf2f2ee), 140);
           shake = Math.max(shake, 0.08);
         }
         break;
@@ -3259,6 +3271,28 @@ function frame(now: number): void {
   for (const i of venomed.units()) if (!match.venoms.some((v) => v.unit === i)) venomed.remove(i);
   venomed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
   gotcha.update(now);
+  // (a bug about to sneeze: "ah..." and "ah-", growing, as its sneeze comes)
+  for (const [unit, ticks] of match.sneezy) {
+    if (ticks.length === 0 || unit !== match.active) continue;
+    const left = ticks[0] - match.tick;
+    const said = sneezeSaid.get(unit) ?? -1;
+    const step = left <= 14 ? 2 : left <= 34 ? 1 : 0;
+    if (step > 0 && said !== ticks[0] * 10 + step) {
+      sneezeSaid.set(unit, ticks[0] * 10 + step);
+      const b = match.units[unit].bug;
+      texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.4, b.z), 0.7, step === 1 ? 1 : 1.3, false);
+    }
+  }
+  // (a dizzy bug sways; its player, turning it, is told it goes the wrong way)
+  for (let i = 0; i < bugViews.length; i++) {
+    const v = bugViews[i].view;
+    const want = match.dizzy.has(i) ? (match.dizzyLeft(i) > 0 ? 1 : 0.5) : 0;
+    v.wobble += (want - v.wobble) * (1 - Math.exp(-scaled * 4));
+  }
+  if (match.dizzyLeft(match.active) > 0 && controls.turnHeld !== 0 && !notMine() && lastFrame - wrongWayAt > 1400) {
+    wrongWayAt = lastFrame;
+    wordOver(match.active, 'wrong way!', 0xffe14a);
+  }
   pollen.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height);
   balloons.update(match, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);
