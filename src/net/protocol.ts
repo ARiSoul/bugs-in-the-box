@@ -22,9 +22,9 @@ export interface Inputs {
 }
 
 export type ToServer =
-  | { readonly t: 'create'; readonly protocol: number; readonly name: string; readonly setup: MatchSetup }
+  | { readonly t: 'create'; readonly protocol: number; readonly name: string; readonly setup: MatchSetup; readonly session?: string; readonly ranked?: boolean }
   /** `growths`: what its player has grown with each species (the room's creator chose which it plays). */
-  | { readonly t: 'join'; readonly protocol: number; readonly code: string; readonly name: string; readonly token?: string; readonly growths?: Readonly<Record<string, Growth>>; readonly names?: Readonly<Record<string, readonly string[]>> }
+  | { readonly t: 'join'; readonly protocol: number; readonly code: string; readonly name: string; readonly token?: string; readonly growths?: Readonly<Record<string, Growth>>; readonly names?: Readonly<Record<string, readonly string[]>>; readonly session?: string }
   | Inputs
   /** A checkpoint of the match as this client has it (see `sim/record.ts`). */
   | { readonly t: 'check'; readonly tick: number; readonly digest: string }
@@ -52,6 +52,8 @@ export type ToClient =
   | { readonly t: 'presence'; readonly here: readonly boolean[]; readonly names: readonly string[] }
   /** A client's match went another way from the server's at this checkpoint. */
   | { readonly t: 'desync'; readonly tick: number; readonly seat: number }
+  /** The match ended and the server kept it (`id`): where each seat finished, and its ratings before and after (a ranked one). */
+  | { readonly t: 'result'; readonly id: number; readonly ranked: boolean; readonly players: readonly { readonly seat: number; readonly place: number; readonly ratings: Readonly<Record<string, { before: number; after: number }>> }[] }
   /** The server plays `seat` itself (`on`), its player gone or holding the match too long; or no longer. */
   | { readonly t: 'standIn'; readonly seat: number; readonly on: boolean }
   /** What was sent was not taken (not its turn, a tick out of order...). */
@@ -91,11 +93,11 @@ export function readToServer(raw: string): ToServer | null {
     case 'create':
       // (two to MAX_TEAMS teams: a seat each)
       return isObj(m.setup) && m.protocol === PROTOCOL && Array.isArray(m.setup.teams) && m.setup.teams.length >= 2 && m.setup.teams.length <= MAX_TEAMS
-        ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup }
+        ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup, session: typeof m.session === 'string' ? m.session.slice(0, 64) : undefined, ranked: m.ranked === true }
         : null;
     case 'join':
       return isCode(m.code) && m.protocol === PROTOCOL
-        ? { t: 'join', protocol: PROTOCOL, code: m.code, name, token: typeof m.token === 'string' ? m.token : undefined, growths: isObj(m.growths) ? (m.growths as unknown as Record<string, Growth>) : undefined, names: readTeams(m.names, SPECIES_IDS) ?? undefined }
+        ? { t: 'join', protocol: PROTOCOL, code: m.code, name, token: typeof m.token === 'string' ? m.token : undefined, growths: isObj(m.growths) ? (m.growths as unknown as Record<string, Growth>) : undefined, names: readTeams(m.names, SPECIES_IDS) ?? undefined, session: typeof m.session === 'string' ? m.session.slice(0, 64) : undefined }
         : null;
     case 'inputs':
       return readInputs(m);

@@ -4,6 +4,9 @@ import { RULE, TUNING } from '../src/game/tuning';
 import { TICK_RATE } from '../src/game/bug';
 import { Lockstep } from '../src/net/lockstep';
 import type { InputChange } from '../src/sim/record';
+import type { MatchEvent } from '../src/game/match';
+import type { Results } from './results';
+import type { User } from './store';
 import { CODE_CHARS, PROTOCOL, readToServer, type Inputs, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, type MatchSetup } from '../src/sim/record';
 import { setUp } from '../src/sim/replay';
@@ -33,6 +36,8 @@ interface Seat {
   growths?: Readonly<Record<string, Growth>>;
   /** The names its player gives its bugs, by species. */
   names?: Readonly<Record<string, readonly string[]>>;
+  /** Its player's account (none: a guest). */
+  user: User | null;
 }
 
 /**
@@ -64,11 +69,26 @@ export class Room {
   private readonly readMatch: number[];
   private readonly pauseLeft: number[];
   private told = new Set<number>();
+  /** What each team did that the match's tally does not keep: shots, its best blow; the tick its last bug went (-1: not yet). */
+  private readonly shots: number[];
+  private readonly best: number[];
+  private readonly outAt: number[];
+  /** The team whose turn the last tick was (a blow in a tick is its). */
+  private lastActive = 0;
+  private startedAt = 0;
+  private ended = false;
 
   constructor(
     readonly code: string,
     private setup: MatchSetup,
+    /** Rated: its result goes into the ratings (players with confirmed accounts, the rules as shipped). */
+    readonly ranked = false,
+    /** Where matches go when they end (none: nowhere, as in tests of the room alone). */
+    private readonly results: Results | null = null,
   ) {
+    this.shots = setup.teams.map(() => 0);
+    this.best = setup.teams.map(() => 0);
+    this.outAt = setup.teams.map(() => -1);
     this.seats = setup.teams.map(() => null);
     const t = TUNING.make(setup.tuning.changed, setup.tuning.version);
     this.readMatch = setup.teams.map(() => t.get(RULE.readMatch));
@@ -87,17 +107,18 @@ export class Room {
   }
 
   /** Take a seat (the first free), or come back to one's own with its token. Null: the room is full. */
-  sit(peer: Peer, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>): number | null {
+  sit(peer: Peer, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>, user: User | null = null): number | null {
     this.seen = Date.now();
     let seat = token ? this.seats.findIndex((s) => s?.token === token) : -1;
     if (seat < 0) {
       seat = this.seats.findIndex((s) => s === null);
       if (seat < 0) return null;
-      this.seats[seat] = { token: randomUUID(), name: name || `Player ${seat + 1}`, peer: null, growths, names };
+      // (signed in, a player is known by their account's name)
+      this.seats[seat] = { token: randomUUID(), name: user?.name ?? (name || `Player ${seat + 1}`), peer: null, growths, names, user };
     }
     const s = this.seats[seat] as Seat;
     s.peer = peer;
-    if (name) s.name = name;
+    if (name && !s.user) s.name = name;
     // (back: what the server played for it is sent first, and it plays on from there)
     if (this.stand.has(seat)) {
       this.flush();
@@ -151,7 +172,69 @@ export class Room {
     this.setup = { ...this.setup, teams };
     const { match } = setUp(this.setup);
     this.lock = new Lockstep(match, -1);
+    this.lock.onStep = (events) => this.watch(events);
+    this.startedAt = this.clock();
     for (const s of this.seats) s?.peer?.send(this.startMessage());
+  }
+
+  /** Whether an account already has a seat here. */
+  seated(user: number): boolean {
+    return this.seats.some((s) => s?.user?.id === user);
+  }
+
+  /** After every tick: who shot, the best blow of the side whose turn it was, which side is out; the end. */
+  private watch(events: readonly MatchEvent[]): void {
+    const l = this.lock as Lockstep;
+    const m = l.match;
+    for (const e of events) {
+      if (e.type === 'fire') this.shots[m.units[e.unit].team]++;
+      else if (e.type === 'damage' && m.units[e.unit].team !== this.lastActive) this.best[this.lastActive] = Math.max(this.best[this.lastActive], e.amount);
+    }
+    for (let t = 0; t < this.outAt.length; t++) if (this.outAt[t] < 0 && m.teamAlive(t) === 0) this.outAt[t] = l.tick;
+    this.lastActive = m.activeUnit.team;
+    if (m.phase === 'over' && !this.ended) {
+      this.ended = true;
+      this.finish();
+    }
+  }
+
+  /**
+   * Where each side finished: the winner first, then the later out the better (out on the same tick: level); one whose
+   * player left and did not come back (the computer playing it at the end), last.
+   */
+  places(): number[] {
+    const m = (this.lock as Lockstep).match;
+    const key = this.outAt.map((at, t) => (this.stand.has(t) && !this.seats[t]?.peer ? -2 : t === m.winner || at < 0 ? Number.MAX_SAFE_INTEGER : at));
+    return key.map((k) => 1 + key.filter((q) => q > k).length);
+  }
+
+  /** The match ended: kept (rated, a ranked one), and every seat told where it finished. */
+  private finish(): void {
+    const r = this.results;
+    if (!r) return;
+    const l = this.lock as Lockstep;
+    const m = l.match;
+    const places = this.places();
+    const { id, players } = r.finish({
+      code: this.code,
+      ranked: this.ranked,
+      started: this.startedAt,
+      ended: this.clock(),
+      scenario: this.setup.scenario,
+      setup: this.setup,
+      inputs: l.history,
+      seats: this.setup.teams.map((t, i) => ({
+        seat: i,
+        user: this.seats[i]?.user ?? null,
+        name: this.seats[i]?.name ?? t.name,
+        species: t.species,
+        place: places[i],
+        left: this.stand.has(i) && !this.seats[i]?.peer,
+        stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i] },
+      })),
+    });
+    const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p) => ({ seat: p.seat, place: p.place, ratings: p.ratings })) };
+    for (const s of this.seats) s?.peer?.send(said);
   }
 
   private startMessage(): ToClient {
@@ -290,6 +373,11 @@ export class Room {
 /** Every room, by code; what comes in, to the room it is for. */
 export class Lobby {
   readonly rooms = new Map<string, Room>();
+
+  constructor(
+    /** Where matches go when they end, and who a session is (none: no accounts, no rankings). */
+    private readonly results: Results | null = null,
+  ) {}
   /** Where each connection sits. */
   private readonly at = new Map<Peer, { room: Room; seat: number }>();
 
@@ -300,14 +388,29 @@ export class Lobby {
     const where = this.at.get(peer);
     if (m.t === 'create') {
       if (where) return peer.send({ t: 'error', message: 'already in a room' });
-      const room = new Room(this.newCode(), m.setup);
+      const user = this.results?.userOf(m.session, Date.now()) ?? null;
+      // (a ranked room: its maker signed in with a confirmed email, its rules as shipped)
+      if (m.ranked) {
+        if (!this.results) return peer.send({ t: 'error', message: 'this server keeps no rankings' });
+        if (!user?.confirmed) return peer.send({ t: 'error', message: 'a ranked room needs an account with its email confirmed' });
+      }
+      const shipped = TUNING.defaults();
+      const setup = m.ranked ? { ...m.setup, tuning: { version: m.setup.tuning.version, changed: {}, hash: shipped.hash } } : m.setup;
+      const room = new Room(this.newCode(), setup, m.ranked === true, this.results);
       this.rooms.set(room.code, room);
-      this.seat(peer, room, m.name);
+      this.seat(peer, room, m.name, undefined, undefined, undefined, user);
     } else if (m.t === 'join') {
       if (where) return peer.send({ t: 'error', message: 'already in a room' });
       const room = this.rooms.get(m.code);
       if (!room) return peer.send({ t: 'error', message: `no room ${m.code}` });
-      this.seat(peer, room, m.name, m.token, m.growths, m.names);
+      const user = this.results?.userOf(m.session, Date.now()) ?? null;
+      // (a ranked room: a confirmed account, and one seat an account, but for one coming back to its own)
+      const back = m.token !== undefined && room.seats.some((s) => s?.token === m.token);
+      if (room.ranked && !back) {
+        if (!user?.confirmed) return peer.send({ t: 'error', message: 'a ranked room needs an account with its email confirmed' });
+        if (room.seated(user.id)) return peer.send({ t: 'error', message: 'that account already has a seat here' });
+      }
+      this.seat(peer, room, m.name, m.token, m.growths, m.names, user);
     } else if (where) where.room.hear(where.seat, m);
     else peer.send({ t: 'error', message: 'not in a room' });
   }
@@ -329,8 +432,8 @@ export class Lobby {
     for (const [code, r] of this.rooms) if (r.empty && now - r.seen > ms) this.rooms.delete(code);
   }
 
-  private seat(peer: Peer, room: Room, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>): void {
-    const seat = room.sit(peer, name, token, growths, names);
+  private seat(peer: Peer, room: Room, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>, user: User | null = null): void {
+    const seat = room.sit(peer, name, token, growths, names, user);
     if (seat === null) return peer.send({ t: 'error', message: `room ${room.code} is full` });
     this.at.set(peer, { room, seat });
   }

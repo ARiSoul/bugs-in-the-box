@@ -1,0 +1,94 @@
+import { Config } from './config';
+import { idle, pairs, rate, type Rating } from './glicko';
+import type { Kept, PlayerRecord, Store, User } from './store';
+
+const DAY = 24 * 3600 * 1000;
+
+/** A seat as a match ended: whose (an account, or none), its name and species, where it finished, whether it had left, what it did. */
+export interface SeatEnd {
+  readonly seat: number;
+  readonly user: User | null;
+  readonly name: string;
+  readonly species: string;
+  readonly place: number;
+  readonly left: boolean;
+  readonly stats: Readonly<Record<string, number>>;
+}
+
+/** A match that ended, as its room has it. */
+export interface Ended {
+  readonly code: string;
+  readonly ranked: boolean;
+  readonly started: number;
+  readonly ended: number;
+  readonly scenario: string;
+  readonly setup: unknown;
+  readonly inputs: unknown;
+  readonly seats: readonly SeatEnd[];
+}
+
+/**
+ * What a match comes to once it ends: kept (with its setup and inputs, to play it again), and, a ranked one, its
+ * ratings: Glicko-2 for each account, overall and for the species it played, every pair of players a game by where
+ * each finished (one who left and did not come back: last). Against the same opponent only the first games of a day
+ * count (`rankings.sameOpponentDaily`); the rest are kept, not rated. Every number is the server's settings'.
+ */
+export class Results {
+  constructor(
+    private readonly store: Store,
+    private readonly config: Config,
+  ) {}
+
+  /** Who a session is (none, or out of date: nobody). */
+  userOf(session: string | undefined, now: number): User | null {
+    if (!session) return null;
+    const id = this.store.session(session, now);
+    return id === null ? null : this.store.userById(id);
+  }
+
+  /** The rating shown for a rating (less so many deviations). */
+  shown(r: { rating: number; rd: number }): number {
+    return Math.round(r.rating - this.config.get('shownSpread') * r.rd);
+  }
+
+  /** A user's rating in a scope as it stands at `now` (a new player's, if none; grown less sure for each idle period). */
+  current(user: number, scope: string, now: number): Kept {
+    const c = this.config;
+    const k = this.store.rating(user, scope);
+    if (!k) return { rating: c.get('start'), rd: c.get('startDeviation'), vol: c.get('startVolatility'), games: 0, wins: 0, last: now };
+    const periods = Math.floor((now - k.last) / (c.get('periodDays') * DAY));
+    return { ...k, ...idle(k, periods, c.get('startDeviation')) };
+  }
+
+  /** A match ended: kept, and rated if it was ranked. Its id, and each seat's ratings before and after. */
+  finish(e: Ended): { id: number; players: PlayerRecord[] } {
+    const ratings: Record<string, { before: number; after: number }>[] = e.seats.map(() => ({}));
+    if (e.ranked && e.seats.every((s) => s.user !== null)) this.rate(e, ratings);
+    const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));
+    const id = this.store.addMatch({ code: e.code, ranked: e.ranked, started: e.started, ended: e.ended, scenario: e.scenario, players }, JSON.stringify(e.setup), JSON.stringify(e.inputs));
+    return { id, players };
+  }
+
+  private rate(e: Ended, out: Record<string, { before: number; after: number }>[]): void {
+    const users = e.seats.map((s) => (s.user as User).id);
+    const day = Math.floor(e.ended / DAY);
+    const cap = this.config.get('sameOpponentDaily');
+    // (which pairs count: the first so many of a day against each other)
+    const counts = e.seats.map((_, i) => e.seats.map((_, j) => i !== j && users[i] !== users[j] && (cap <= 0 || this.store.pairGames(users[i], users[j], day) < cap)));
+    const score = pairs(e.seats.map((s) => s.place));
+    const tau = this.config.get('tau');
+    // (overall, then each one's species: the ratings of all before any is changed)
+    for (const scopeOf of [(): string => 'all', (i: number): string => e.seats[i].species]) {
+      const before = e.seats.map((_, i) => this.current(users[i], scopeOf(i), e.ended));
+      e.seats.forEach((s, i) => {
+        const games = e.seats.flatMap((_, j) => (counts[i][j] ? [{ rating: before[j].rating, rd: before[j].rd, score: score[i][j] }] : []));
+        const b = before[i];
+        const r: Rating = games.length > 0 ? rate(b, games, tau) : b;
+        const after: Kept = { ...r, games: b.games + (games.length > 0 ? 1 : 0), wins: b.wins + (games.length > 0 && s.place === 1 ? 1 : 0), last: e.ended };
+        this.store.setRating(users[i], scopeOf(i), after);
+        out[i][scopeOf(i) === 'all' ? 'all' : 'species'] = { before: this.shown(b), after: this.shown(after) };
+      });
+    }
+    for (let i = 0; i < users.length; i++) for (let j = i + 1; j < users.length; j++) if (counts[i][j]) this.store.addPairGame(users[i], users[j], day);
+  }
+}

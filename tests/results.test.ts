@@ -1,0 +1,188 @@
+import { describe, expect, it } from 'vitest';
+import { Brain, SKILLS } from '../src/game/brain';
+import { NO_INPUT } from '../src/game/match';
+import { TUNING } from '../src/game/tuning';
+import { Lockstep } from '../src/net/lockstep';
+import { PROTOCOL, type ToClient, type ToServer } from '../src/net/protocol';
+import { EVERY, setUp, type MatchSetup } from '../src/sim';
+import { Config, CONFIG } from '../server/config';
+import { Lobby, type Peer } from '../server/room';
+import { Results, type SeatEnd } from '../server/results';
+import { SqliteStore, type User } from '../server/store';
+
+const DAY = 24 * 3600 * 1000;
+const T0 = 400 * DAY;
+
+/** A store with confirmed accounts named so; their sessions. */
+function accounts(...names: string[]): { store: SqliteStore; users: User[]; sessions: string[]; results: Results; config: Config } {
+  const store = new SqliteStore(':memory:');
+  const users = names.map((n) => {
+    const u = store.createUser(n, `${n.toLowerCase()}@example.pt`, 'h', null, 0) as User;
+    store.setConfirmed(u.id);
+    return store.userById(u.id) as User;
+  });
+  const config = new Config(store);
+  return { store, users, sessions: users.map((u) => store.newSession(u.id, Date.now() + 1000 * DAY)), results: new Results(store, config), config };
+}
+const seat = (i: number, user: User, place: number, species = 'ant'): SeatEnd => ({ seat: i, user, name: user.name, species, place, left: false, stats: { damage: 10 } });
+
+describe('results and ratings', () => {
+  it('a ranked match: kept, every account rated overall and for its species, the winner up, the loser down', () => {
+    const { store, users, results } = accounts('Ana', 'Rui');
+    const r = results.finish({ code: 'ABCD', ranked: true, started: T0, ended: T0 + 60_000, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1, 'ant'), seat(1, users[1], 2, 'bee')] });
+    expect(r.players[0].ratings.all.after).toBeGreaterThan(r.players[0].ratings.all.before);
+    expect(r.players[1].ratings.all.after).toBeLessThan(r.players[1].ratings.all.before);
+    expect(store.rating(users[0].id, 'all')).toMatchObject({ games: 1, wins: 1 });
+    expect(store.rating(users[0].id, 'ant')).toMatchObject({ games: 1, wins: 1 });
+    expect(store.rating(users[1].id, 'bee')).toMatchObject({ games: 1, wins: 0 });
+    expect(store.rating(users[1].id, 'ant')).toBeNull();
+    const m = store.matchById(r.id);
+    expect(m).toMatchObject({ code: 'ABCD', ranked: true, scenario: 'desk' });
+    expect(m?.players.map((p) => [p.name, p.place])).toEqual([['Ana', 1], ['Rui', 2]]);
+    expect(store.matchesOf(users[1].id, 10).map((q) => q.id)).toEqual([r.id]);
+  });
+
+  it('a casual match is kept, not rated', () => {
+    const { store, users, results } = accounts('Ana', 'Rui');
+    const r = results.finish({ code: 'ABCD', ranked: false, started: T0, ended: T0, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1), seat(1, users[1], 2)] });
+    expect(r.players[0].ratings).toEqual({});
+    expect(store.rating(users[0].id, 'all')).toBeNull();
+    expect(store.matchById(r.id)?.ranked).toBe(false);
+  });
+
+  it('against the same player, only the first games of a day are rated (a setting); the next day again', () => {
+    const { store, users, results, config } = accounts('Ana', 'Rui');
+    const play = (at: number) => results.finish({ code: 'X', ranked: true, started: at, ended: at, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1), seat(1, users[1], 2)] });
+    for (let k = 0; k < 5; k++) play(T0 + k * 60_000);
+    expect(store.rating(users[0].id, 'all')?.games).toBe(3);
+    play(T0 + DAY);
+    expect(store.rating(users[0].id, 'all')?.games).toBe(4);
+    config.set(CONFIG.sameOpponentDaily.id, 0);
+    play(T0 + DAY + 1);
+    play(T0 + DAY + 2);
+    expect(store.rating(users[0].id, 'all')?.games).toBe(6);
+  });
+
+  it('three or four: every pair a game by place; the rankings list who has played enough, by the rating less its doubt', () => {
+    const { store, users, results, config } = accounts('Ana', 'Rui', 'Eva');
+    for (let k = 0; k < 6; k++) results.finish({ code: 'X', ranked: true, started: T0 + k, ended: T0 + k * DAY, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1), seat(1, users[1], 2), seat(2, users[2], 3)] });
+    const top = store.rankings('all', config.get('minGames'), config.get('shownSpread'), 0, 10);
+    expect(top.map((r) => r.name)).toEqual(['Ana', 'Rui', 'Eva']);
+    expect(top[0].shown).toBeCloseTo(top[0].rating - 2 * top[0].rd, 6);
+    expect(store.rankOf(users[2].id, 'all', 5, 2)).toBe(3);
+    config.set(CONFIG.minGames.id, 10);
+    expect(store.rankings('all', config.get('minGames'), 2, 0, 10)).toEqual([]);
+  });
+
+  it('idle, a rating grows less sure, period by period, up to a new one', () => {
+    const { users, results, config } = accounts('Ana', 'Rui');
+    results.finish({ code: 'X', ranked: true, started: T0, ended: T0, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1), seat(1, users[1], 2)] });
+    const now = results.current(users[0].id, 'all', T0);
+    const later = results.current(users[0].id, 'all', T0 + 3 * config.get('periodDays') * DAY);
+    expect(later.rd).toBeGreaterThan(now.rd);
+    expect(results.current(users[0].id, 'all', T0 + 10_000 * DAY).rd).toBe(config.get('startDeviation'));
+  });
+});
+
+/** A client as the game is one, its own turns played by the computer (as in tests/net.test.ts). */
+class Client {
+  readonly inbox: ToClient[] = [];
+  seat = -1;
+  code = '';
+  lock: Lockstep | null = null;
+  brain: Brain | null = null;
+  private sent = 0;
+  readonly peer: Peer = { send: (m) => this.inbox.push(JSON.parse(JSON.stringify(m)) as ToClient) };
+  constructor(private readonly lobby: Lobby) {}
+  say(m: ToServer): void {
+    this.lobby.hear(this.peer, JSON.stringify(m));
+  }
+  read(): ToClient[] {
+    const got = this.inbox.splice(0);
+    for (const m of got) {
+      if (m.t === 'seat') [this.seat, this.code] = [m.seat, m.code];
+      else if (m.t === 'start') {
+        this.lock = new Lockstep(setUp(m.setup).match, this.seat);
+        this.brain = new Brain(SKILLS[1], 50 + this.seat);
+      } else if (m.t === 'inputs') this.lock?.take(m);
+    }
+    return got;
+  }
+  play(n: number): void {
+    const l = this.lock;
+    if (!l) return;
+    for (let k = 0; k < n && l.ready && l.match.phase !== 'over'; k++) l.step(l.tick < l.knownUpTo || !l.own ? NO_INPUT : (this.brain as Brain).next(l.match));
+    const b = l.batch(true);
+    if (b) this.say(b);
+    for (; this.sent < l.digests.length; this.sent++) this.say({ t: 'check', tick: (this.sent + 1) * EVERY, digest: l.digests[this.sent] });
+  }
+}
+
+const SETUP: MatchSetup = {
+  scenario: 'pc-case',
+  size: [3, 2, 3],
+  seed: 5,
+  teams: [
+    { name: 'Red', species: 'ant', color: 0, size: 1 },
+    { name: 'Blue', species: 'spider', color: 0, size: 1 },
+  ],
+  rules: { turnSeconds: 15, wind: 1 },
+  tuning: { version: 0, changed: { 'rules.retreat': 1 }, hash: 'x' },
+  fresh: true,
+};
+
+describe('a ranked room', () => {
+  it('needs accounts with confirmed emails, one seat an account; its rules are as shipped', () => {
+    const { store, sessions, results } = accounts('Ana', 'Rui');
+    const lobby = new Lobby(results);
+    const guest = new Client(lobby);
+    guest.say({ t: 'create', protocol: PROTOCOL, name: 'x', setup: SETUP, ranked: true });
+    expect(guest.read()).toEqual([{ t: 'error', message: 'a ranked room needs an account with its email confirmed' }]);
+    const late = store.createUser('Late', 'late@example.pt', 'h', null, 0) as User;
+    const lateSession = store.newSession(late.id, Date.now() + DAY);
+    const notYet = new Client(lobby);
+    notYet.say({ t: 'create', protocol: PROTOCOL, name: 'x', setup: SETUP, ranked: true, session: lateSession });
+    expect(notYet.read()[0]).toMatchObject({ t: 'error' });
+    const a = new Client(lobby);
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'whatever', setup: SETUP, ranked: true, session: sessions[0] });
+    a.read();
+    const room = lobby.rooms.get(a.code);
+    expect(room?.ranked).toBe(true);
+    // (the same account again: no)
+    const twice = new Client(lobby);
+    twice.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'y', session: sessions[0] });
+    expect(twice.read()).toEqual([{ t: 'error', message: 'that account already has a seat here' }]);
+    const b = new Client(lobby);
+    b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'y', session: sessions[1] });
+    const start = b.read().find((m) => m.t === 'start');
+    expect(start && start.t === 'start' ? start.setup.tuning.changed : null).toEqual({});
+    expect(start && start.t === 'start' ? start.setup.tuning.hash : '').toBe(TUNING.defaults().hash);
+  });
+
+  it('played to its end: every side told where it finished and how its ratings went; the match kept', () => {
+    const { store, users, sessions, results } = accounts('Ana', 'Rui');
+    const lobby = new Lobby(results);
+    const a = new Client(lobby);
+    const b = new Client(lobby);
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, ranked: true, session: sessions[0] });
+    a.read();
+    b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'b', session: sessions[1] });
+    let result: Extract<ToClient, { t: 'result' }> | undefined;
+    for (let n = 0; n < 40_000 && !result; n++) {
+      for (const c of [a, b]) {
+        const r = c.read().find((m): m is Extract<ToClient, { t: 'result' }> => m.t === 'result');
+        result ??= r;
+        c.play(12);
+      }
+    }
+    expect(result).toBeDefined();
+    const r = result as Extract<ToClient, { t: 'result' }>;
+    expect(r.ranked).toBe(true);
+    expect(r.players.map((p) => p.place).sort()).toEqual([1, 2]);
+    const winner = r.players.find((p) => p.place === 1) as (typeof r.players)[number];
+    expect(winner.ratings.all.after).toBeGreaterThan(winner.ratings.all.before);
+    const kept = store.matchById(r.id);
+    expect(kept?.players.map((p) => p.user)).toEqual(users.map((u) => u.id));
+    expect(kept?.players.every((p) => typeof p.stats.shots === 'number' && p.stats.shots > 0)).toBe(true);
+  });
+});

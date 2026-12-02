@@ -29,6 +29,8 @@ export class Lockstep {
   /** Checkpoints of the match as stepped here (one every `EVERY` ticks). */
   readonly digests: string[] = [];
   private events = '';
+  /** Told after every tick stepped, with its events (the server keeps the match's tally by it). */
+  onStep: ((events: Match['events']) => void) | null = null;
 
   constructor(
     readonly match: Match,
@@ -79,6 +81,7 @@ export class Lockstep {
       this.history.push([this.tick, c]);
     }
     this.match.step(this.input);
+    this.onStep?.(this.match.events);
     if (this.match.events.length) this.events += JSON.stringify(this.match.events);
     if (++this.tick % EVERY === 0) {
       this.digests.push(matchDigest(this.match, this.events));

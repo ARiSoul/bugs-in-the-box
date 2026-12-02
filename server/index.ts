@@ -9,6 +9,7 @@ import { WebSocketServer, type WebSocket } from 'ws';
 import { Api } from './api';
 import { ResendMailer } from './mail';
 import { Lobby, type Peer } from './room';
+import { Results } from './results';
 import { SqliteStore } from './store';
 
 const port = Number(process.env.PORT ?? 8787);
@@ -17,7 +18,6 @@ const IDLE_MS = 30 * 60 * 1000;
 /** A message bigger than this is not read (a batch of inputs is a few hundred bytes). */
 const MAX_BYTES = 256 * 1024;
 
-const lobby = new Lobby();
 /** The accounts, in one SQLite file (`DB`, by default server/data/bugs.db); Discord sign-in if it is set up. */
 const dbPath = process.env.DB ?? 'server/data/bugs.db';
 if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
@@ -29,6 +29,8 @@ const discord = process.env.DISCORD_ID && process.env.DISCORD_SECRET && process.
 const mailer = process.env.RESEND_API_KEY && process.env.MAIL_FROM ? new ResendMailer(process.env.RESEND_API_KEY, process.env.MAIL_FROM) : undefined;
 const origins = (process.env.GAME_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
 const api = new Api(store, { discord, mailer, origins });
+/** The rooms: matches that end are kept, and the ranked ones rated. */
+const lobby = new Lobby(new Results(store, api.config));
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */
 const http = createServer((req, res) => {
   if (api.handles(req, res)) return;

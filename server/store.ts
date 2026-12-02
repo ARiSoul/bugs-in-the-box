@@ -24,6 +24,52 @@ export interface Profile {
 
 export const EMPTY_PROFILE: Profile = Object.freeze({ teams: Object.freeze({}) });
 
+/** A rating as kept: Glicko-2's three numbers, the games it is of, the ones won, when it last changed (ms). */
+export interface Kept {
+  readonly rating: number;
+  readonly rd: number;
+  readonly vol: number;
+  readonly games: number;
+  readonly wins: number;
+  readonly last: number;
+}
+
+/** A player of a match, as kept: its seat, account (none: a guest), name, species, place, what it did, its ratings before and after. */
+export interface PlayerRecord {
+  readonly seat: number;
+  readonly user: number | null;
+  readonly name: string;
+  readonly species: string;
+  readonly place: number;
+  readonly left: boolean;
+  readonly stats: Readonly<Record<string, number>>;
+  /** By scope ('all', a species): the rating shown before and after (none: not rated). */
+  readonly ratings: Readonly<Record<string, { before: number; after: number }>>;
+}
+
+/** A match as kept: its room, whether rated, when, its map, its players. */
+export interface MatchRecordRow {
+  readonly id: number;
+  readonly code: string;
+  readonly ranked: boolean;
+  readonly started: number;
+  readonly ended: number;
+  readonly scenario: string;
+  readonly players: readonly PlayerRecord[];
+}
+
+/** A row of the rankings. */
+export interface RankRow {
+  readonly user: number;
+  readonly name: string;
+  readonly rating: number;
+  readonly rd: number;
+  /** The rating shown: less its deviation, so many times. */
+  readonly shown: number;
+  readonly games: number;
+  readonly wins: number;
+}
+
 /** What a one-time link is for: to confirm an email, or to set a new password. */
 export type LinkKind = 'confirm' | 'reset';
 
@@ -57,6 +103,21 @@ export interface Store extends ConfigStore {
   useLink(token: string, kind: LinkKind, now: number): { user: number; back: string } | null;
   profile(user: number): Profile;
   setProfile(user: number, p: Profile): void;
+  /** A user's rating in a scope ('all', or a species), if it has one. */
+  rating(user: number, scope: string): Kept | null;
+  setRating(user: number, scope: string, r: Kept): void;
+  /** Rated games two accounts played against each other on a day (days since 1970). */
+  pairGames(a: number, b: number, day: number): number;
+  addPairGame(a: number, b: number, day: number): void;
+  /** A match ended: kept, with its setup and inputs (JSON). Its id. */
+  addMatch(m: Omit<MatchRecordRow, 'id'>, setup: string, inputs: string): number;
+  matchById(id: number): MatchRecordRow | null;
+  /** A user's last matches, the latest first. */
+  matchesOf(user: number, limit: number): MatchRecordRow[];
+  /** The rankings of a scope: those with minGames or more, by their shown rating (rating less spread deviations). */
+  rankings(scope: string, minGames: number, spread: number, offset: number, limit: number): RankRow[];
+  /** Where a user stands in them (1: first), if listed. */
+  rankOf(user: number, scope: string, minGames: number, spread: number): number | null;
   close(): void;
 }
 
@@ -87,6 +148,29 @@ export class SqliteStore implements Store {
         user INTEGER PRIMARY KEY REFERENCES users(id),
         json TEXT NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS ratings (
+        user INTEGER NOT NULL REFERENCES users(id),
+        scope TEXT NOT NULL,
+        rating REAL NOT NULL, rd REAL NOT NULL, vol REAL NOT NULL,
+        games INTEGER NOT NULL, wins INTEGER NOT NULL, last INTEGER NOT NULL,
+        PRIMARY KEY (user, scope)
+      );
+      CREATE TABLE IF NOT EXISTS pair_days (
+        a INTEGER NOT NULL, b INTEGER NOT NULL, day INTEGER NOT NULL, n INTEGER NOT NULL,
+        PRIMARY KEY (a, b, day)
+      );
+      CREATE TABLE IF NOT EXISTS matches (
+        id INTEGER PRIMARY KEY,
+        code TEXT NOT NULL, ranked INTEGER NOT NULL, started INTEGER NOT NULL, ended INTEGER NOT NULL,
+        scenario TEXT NOT NULL, setup TEXT NOT NULL, inputs TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS match_players (
+        match INTEGER NOT NULL REFERENCES matches(id),
+        seat INTEGER NOT NULL, user INTEGER, name TEXT NOT NULL, species TEXT NOT NULL,
+        place INTEGER NOT NULL, left INTEGER NOT NULL, stats TEXT NOT NULL, ratings TEXT NOT NULL,
+        PRIMARY KEY (match, seat)
+      );
+      CREATE INDEX IF NOT EXISTS match_players_user ON match_players(user, match);
       CREATE TABLE IF NOT EXISTS settings (
         id TEXT PRIMARY KEY,
         value REAL NOT NULL
@@ -206,6 +290,70 @@ export class SqliteStore implements Store {
 
   setProfile(u: number, p: Profile): void {
     this.db.prepare('INSERT INTO profiles (user, json) VALUES (?, ?) ON CONFLICT(user) DO UPDATE SET json = excluded.json').run(u, JSON.stringify(p));
+  }
+
+  rating(u: number, scope: string): Kept | null {
+    const r = this.db.prepare('SELECT rating, rd, vol, games, wins, last FROM ratings WHERE user = ? AND scope = ?').get(u, scope) as Record<string, number> | undefined;
+    return r ? { rating: Number(r.rating), rd: Number(r.rd), vol: Number(r.vol), games: Number(r.games), wins: Number(r.wins), last: Number(r.last) } : null;
+  }
+
+  setRating(u: number, scope: string, r: Kept): void {
+    this.db
+      .prepare('INSERT INTO ratings (user, scope, rating, rd, vol, games, wins, last) VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(user, scope) DO UPDATE SET rating = excluded.rating, rd = excluded.rd, vol = excluded.vol, games = excluded.games, wins = excluded.wins, last = excluded.last')
+      .run(u, scope, r.rating, r.rd, r.vol, r.games, r.wins, r.last);
+  }
+
+  pairGames(a: number, b: number, day: number): number {
+    const r = this.db.prepare('SELECT n FROM pair_days WHERE a = ? AND b = ? AND day = ?').get(Math.min(a, b), Math.max(a, b), day) as { n: number } | undefined;
+    return r ? Number(r.n) : 0;
+  }
+
+  addPairGame(a: number, b: number, day: number): void {
+    this.db.prepare('INSERT INTO pair_days (a, b, day, n) VALUES (?, ?, ?, 1) ON CONFLICT(a, b, day) DO UPDATE SET n = n + 1').run(Math.min(a, b), Math.max(a, b), day);
+  }
+
+  addMatch(m: Omit<MatchRecordRow, 'id'>, setup: string, inputs: string): number {
+    const r = this.db.prepare('INSERT INTO matches (code, ranked, started, ended, scenario, setup, inputs) VALUES (?, ?, ?, ?, ?, ?, ?)').run(m.code, m.ranked ? 1 : 0, m.started, m.ended, m.scenario, setup, inputs);
+    const id = Number(r.lastInsertRowid);
+    const add = this.db.prepare('INSERT INTO match_players (match, seat, user, name, species, place, left, stats, ratings) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)');
+    for (const p of m.players) add.run(id, p.seat, p.user, p.name, p.species, p.place, p.left ? 1 : 0, JSON.stringify(p.stats), JSON.stringify(p.ratings));
+    return id;
+  }
+
+  matchById(id: number): MatchRecordRow | null {
+    const m = this.db.prepare('SELECT id, code, ranked, started, ended, scenario FROM matches WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    if (!m) return null;
+    const players = (this.db.prepare('SELECT seat, user, name, species, place, left, stats, ratings FROM match_players WHERE match = ? ORDER BY seat').all(id) as Record<string, unknown>[]).map((p) => ({
+      seat: Number(p.seat),
+      user: p.user === null ? null : Number(p.user),
+      name: String(p.name),
+      species: String(p.species),
+      place: Number(p.place),
+      left: Number(p.left) === 1,
+      stats: JSON.parse(String(p.stats)) as Record<string, number>,
+      ratings: JSON.parse(String(p.ratings)) as PlayerRecord['ratings'],
+    }));
+    return { id: Number(m.id), code: String(m.code), ranked: Number(m.ranked) === 1, started: Number(m.started), ended: Number(m.ended), scenario: String(m.scenario), players };
+  }
+
+  matchesOf(u: number, limit: number): MatchRecordRow[] {
+    const ids = this.db.prepare('SELECT match FROM match_players WHERE user = ? ORDER BY match DESC LIMIT ?').all(u, limit) as { match: number }[];
+    return ids.map((r) => this.matchById(Number(r.match))).filter((m): m is MatchRecordRow => m !== null);
+  }
+
+  rankings(scope: string, minGames: number, spread: number, offset: number, limit: number): RankRow[] {
+    const rows = this.db
+      .prepare('SELECT r.user, u.name, r.rating, r.rd, r.games, r.wins, r.rating - ? * r.rd AS shown FROM ratings r JOIN users u ON u.id = r.user WHERE r.scope = ? AND r.games >= ? ORDER BY shown DESC, r.games DESC, u.id LIMIT ? OFFSET ?')
+      .all(spread, scope, minGames, limit, offset) as Record<string, unknown>[];
+    return rows.map((r) => ({ user: Number(r.user), name: String(r.name), rating: Number(r.rating), rd: Number(r.rd), shown: Number(r.shown), games: Number(r.games), wins: Number(r.wins) }));
+  }
+
+  rankOf(u: number, scope: string, minGames: number, spread: number): number | null {
+    const me = this.rating(u, scope);
+    if (!me || me.games < minGames) return null;
+    const shown = me.rating - spread * me.rd;
+    const r = this.db.prepare('SELECT COUNT(*) AS n FROM ratings WHERE scope = ? AND games >= ? AND rating - ? * rd > ?').get(scope, minGames, spread, shown) as { n: number };
+    return Number(r.n) + 1;
   }
 
   close(): void {
