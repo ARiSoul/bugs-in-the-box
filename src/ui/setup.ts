@@ -515,6 +515,7 @@ export class EndScreen {
   private readonly head = make('div', 'head');
   private readonly counts = make('div', 'counts');
   private readonly gains = make('div', 'gains');
+  private readonly rating = make('p', 'rated');
   /** The next match is fought on the map as this one left it. */
   keeps = false;
 
@@ -541,13 +542,19 @@ export class EndScreen {
     );
     pick(false);
     maps.append(...of);
-    this.root.append(this.head, this.counts, this.gains, maps, row);
+    this.root.append(this.head, this.counts, this.rating, this.gains, maps, row);
     this.root.hidden = true;
     document.body.append(this.root);
     window.addEventListener('keydown', (e) => {
       if (this.root.hidden || e.code !== 'Enter' || e.target instanceof HTMLButtonElement) return;
       onAgain();
     });
+  }
+
+  /** A line of what the match was worth to the ratings (online, once the server says); '': none. */
+  rated(text: string): void {
+    this.rating.textContent = text;
+    this.rating.hidden = text === '';
   }
 
   /** `numbers`: each with its label. */

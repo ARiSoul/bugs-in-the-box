@@ -31,6 +31,8 @@ export class AccountPane {
     private readonly names: TeamNames,
     /** Where links and Discord send the player back to (this page, without its end). */
     private readonly back: () => string,
+    /** Told who is signed in, each time it is known anew (null: nobody). */
+    private readonly changed: (me: Me | null) => void = () => {},
   ) {}
 
   /** Who is signed in now (null: nobody, or not known yet). */
@@ -59,6 +61,7 @@ export class AccountPane {
     if (!this.client.signedIn) return;
     void this.client.me().then((r) => {
       this.me = r.ok ? r.value : null;
+      this.changed(this.me);
       if (!r.ok) this.said = r.why;
       // (the account's names win where it has some; else this device's go up to it)
       if (r.ok) {
@@ -99,6 +102,7 @@ export class AccountPane {
     out.addEventListener('click', () => {
       void this.client.signOut().then(() => {
         this.me = null;
+        this.changed(null);
         this.said = '';
         this.mode = 'signin';
         this.draw(pane);

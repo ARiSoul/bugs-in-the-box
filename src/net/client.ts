@@ -90,17 +90,18 @@ export class NetClient {
   }
 
   /** Make a room with `setup`; its code and this seat's token. */
-  async create(name: string, setup: MatchSetup): Promise<{ code: string; token: string }> {
+  /** Make a room (`ranked`: its result goes into the ratings; it needs `session`, an account with its email confirmed). */
+  async create(name: string, setup: MatchSetup, session?: string, ranked = false): Promise<{ code: string; token: string }> {
     const seat = this.next((m) => (m.t === 'seat' ? m : null), 8000);
-    this.send({ t: 'create', protocol: PROTOCOL, name, setup });
+    this.send({ t: 'create', protocol: PROTOCOL, name, setup, session, ranked });
     const s = await seat;
     return { code: s.code, token: s.token };
   }
 
   /** Take a seat in room `code` (with a token: one's own again). */
-  join(code: string, name: string, token: string | undefined, growths: Record<string, Growth>, names?: Readonly<Record<string, readonly string[]>>): Promise<{ seat: number; token: string }> {
+  join(code: string, name: string, token: string | undefined, growths: Record<string, Growth>, names?: Readonly<Record<string, readonly string[]>>, session?: string): Promise<{ seat: number; token: string }> {
     const seat = this.next((m) => (m.t === 'seat' ? m : null), 8000);
-    this.send({ t: 'join', protocol: PROTOCOL, code, name, token, growths, names });
+    this.send({ t: 'join', protocol: PROTOCOL, code, name, token, growths, names, session });
     return seat;
   }
 }

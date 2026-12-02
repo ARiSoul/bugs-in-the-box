@@ -44,6 +44,7 @@ export class SettingsPage {
     private readonly hooks: SettingsHooks,
   ) {
     this.root.id = 'settings';
+    this.root.className = 'page';
     this.root.hidden = true;
     this.root.setAttribute('role', 'dialog');
     this.root.setAttribute('aria-label', 'Settings');

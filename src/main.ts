@@ -75,6 +75,7 @@ import { SettingsPage } from './ui/settingsPage';
 import { MapSight } from './game/mapSight';
 import { AccountClient, httpOf } from './net/account';
 import { AccountPane } from './ui/accountPane';
+import { RankingsPage } from './ui/rankingsPage';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
@@ -228,7 +229,7 @@ async function enterRoom(code: string): Promise<Online> {
       if (m.t === 'presence') [seen.names, seen.here] = [m.names, m.here];
     });
     const started = client.next((m) => (m.t === 'start' ? m : null));
-    const { seat, token } = await client.join(code, data.settings.get<string>('name') ?? '', sessionStorage.getItem(tokenKey(code)) ?? undefined, growths, teamNames);
+    const { seat, token } = await client.join(code, data.settings.get<string>('name') ?? '', sessionStorage.getItem(tokenKey(code)) ?? undefined, growths, teamNames, data.settings.get<string>('session') ?? undefined);
     sessionStorage.setItem(tokenKey(code), token);
     const link = `${location.origin}${location.pathname}?room=${code}${params.get('server') ? `&server=${encodeURIComponent(params.get('server') as string)}` : ''}`;
     const wait = waitingBox(code, link, leaveRoom);
@@ -784,6 +785,8 @@ let match: Match;
 let mapSight: MapSight | null = null;
 /** Whose mini-map it is: online, this side's; else the last side a player here played (the computer's, if none has). */
 let mapViewer = -1;
+/** Online, what the server said the match was worth to this side ('': not said yet, or not online). */
+let resultLine = '';
 /** A special attack starts: its scene is set up with the frame's bugs in place. */
 let bowPending = false;
 /** The turntable's turn when the drawn ground was indexed. */
@@ -1750,6 +1753,10 @@ const accountPane = new AccountPane(
     },
   },
   () => location.origin + location.pathname + location.search,
+  (me) => {
+    myName = me?.user.name ?? null;
+    accountButton.textContent = myName ?? 'Sign in';
+  },
 );
 const settingsPage = new SettingsPage(player, soundMenu, controls, {
   account: (pane) => accountPane.fill(pane),
@@ -1943,7 +1950,7 @@ const setup = new SetupScreen(choice, {
 /** Make a room with the setup as it is, or join one by its code: either way, the page goes to the room's address. */
 const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
   name: (n) => data.settings.set('name', n),
-  create: async (name) => {
+  create: async (name, ranked) => {
     data.settings.set('name', name);
     const sc = scenarioById(choice.scenario);
     const grown = (i: number): MatchSetup['teams'][number]['growth'] => (choice.equal ? undefined : i === 0 ? profile.growth(choice.species[0].id) : { level: 1, passives: [], items: {} });
@@ -1958,7 +1965,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
     };
     const client = new NetClient(serverUrl(params, location));
     await client.open();
-    const { code, token } = await client.create(name, setup);
+    const { code, token } = await client.create(name, setup, data.settings.get<string>('session') ?? undefined, ranked);
     sessionStorage.setItem(tokenKey(code), token);
     goToRoom(code);
   },
@@ -1984,8 +1991,24 @@ accountButton.addEventListener('click', () => {
   settingsPage.open('account');
   accountButton.blur();
 });
-void account.me().then((r) => (accountButton.textContent = r.ok ? r.value.user.name : 'Sign in'));
-setup.root.append(soundMenu.panel(), gear, accountButton, speciesPage.root);
+let myName: string | null = null;
+void account.me().then((r) => {
+  accountButton.textContent = r.ok ? r.value.user.name : 'Sign in';
+  myName = r.ok ? r.value.user.name : null;
+});
+/** The rankings, beside the account. */
+const rankingsPage = new RankingsPage(account, () => accountPane.who?.user.name ?? myName);
+const rankingsButton = document.createElement('button');
+rankingsButton.className = 'account-open';
+rankingsButton.textContent = 'Rankings';
+rankingsButton.addEventListener('click', () => {
+  rankingsPage.open();
+  rankingsButton.blur();
+});
+const topRight = document.createElement('div');
+topRight.className = 'menu-top';
+topRight.append(rankingsButton, accountButton);
+setup.root.append(soundMenu.panel(), gear, topRight, speciesPage.root);
 // (an email's link: the Account tab, to confirm, or to set a new password; also when it comes to a page already open)
 function openByLink(): void {
   if (!cameByLink) return;
@@ -2177,6 +2200,7 @@ function showEnding(): void {
     });
   if (w >= 0) ending.show(`${match.teams[w].name.replace('Cockroaches', 'Roaches')} win`, SIDES[w]?.css ?? '#ffb547', numbers, gains);
   else ending.show('Nobody left', '#ffb547', numbers, gains);
+  ending.rated(resultLine);
 }
 heroes.onLand = () => sound.play('land');
 heroes.onShow = () => sound.play('tick');
@@ -2849,6 +2873,16 @@ if (online) {
     } else if (m.t === 'held') o.held = m.why ? { why: m.why, until: performance.now() + m.left * 1000 } : null;
     else if (m.t === 'desync') o.desync = m.tick;
     else if (m.t === 'standIn') o.standIn[m.seat] = m.on;
+    // (the server kept the match: where this side finished, its ratings, its experience; said on the end screen)
+    else if (m.t === 'result') {
+      const p = m.players.find((q) => q.seat === o.seat);
+      if (p) {
+        const r = p.ratings.all;
+        const sign = (n: number): string => (n >= 0 ? `+${n}` : String(n));
+        resultLine = `${p.place === 1 ? 'Won' : `Place ${p.place} of ${m.players.length}`}${m.ranked && r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : m.ranked ? '' : ' · not ranked'}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
+        ending.rated(resultLine);
+      }
+    }
     else if (m.t === 'refused') console.warn(`the room refused: ${m.why}`);
   });
   online.client.onLost = () => {

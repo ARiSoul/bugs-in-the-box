@@ -6,6 +6,34 @@ export interface Me {
   readonly profile: { readonly teams: Readonly<Record<string, readonly string[]>> };
 }
 
+/** A page of the rankings, as the server gives it. */
+export interface Rankings {
+  readonly scope: string;
+  readonly minGames: number;
+  readonly rows: readonly { readonly rank: number; readonly name: string; readonly rating: number; readonly games: number; readonly wins: number }[];
+  readonly you: { readonly name: string; readonly rank: number | null; readonly rating: number; readonly games: number; readonly wins: number } | null;
+}
+
+/** A match as anyone may see it. */
+export interface MatchPage {
+  readonly id: number;
+  readonly ranked: boolean;
+  readonly ended: number;
+  readonly minutes: number;
+  readonly scenario: string;
+  readonly players: readonly { readonly name: string; readonly species: string; readonly place: number; readonly left: boolean; readonly stats: Readonly<Record<string, number>>; readonly ratings: Readonly<Record<string, { before: number; after: number }>> }[];
+}
+
+/** A player's public page. */
+export interface PlayerPage {
+  readonly name: string;
+  readonly since: number;
+  readonly minGames: number;
+  readonly ratings: Readonly<Record<string, { rating: number; games: number; wins: number; rank: number | null }>>;
+  readonly growth: Readonly<Record<string, number>>;
+  readonly matches: readonly MatchPage[];
+}
+
 /** What a call to the accounts came to: what it gave, or why not. */
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: string };
 
@@ -93,7 +121,17 @@ export class AccountClient {
     return this.call('PUT', '/api/profile', { teams });
   }
 
-  private async signWith(path: string, body: Record<string, string>): Promise<Answer<Me>> {
+  /** A page of the rankings of a scope ('all', or a species), and where this player stands, if signed in. */
+  rankings(scope: string): Promise<Answer<Rankings>> {
+    return this.call('GET', `/api/rankings?scope=${encodeURIComponent(scope)}`);
+  }
+
+  /** A player's public page. */
+  player(name: string): Promise<Answer<PlayerPage>> {
+    return this.call('GET', `/api/players/${encodeURIComponent(name)}`);
+  }
+
+    private async signWith(path: string, body: Record<string, string>): Promise<Answer<Me>> {
     const r = await this.call<{ token: string }>('POST', path, body);
     if (!r.ok) return r;
     this.set(r.value.token);

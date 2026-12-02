@@ -20,7 +20,7 @@ export class OnlineBox {
 
   constructor(
     defaultName: string,
-    private readonly on: { create(name: string): Promise<void>; join(code: string, name: string): void; name(name: string): void },
+    private readonly on: { create(name: string, ranked: boolean): Promise<void>; join(code: string, name: string): void; name(name: string): void },
   ) {
     this.root.id = 'online';
     this.root.hidden = true;
@@ -35,11 +35,14 @@ export class OnlineBox {
     this.name.addEventListener('change', () => this.on.name(this.name.value.trim()));
     who.append(this.name);
     const create = make('button', 'online-create', '<b>Make a room</b><span>with this map, these teams and rules</span>');
+    // (ranked: it counts for the rankings; every player signed in with a confirmed email, the rules as shipped)
+    const ranked = make('label', 'online-ranked', '<input type="checkbox" /><span><b>Ranked</b><small>counts for the rankings: every player signed in with a confirmed email; the rules as shipped</small></span>');
+    const rankedBox = ranked.querySelector('input') as HTMLInputElement;
     create.addEventListener('click', () => {
       this.say('Making the room…');
       create.disabled = true;
       void this.on
-        .create(this.name.value.trim())
+        .create(this.name.value.trim(), rankedBox.checked)
         .catch((e: unknown) => this.say(e instanceof Error ? e.message : String(e), true))
         .finally(() => (create.disabled = false));
     });
@@ -64,7 +67,7 @@ export class OnlineBox {
     join.append(make('span', '', 'Or join a room'), this.code, go);
     const close = make('button', 'online-close', 'Close');
     close.addEventListener('click', () => this.toggle(false));
-    box.append(who, create, join, this.note, close);
+    box.append(who, ranked, create, join, this.note, close);
     this.root.append(box);
     this.root.addEventListener('pointerdown', (e) => {
       if (e.target === this.root) this.toggle(false);
