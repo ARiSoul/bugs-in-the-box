@@ -1,8 +1,8 @@
-import { nameWhy, passwordWhy } from './accounts';
+import { emailWhy, nameWhy, passwordWhy } from './accounts';
 
 /** Who is signed in, as the server says. */
 export interface Me {
-  readonly user: { readonly id: number; readonly name: string; readonly discord: boolean };
+  readonly user: { readonly id: number; readonly name: string; readonly discord: boolean; readonly email: string | null; readonly confirmed: boolean };
   readonly profile: { readonly teams: Readonly<Record<string, readonly string[]>> };
 }
 
@@ -39,14 +39,41 @@ export class AccountClient {
     return `${this.base}/api/auth/discord?back=${encodeURIComponent(back)}`;
   }
 
-  signUp(name: string, password: string): Promise<Answer<Me>> {
-    const why = nameWhy(name) ?? passwordWhy(password);
+  /** A new account; a link to confirm its email goes to it, and comes back to `back`. */
+  signUp(name: string, email: string, password: string, back: string): Promise<Answer<Me>> {
+    const why = nameWhy(name) ?? emailWhy(email.trim()) ?? passwordWhy(password);
     if (why) return Promise.resolve({ ok: false, why });
-    return this.signWith('/api/signup', name, password);
+    return this.signWith('/api/signup', { name, email: email.trim(), password, back });
   }
 
   signIn(name: string, password: string): Promise<Answer<Me>> {
-    return this.signWith('/api/login', name, password);
+    return this.signWith('/api/login', { name, password });
+  }
+
+  /** The link's token (from `#confirm=`): the email confirmed. */
+  confirm(token: string): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/confirm', { token });
+  }
+
+  confirmAgain(back: string): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/confirm/again', { back });
+  }
+
+  /** A link to set a new password, sent to `email` if it has an account (the answer is the same if not). */
+  forgot(email: string, back: string): Promise<Answer<{ ok: true }>> {
+    const why = emailWhy(email.trim());
+    if (why) return Promise.resolve({ ok: false, why });
+    return this.call('POST', '/api/forgot', { email: email.trim(), back });
+  }
+
+  /** The link's token (from `#reset=`) and a new password: signed in with it. */
+  async reset(token: string, password: string): Promise<Answer<Me>> {
+    const why = passwordWhy(password);
+    if (why) return { ok: false, why };
+    const r = await this.call<{ token: string }>('POST', '/api/reset', { token, password });
+    if (!r.ok) return r;
+    this.set(r.value.token);
+    return this.me();
   }
 
   async signOut(): Promise<void> {
@@ -66,8 +93,8 @@ export class AccountClient {
     return this.call('PUT', '/api/profile', { teams });
   }
 
-  private async signWith(path: string, name: string, password: string): Promise<Answer<Me>> {
-    const r = await this.call<{ token: string }>('POST', path, { name, password });
+  private async signWith(path: string, body: Record<string, string>): Promise<Answer<Me>> {
+    const r = await this.call<{ token: string }>('POST', path, body);
     if (!r.ok) return r;
     this.set(r.value.token);
     return this.me();

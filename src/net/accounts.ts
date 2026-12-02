@@ -18,6 +18,14 @@ export function nameWhy(name: string): string | null {
   return NAME_RULE.test(name) ? null : '3 to 20 letters, digits, spaces, _ or -';
 }
 
+/** An email: something@somewhere.tld, no spaces, at most 254 characters (the server checks it is theirs by a link). */
+export const EMAIL_RULE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+/** Why an email will not do (null: it will). */
+export function emailWhy(email: string): string | null {
+  return email.length <= 254 && EMAIL_RULE.test(email) ? null : 'an email, as name@example.com';
+}
+
 /** Why a password will not do (null: it will). */
 export function passwordWhy(pass: string): string | null {
   if (pass.length < PASSWORD_LEAST) return `at least ${PASSWORD_LEAST} characters`;

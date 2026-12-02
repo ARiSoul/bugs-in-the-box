@@ -7,6 +7,7 @@ import { dirname } from 'node:path';
 import { createServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Api } from './api';
+import { ResendMailer } from './mail';
 import { Lobby, type Peer } from './room';
 import { SqliteStore } from './store';
 
@@ -22,7 +23,10 @@ const dbPath = process.env.DB ?? 'server/data/bugs.db';
 if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
 const store = new SqliteStore(dbPath);
 const discord = process.env.DISCORD_ID && process.env.DISCORD_SECRET && process.env.DISCORD_CALLBACK ? { id: process.env.DISCORD_ID, secret: process.env.DISCORD_SECRET, callback: process.env.DISCORD_CALLBACK } : null;
-const api = new Api(store, discord);
+// (emails by Resend, with `RESEND_API_KEY` and `MAIL_FROM`; else in this log; links back only to `GAME_ORIGINS`, by commas)
+const mailer = process.env.RESEND_API_KEY && process.env.MAIL_FROM ? new ResendMailer(process.env.RESEND_API_KEY, process.env.MAIL_FROM) : undefined;
+const origins = (process.env.GAME_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
+const api = new Api(store, { discord, mailer, origins });
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */
 const http = createServer((req, res) => {
   if (api.handles(req, res)) return;

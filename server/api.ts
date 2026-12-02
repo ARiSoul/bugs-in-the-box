@@ -1,15 +1,21 @@
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
-import { nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
+import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
+import { LogMailer, mailOf, type Mailer } from './mail';
 import type { Store, User } from './store';
 
-/** A session lasts this long (ms). */
+/** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
 export const SESSION_MS = 30 * 24 * 3600 * 1000;
+export const CONFIRM_MS = 24 * 3600 * 1000;
+export const RESET_MS = 3600 * 1000;
 /** A body bigger than this is not read. */
 const BODY_MOST = 16 * 1024;
-/** Tries at signing in or up, a minute, from one address. */
+/** Tries at signing in or up (or asking for a new password), a minute, from one address. */
 const TRIES = 12;
+/** Accounts not confirmed yet, made a day from one address, at most; a link sent again at most this often (ms). */
+export const UNCONFIRMED_A_DAY = 3;
+const AGAIN_MS = 60_000;
 
 /** A password kept as `scrypt$salt$hash` (hex): never the password itself. */
 export function hashPassword(pass: string): string {
@@ -34,26 +40,57 @@ export interface DiscordApp {
   readonly callback: string;
 }
 
+export interface ApiOptions {
+  readonly discord?: DiscordApp | null;
+  /** What sends the emails (none: the server's log). */
+  readonly mailer?: Mailer;
+  /**
+   * The game's own addresses (origins) that links and Discord may send a player back to; none: only this computer's
+   * (localhost), for development. Anything else is refused: no link of ours sends anyone elsewhere.
+   */
+  readonly origins?: readonly string[];
+  readonly clock?: () => number;
+  /** What fetches from Discord (a test gives its own). */
+  readonly fetcher?: typeof fetch;
+}
+
 /**
  * The accounts' API, over plain HTTP (JSON; the session's token in `Authorization: Bearer`):
- * - `POST /api/signup` `{ name, password }`, `POST /api/login` the same: `{ token, user }`;
+ * - `POST /api/signup` `{ name, email, password, back }`: the account, and a link to confirm its email sent to it;
+ *   `POST /api/login` `{ name, password }`: `{ token, user }`;
+ * - `POST /api/confirm` `{ token }` (the link's); `POST /api/confirm/again` `{ back }`: the link sent again;
+ * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
+ *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
  * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
  *   `GET /api/info`: `{ discord }`, whether this server signs in with Discord.
- * Any origin may call it (the game may be served from elsewhere): no cookies, only the token.
+ * The emails' links go to the game (`back#confirm=…`, `back#reset=…`), which sends their token here: a link opened by a
+ * mail scanner does nothing. Any origin may call it: no cookies, only the token.
  */
 export class Api {
   private readonly tries = new Map<string, { n: number; since: number }>();
+  /** Accounts not yet confirmed made from each address today: how many, since when. */
+  private readonly made = new Map<string, { n: number; since: number }>();
+  /** When each account last had its link sent again. */
+  private readonly again = new Map<number, number>();
   /** Discord sign-ins on their way: the state sent, where to go back to, till when (ms). */
   private readonly states = new Map<string, { back: string; until: number }>();
+  private readonly discord: DiscordApp | null;
+  private readonly mailer: Mailer;
+  private readonly origins: readonly string[];
+  private readonly clock: () => number;
+  private readonly fetcher: typeof fetch;
 
   constructor(
     private readonly store: Store,
-    private readonly discord: DiscordApp | null = null,
-    private readonly clock: () => number = () => Date.now(),
-    /** What fetches from Discord (a test gives its own). */
-    private readonly fetcher: typeof fetch = fetch,
-  ) {}
+    o: ApiOptions = {},
+  ) {
+    this.discord = o.discord ?? null;
+    this.mailer = o.mailer ?? new LogMailer();
+    this.origins = o.origins ?? [];
+    this.clock = o.clock ?? (() => Date.now());
+    this.fetcher = o.fetcher ?? fetch;
+  }
 
   /** Whether this request is the API's: then it answers it. */
   handles(req: IncomingMessage, res: ServerResponse): boolean {
@@ -63,30 +100,55 @@ export class Api {
     return true;
   }
 
+  /** Whether a player may be sent back to `back`: one of the game's own addresses (or, with none given, this computer). */
+  backOk(back: string): boolean {
+    let u: URL;
+    try {
+      u = new URL(back);
+    } catch {
+      return false;
+    }
+    if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+    if (this.origins.length === 0) return u.hostname === 'localhost' || u.hostname === '127.0.0.1';
+    return this.origins.includes(u.origin);
+  }
+
   private async answer(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     if (req.method === 'OPTIONS') return send(res, 204, null);
     const route = `${req.method} ${url.pathname}`;
     const who = req.socket.remoteAddress ?? '';
-    if (route === 'POST /api/signup' || route === 'POST /api/login') {
-      if (!this.mayTry(who)) return send(res, 429, { error: 'too many tries: wait a minute' });
-      const body = await readBody(req);
-      const name = typeof body?.name === 'string' ? body.name : '';
-      const password = typeof body?.password === 'string' ? body.password : '';
-      if (route === 'POST /api/signup') {
-        const why = nameWhy(name) ?? passwordWhy(password);
-        if (why) return send(res, 400, { error: why });
-        const u = this.store.createUser(name, hashPassword(password), null, this.clock());
-        if (!u) return send(res, 409, { error: 'that name is taken' });
-        return send(res, 200, this.signedIn(u));
-      }
-      const u = this.store.userByName(name);
-      if (!u || !passwordIs(password, u.pass)) return send(res, 401, { error: 'no such name, or not its password' });
-      const { pass: _, ...plain } = u;
-      return send(res, 200, this.signedIn(plain));
-    }
     if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
     if (route === 'GET /api/auth/discord') return this.toDiscord(res, url);
     if (route === 'GET /api/auth/discord/callback') return this.fromDiscord(res, url);
+    if (route === 'POST /api/signup' || route === 'POST /api/login' || route === 'POST /api/forgot' || route === 'POST /api/reset' || route === 'POST /api/confirm') {
+      if (!this.mayTry(who)) return send(res, 429, { error: 'too many tries: wait a minute' });
+      const body = (await readBody(req)) ?? {};
+      const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
+      if (route === 'POST /api/signup') return this.signUp(res, who, str('name'), str('email').trim().toLowerCase(), str('password'), str('back'));
+      if (route === 'POST /api/login') {
+        const u = this.store.userByName(str('name'));
+        if (!u || !passwordIs(str('password'), u.pass)) return send(res, 401, { error: 'no such name, or not its password' });
+        const { pass: _, ...plain } = u;
+        return send(res, 200, this.signedIn(plain));
+      }
+      if (route === 'POST /api/forgot') return this.forgot(res, str('email').trim().toLowerCase(), str('back'));
+      if (route === 'POST /api/confirm') {
+        const l = this.store.useLink(str('token'), 'confirm', this.clock());
+        if (!l) return send(res, 400, { error: 'that link is used, or too old: ask for another' });
+        this.store.setConfirmed(l.user);
+        return send(res, 200, { ok: true });
+      }
+      // (a new password: the link's user, every other session ended; the email is theirs, so it is confirmed too)
+      const why = passwordWhy(str('password'));
+      if (why) return send(res, 400, { error: why });
+      const l = this.store.useLink(str('token'), 'reset', this.clock());
+      const u = l ? this.store.userById(l.user) : null;
+      if (!u) return send(res, 400, { error: 'that link is used, or too old: ask for another' });
+      this.store.setPassword(u.id, hashPassword(str('password')));
+      this.store.setConfirmed(u.id);
+      this.store.endSessions(u.id);
+      return send(res, 200, this.signedIn(this.store.userById(u.id) as User));
+    }
     // (the rest is a signed-in player's)
     const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
     const id = token ? this.store.session(token, this.clock()) : null;
@@ -96,7 +158,18 @@ export class Api {
       this.store.endSession(token);
       return send(res, 200, { ok: true });
     }
-    if (route === 'GET /api/me') return send(res, 200, { user: plainUser(user), profile: this.store.profile(user.id) });
+    if (route === 'GET /api/me') return send(res, 200, { user: ownUser(user), profile: this.store.profile(user.id) });
+    if (route === 'POST /api/confirm/again') {
+      const body = (await readBody(req)) ?? {};
+      const back = typeof body.back === 'string' ? body.back : '';
+      if (user.confirmed || !user.email) return send(res, 400, { error: 'nothing to confirm' });
+      if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
+      const last = this.again.get(user.id) ?? -Infinity;
+      if (this.clock() - last < AGAIN_MS) return send(res, 429, { error: 'sent a moment ago: wait a minute' });
+      this.again.set(user.id, this.clock());
+      await this.sendConfirm(user, back);
+      return send(res, 200, { ok: true });
+    }
     if (route === 'PUT /api/profile') {
       const body = await readBody(req);
       const teams = readTeams(body?.teams, SPECIES.map((s) => s.id));
@@ -107,11 +180,47 @@ export class Api {
     return send(res, 404, { error: 'no such call' });
   }
 
-  private signedIn(u: User): { token: string; user: ReturnType<typeof plainUser> } {
-    return { token: this.store.newSession(u.id, this.clock() + SESSION_MS), user: plainUser(u) };
+  private async signUp(res: ServerResponse, who: string, name: string, email: string, password: string, back: string): Promise<void> {
+    const why = nameWhy(name) ?? emailWhy(email) ?? passwordWhy(password);
+    if (why) return send(res, 400, { error: why });
+    if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
+    // (a few accounts a day from one address: more wait till their emails are confirmed)
+    const now = this.clock();
+    const m = this.made.get(who);
+    const n = m && now - m.since < 24 * 3600 * 1000 ? m.n : 0;
+    if (n >= UNCONFIRMED_A_DAY) return send(res, 429, { error: 'enough new accounts from here today' });
+    if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
+    // (an email taken: said as for a name, not more; it may be theirs, and they can ask for a new password)
+    const u = this.store.createUser(name, email, hashPassword(password), null, now);
+    if (!u) return send(res, 409, { error: 'that email has an account: sign in, or ask for a new password' });
+    this.made.set(who, { n: n + 1, since: n === 0 ? now : (m as { since: number }).since });
+    await this.sendConfirm(u, back);
+    return send(res, 200, this.signedIn(u));
   }
 
-  /** At most `TRIES` sign-ins or sign-ups a minute from one address. */
+  private async sendConfirm(u: User, back: string): Promise<void> {
+    if (!u.email) return;
+    const token = this.store.newLink(u.id, 'confirm', back, this.clock() + CONFIRM_MS);
+    await this.mailer.send(mailOf(u.email, 'Confirm your email', `Hello ${u.name}: confirm this is your email, and your account is in the rankings and keeps your progress.`, 'Confirm my email', linkTo(back, 'confirm', token)));
+  }
+
+  /** A link to set a new password, if there is such an account: the same answer either way (nobody learns who has one). */
+  private async forgot(res: ServerResponse, email: string, back: string): Promise<void> {
+    if (emailWhy(email)) return send(res, 400, { error: 'that is not an email' });
+    if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
+    const u = this.store.userByEmail(email);
+    if (u && u.discord === null) {
+      const token = this.store.newLink(u.id, 'reset', back, this.clock() + RESET_MS);
+      await this.mailer.send(mailOf(email, 'A new password', `Hello ${u.name}: here is your link to set a new password. It works once, for an hour.`, 'Set a new password', linkTo(back, 'reset', token)));
+    }
+    return send(res, 200, { ok: true });
+  }
+
+  private signedIn(u: User): { token: string; user: ReturnType<typeof ownUser> } {
+    return { token: this.store.newSession(u.id, this.clock() + SESSION_MS), user: ownUser(u) };
+  }
+
+  /** At most `TRIES` tries a minute from one address. */
   private mayTry(who: string): boolean {
     const now = this.clock();
     const t = this.tries.get(who);
@@ -126,7 +235,7 @@ export class Api {
     const d = this.discord;
     const back = url.searchParams.get('back') ?? '';
     if (!d) return send(res, 404, { error: 'Discord is not set up on this server' });
-    if (!/^https?:\/\//.test(back)) return send(res, 400, { error: 'where to go back to?' });
+    if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
     const state = randomBytes(16).toString('base64url');
     this.states.set(state, { back, until: this.clock() + 10 * 60_000 });
     const to = new URL('https://discord.com/oauth2/authorize');
@@ -159,9 +268,9 @@ export class Api {
     if (!me.ok || !du.id) return send(res, 502, { error: 'Discord did not say who you are' });
     let user = this.store.userByDiscord(du.id);
     if (!user) {
-      // (a new account, named after its Discord name, made free if taken)
+      // (a new account, named after its Discord name, made free if taken; Discord has its email confirmed)
       const base = (du.username ?? 'player').replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 16).padEnd(3, '0');
-      for (let k = 0; k < 50 && !user; k++) user = this.store.createUser(k === 0 ? base : `${base.slice(0, 16)}${k + 1}`, null, du.id, this.clock());
+      for (let k = 0; k < 50 && !user; k++) user = this.store.createUser(k === 0 ? base : `${base.slice(0, 16)}${k + 1}`, null, null, du.id, this.clock());
       if (!user) return send(res, 500, { error: 'no name left for this account' });
     }
     const { token } = this.signedIn(user);
@@ -172,7 +281,15 @@ export class Api {
   }
 }
 
-const plainUser = (u: User): { id: number; name: string; discord: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null });
+/** A link of ours: the game's address, with what it is for and its token at its end. */
+const linkTo = (back: string, kind: 'confirm' | 'reset', token: string): string => {
+  const u = new URL(back);
+  u.hash = `${kind}=${token}`;
+  return u.toString();
+};
+
+/** What an account's owner sees of it. */
+const ownUser = (u: User): { id: number; name: string; discord: boolean; email: string | null; confirmed: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null, email: u.email, confirmed: u.confirmed });
 
 function send(res: ServerResponse, status: number, body: unknown): void {
   res.writeHead(status, {

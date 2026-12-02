@@ -113,14 +113,18 @@ let equal = false;
 const data = await openData();
 /** The names the player gives their bugs, by species (the settings page's Account tab): kept here, and on their account. */
 let teamNames: Record<string, string[]> = data.settings.get<Record<string, string[]>>('teamNames') ?? {};
-// (back from signing in with Discord: the session is in the address's end; kept, and taken out of the address)
-{
-  const m = location.hash.match(/^#session=([A-Za-z0-9_-]+)$/);
-  if (m) {
-    data.settings.set('session', m[1]);
-    history.replaceState(null, '', location.pathname + location.search);
-  }
+// (back from signing in with Discord: the session is in the address's end; from an email's link: what it is for. Kept,
+// and taken out of the address)
+let cameByLink: { kind: 'confirm' | 'reset'; token: string } | null = null;
+/** What the address's end brings (the page opened by a link, or its end changed while it was open). */
+function readLinkEnd(): void {
+  const m = location.hash.match(/^#(session|confirm|reset)=([A-Za-z0-9_-]+)$/);
+  if (!m) return;
+  if (m[1] === 'session') data.settings.set('session', m[2]);
+  else cameByLink = { kind: m[1] as 'confirm' | 'reset', token: m[2] };
+  history.replaceState(null, '', location.pathname + location.search);
 }
+readLinkEnd();
 keepKeysIn(data.settings);
 const profile = new Profile(data.cache);
 /** A side's level: the player's own with its species; the computer's is as high as the highest player's in the match. */
@@ -1745,7 +1749,7 @@ const accountPane = new AccountPane(
       data.settings.set('teamNames', t);
     },
   },
-  () => location.href,
+  () => location.origin + location.pathname + location.search,
 );
 const settingsPage = new SettingsPage(player, soundMenu, controls, {
   account: (pane) => accountPane.fill(pane),
@@ -1982,6 +1986,18 @@ accountButton.addEventListener('click', () => {
 });
 void account.me().then((r) => (accountButton.textContent = r.ok ? r.value.user.name : 'Sign in'));
 setup.root.append(soundMenu.panel(), gear, accountButton, speciesPage.root);
+// (an email's link: the Account tab, to confirm, or to set a new password; also when it comes to a page already open)
+function openByLink(): void {
+  if (!cameByLink) return;
+  accountPane.fromLink(cameByLink.kind, cameByLink.token);
+  cameByLink = null;
+  settingsPage.open('account');
+}
+openByLink();
+window.addEventListener('hashchange', () => {
+  readLinkEnd();
+  openByLink();
+});
 const ending = new EndScreen(
   () => {
     // (online, a match is one room's: another is made from the menu)
