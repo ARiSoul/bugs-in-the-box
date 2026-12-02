@@ -485,7 +485,8 @@ export const EGG_SAC: Weapon = {
 /**
  * For every species, a use a match (and more from boxes): a shot that ties a balloon to the bug it hits. The bug floats
  * up, the wind carrying it, and hangs there; a blast near the balloon pops it, and so does the end of that bug's own next
- * turn: it falls from where it is.
+ * turn: it falls from where it is. In that turn its player may pop it with the jump key (the fall hurts, but the turn goes
+ * on, down on the ground), or shoot from up there (a plain shot only).
  */
 export const BALLOON: Weapon = { ...BASE, id: 'balloon', name: 'Balloon', kind: 'balloon', found: true, start: 1, alone: true, maxSpeed: 26, windFactor: 1, color: 0xff4d6d };
 

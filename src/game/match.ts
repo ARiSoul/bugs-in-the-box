@@ -674,6 +674,11 @@ const DECOY_BITE = 16;
 const SNEEZE_FIRST = 90;
 const SNEEZE_GAP = 150;
 const SNEEZE_SPREAD = 360;
+/** What a bug under a balloon may fire: a plain shot (no scene, no mark), not what is built, laid, dug or played on the ground. */
+const NOT_ALOFT: readonly string[] = ['wall', 'bridge', 'shelter', 'tunnel', 'trap', 'burrow', 'lift', 'column', 'sac', 'flock', 'gale', 'melee', 'pounce', 'swing', 'comb', 'brood'];
+function fromBalloon(w: Weapon): boolean {
+  return w.maxSpeed > 0 && w.sceneTicks === 0 && !marked(w) && !NOT_ALOFT.includes(w.kind);
+}
 /** Ticks a sneeze's dribble sits where it lands before it goes off. */
 const DRIBBLE_SIT = 24;
 /** A balloon over a bug's head: how high over it, how big (what pops it reaches it from this much further). */
@@ -814,6 +819,8 @@ export class Match {
   readonly sneezy = new Map<number, number[]>();
   /** Bugs tied to a balloon (the value: unused, 1). */
   readonly balloons = new Map<number, number>();
+  /** The bug that popped its own balloon, on its way down (-1: none): the fall hurts it, but its turn goes on. */
+  letGo = -1;
   /** Bugs a hard blow left dizzy: 0, for their next turn; more, the ticks of their turn they still turn left for right. */
   readonly dizzy = new Map<number, number>();
   /** Decoys opened, whoever opened each held peeking in: ticks left, the box's place, glove or bite. */
@@ -1222,6 +1229,8 @@ export class Match {
         // (it meant to)
         b.floating = 0;
       } else if (b.justLanded && !b.buoyant && b.lastImpact > this.tuning.get(RULE.fallSafe) && !this.passive(u.team, 'light-feet')) this.damage(u, Math.round((b.lastImpact - this.tuning.get(RULE.fallSafe)) * this.tuning.get(RULE.fallDamage) * (hasPerk(u.cls, 'soft-landing') ? this.tuning.get(RULE.softLanding) : 1)));
+      // (down from a balloon it let go of: its fall hurt, and its turn goes on all the same)
+      if (b.justLanded && this.letGo === u.id) this.letGo = -1;
       if (!b.alive && !u.dead) this.announceDeath(u);
       // (its hold is gone: so is its shelter)
       else if (u.cover && !b.grounded && b.airTicks > 6) this.bare(u, true);
@@ -1346,6 +1355,12 @@ export class Match {
       if (input.weapon >= 0 || input.jump || (fireDown && this.going.left < GO_TICKS - 1)) this.going = null;
       else return this.goHide(unit);
     }
+    // (under a balloon in its own turn: the jump key pops it, and it falls from where the wind has taken it)
+    if (input.jump && !this.charging && this.balloons.has(unit.id)) {
+      this.pop(unit);
+      this.letGo = unit.id;
+      return IDLE;
+    }
     if (input.place && !this.charging && unit.bug.grounded && placed(w)) {
       this.putAt(unit, w, input.place);
       return this.going ? this.goHide(unit) : IDLE;
@@ -1427,6 +1442,14 @@ export class Match {
     }
     if (fireDown && w.kind === 'melee' && !this.gripTarget(unit, w)) {
       this.events.push({ type: 'noRoom', unit: unit.id, why: 'no enemy right before it' });
+      return IDLE;
+    }
+    // (under a balloon: a shot from up there, charged as on the ground; nothing that is built, laid or played on the ground)
+    if (fireDown && !unit.bug.grounded && this.balloons.has(unit.id)) {
+      if (fromBalloon(w)) {
+        this.charging = true;
+        this.power = 0;
+      } else this.events.push({ type: 'noRoom', unit: unit.id, why: 'under a balloon: only a shot' });
       return IDLE;
     }
     if (fireDown && unit.bug.grounded) {
@@ -3626,6 +3649,7 @@ export class Match {
   }
 
   private endTurn(): void {
+    this.letGo = -1;
     // (a bug under a balloon, its own turn over: the balloon pops)
     if (this.balloons.has(this.units[this.active].id)) this.pop(this.units[this.active]);
     // (sneezes not had in its turn are gone with it)
@@ -4843,7 +4867,7 @@ export class Match {
 
   private hurtOwnTurn(u: Unit): void {
     // getting hurt on your own turn ends it (no more aiming)
-    if (this.phase === 'aim' && u === this.units[this.active]) this.endAim();
+    if (this.phase === 'aim' && u === this.units[this.active] && this.letGo !== u.id) this.endAim();
   }
 
   private announceDeath(u: Unit): void {

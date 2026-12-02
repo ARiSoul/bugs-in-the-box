@@ -394,6 +394,8 @@ export class Hud {
     const swingHold = swingAim ? match.swingAt(u, match.currentWeapon) : null;
     let aim = computer
       ? ''
+      : match.phase === 'aim' && match.balloons.has(u.id) && !u.bug.grounded
+        ? `<b>under a balloon</b> space: pop it, and fall from here · or shoot from up here · it pops when the turn ends`
       : match.swing && !match.swing.free && match.swing.unit === u.id
         ? `<b>${match.currentWeapon.name}</b> W/S reel in or out · A/D lean · Q (or the fire key) let go · ${Math.max(0, Math.ceil(match.swing.ticks / TICK_RATE))} s`
       : swingAim

@@ -84,6 +84,49 @@ describe('Balloon', () => {
     expect(m.balloons.size).toBe(0);
   });
 
+  it('in its own turn, the jump key pops it: it falls from where it is', () => {
+    const m = setup();
+    const ant = m.units[1];
+    shoot(m);
+    pass(m);
+    expect(m.active).toBe(ant.id);
+    run(m, 30);
+    expect(ant.bug.grounded).toBe(false);
+    const e = run(m, 1, { jump: true });
+    expect(of(e, 'balloon')).toEqual([expect.objectContaining({ unit: ant.id, on: false })]);
+    expect(m.balloons.has(ant.id)).toBe(false);
+    run(m, 180);
+    expect(ant.bug.grounded).toBe(true);
+    // (the fall hurts it; its turn goes on all the same, down on the ground)
+    expect(ant.bug.health).toBeLessThan(100);
+    expect(m.active).toBe(ant.id);
+    expect(m.phase).toBe('aim');
+  });
+
+  it('in its own turn it may shoot from up there, but not build', () => {
+    const m = setup();
+    const ant = m.units[1];
+    shoot(m);
+    pass(m);
+    run(m, 30);
+    const y = ant.bug.y;
+    // (a wall: not from a balloon)
+    const wall = WEAPONS.findIndex((w) => w.kind === 'wall' && w.species === ANT.id);
+    run(m, 1, { weapon: wall });
+    const no = run(m, 2, { fire: true });
+    expect(of(no, 'noRoom')).toEqual([expect.objectContaining({ unit: ant.id, why: 'under a balloon: only a shot' })]);
+    run(m, 2);
+    // (a blob, charged and let go: it flies from up there)
+    run(m, 1, { weapon: WEAPONS.indexOf(SOLDER_BLOB) });
+    run(m, 20, { fire: true });
+    expect(m.charging).toBe(true);
+    const e = run(m, 1);
+    expect(of(e, 'fire')).toEqual([expect.objectContaining({ unit: ant.id, weapon: SOLDER_BLOB.id })]);
+    expect(m.projectiles.length).toBe(1);
+    expect(m.projectiles[0].y).toBeGreaterThan(y - 2);
+    expect(m.phase).toBe('flight');
+  });
+
   it('the wind carries it; a shot that hits no bug ties nothing', () => {
     const calm = setup(0);
     const windy = setup(1);

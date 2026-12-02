@@ -74,7 +74,7 @@ const ABOUT: Readonly<Record<string, readonly [string, ...Tag[]]>> = {
   hum: ['Drones only: a loud hum pushes every bug near it (up to 7) away, unhurt. Twice a match for each drone, once a turn; the turn goes on.', 'air'],
   burrow: ['It digs along its aim and runs out through it. Three a match, once a turn; the turn goes on.', 'earth'],
   burst: ['It throws itself along its aim, far and fast, and lands softly. Twice a match; also while it gets away.', 'alive'],
-  balloon: ['Shot like a blob: the bug it hits floats up under a balloon, the wind carrying it. A blast near it, or the end of its next turn, pops it: it falls from where it is. One a match, more from gag boxes.'],
+  balloon: ['Shot like a blob: the bug it hits floats up under a balloon, the wind carrying it. A blast near it, or the end of its next turn, pops it: it falls from where it is. Under one, in its own turn: jump to pop it (the fall hurts, the turn goes on), or shoot from up there. One a match, more from gag boxes.'],
   'pollen-puff': ['Shot like a blob: a cloud of pollen where it lands (no harm). Every bug in it sneezes in its next turn: thrown backwards, and a shot it was charging goes off as a dribble. One a match, more from gag boxes.'],
   'decoy-box': ['Put down before the bug: a box like any other. The enemy that opens it gets a boxing glove in the face (thrown, dizzy) or a bite. Your own bugs pass it by; the turn goes on. One a match, more from gag boxes.'],
   'thermal-paste': ['Smeared where you stand: others stick in it. It conducts shocks to all in it.', 'metal', 'sticky'],
