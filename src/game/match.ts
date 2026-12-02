@@ -676,7 +676,7 @@ const SNEEZE_GAP = 150;
 const SNEEZE_SPREAD = 360;
 /** What a bug under a balloon may fire: a plain shot (no scene, no mark), not what is built, laid, dug or played on the ground. */
 const NOT_ALOFT: readonly string[] = ['wall', 'bridge', 'shelter', 'tunnel', 'trap', 'burrow', 'lift', 'column', 'sac', 'flock', 'gale', 'melee', 'pounce', 'swing', 'comb', 'brood'];
-function fromBalloon(w: Weapon): boolean {
+export function fromBalloon(w: Weapon): boolean {
   return w.maxSpeed > 0 && w.sceneTicks === 0 && !marked(w) && !NOT_ALOFT.includes(w.kind);
 }
 /** Ticks a sneeze's dribble sits where it lands before it goes off. */
@@ -687,7 +687,7 @@ const BALLOON_SIZE = 1;
 /** Ticks a bug hangs in the air when its balloon pops, before it falls. */
 const POP_HANG = 36;
 /** How much of the wind carries a bug under a balloon. */
-const BALLOON_WIND = 0.35;
+export const BALLOON_WIND = 0.35;
 const crawlN = new Float64Array(3);
 /** A Silk Swing's thread holds only this much above the spider, at least. */
 export const SWING_RISE = 4;

@@ -54,6 +54,8 @@ const bursts = [0, 0];
 /** Tunnels the computer dug (burrows). */
 let dug = 0;
 const built: Record<string, number> = {};
+/** The gags: balloons tied, what their falls did (harm, kills), pollen clouds over someone, sneezes and what they threw off, decoys put and opened. */
+const gags = { balloons: 0, balloonHarm: 0, balloonKills: 0, clouds: 0, sneezes: 0, sneezeKills: 0, decoys: 0, opened: 0 };
 /** By class (species:class): the damage its bugs did to enemies, and its skills used. */
 const byClass: Record<string, { harm: number; skills: number }> = {};
 const classKey = (u: { bug: { species: { id: string } }; cls: { id: string } }): string => `${u.bug.species.id}:${u.cls.id}`;
@@ -74,11 +76,28 @@ for (const sc of SCENARIOS) {
         const brains = lineup.map((_, i) => new Brain(skill, seed * 2 + i));
         let shot = '';
         let hit = false;
+        /** Bugs under a balloon or falling from one; bugs that sneezed, and the tick of it. */
+        const tied = new Set<number>();
+        const sneezed = new Map<number, number>();
         for (let n = 0; n < 60 * 60 * 20 && m.phase !== 'over'; n++) {
           const unit = m.activeUnit;
           m.step(brains[unit.team].next(m));
           ticks++;
+          // (down from its balloon: no more of its harm is the balloon's)
+          for (const q of tied) if (!m.balloons.has(q) && m.units[q].bug.grounded && !m.units[q].bug.justLanded && !m.events.some((e) => e.type === 'balloon' && e.unit === q)) tied.delete(q);
           for (const e of m.events) {
+            if (e.type === 'balloon' && e.on && e.unit >= 0) {
+              gags.balloons++;
+              tied.add(e.unit);
+            } else if (e.type === 'pollen' && e.units.some((q) => m.units[q].team !== unit.team)) gags.clouds++;
+            else if (e.type === 'sneeze') {
+              gags.sneezes++;
+              sneezed.set(e.unit, m.tick);
+            } else if (e.type === 'decoyPut') gags.decoys++;
+            else if (e.type === 'gotcha') gags.opened++;
+            else if (e.type === 'damage' && tied.has(e.unit) && !m.balloons.has(e.unit)) gags.balloonHarm += e.amount;
+            if (e.type === 'death' && tied.has(e.unit)) gags.balloonKills++;
+            if (e.type === 'death' && (sneezed.get(e.unit) ?? -1e9) > m.tick - 200) gags.sneezeKills++;
             if (e.type === 'fire') {
               shot = e.weapon;
               hit = false;
@@ -122,6 +141,9 @@ let all = 0;
 for (const w of Object.values(weapons)) all += w.shots;
 for (const [id, w] of Object.entries(weapons).sort((p, q) => q[1].shots - p[1].shots))
   console.log(id.padEnd(15), pct(w.shots, all).padStart(4), 'of shots · harm', (w.harm / w.shots).toFixed(1).padStart(5), '· hits', pct(w.hits, w.shots).padStart(4), '· kills', (w.kills / w.shots).toFixed(2), '· own', (w.own / w.shots).toFixed(1));
+console.log(
+  `gags a match: balloons ${(gags.balloons / matches).toFixed(2)} (their falls ${(gags.balloonHarm / Math.max(1, gags.balloons)).toFixed(1)} harm each, ${gags.balloonKills} dead up there or from the fall) · pollen clouds on enemies ${(gags.clouds / matches).toFixed(2)}, sneezes ${(gags.sneezes / matches).toFixed(2)} (${gags.sneezeKills} killed) · decoys put ${(gags.decoys / matches).toFixed(2)}, opened by an enemy ${(gags.opened / matches).toFixed(2)}`,
+);
 console.log(`bursts ${(bursts[0] / matches).toFixed(2)} a match to get somewhere, ${(bursts[1] / matches).toFixed(2)} to get away · tunnels dug ${(dug / matches).toFixed(2)} a match · built a match: ${Object.entries(built).map(([k, v]) => `${k} ${(v / matches).toFixed(2)}`).join(' · ')}`);
 if (CLASSES)
   console.log(

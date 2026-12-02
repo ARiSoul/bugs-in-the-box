@@ -4,8 +4,8 @@ import { tagsOf, wordFor } from './reactions';
 import { Flock, FLOCK_TICKS, steerFlock, type FlockInput } from './flock';
 import { ITEM_KINDS, type Item, type ItemKind } from './items';
 import { createRng } from '../terrain/noise';
-import { Bug, type BugInput } from './bug';
-import { blastShare, BURST_AT, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, broodTargets, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
+import { Bug, BUOY_HEIGHT, DT, type BugInput } from './bug';
+import { BALLOON_WIND, blastShare, BURST_AT, fromBalloon, SKILL_FULL, CHARGE_TICKS, COMB_EDGE, COMB_FLAT, galeDirection, GALE_LIFT, galeSpeed, GLIDE_PULL, GLIDE_RISE, GLIDE_SINK, GRIP_LIFT, launch, LIFT_HIGH, marked, MIN_POWER, NO_INPUT, broodTargets, pullSwing, startSwing, swingDamage, SWING_BITE, SWING_RISE, SWING_TICKS, type Column, type Match, type MatchInput, type Place, type Swing, type Unit } from './match';
 import { rot, rotate2 } from './math';
 import { Projectile, steerRoll } from './projectile';
 import { WEAPONS, type Weapon } from './weapons';
@@ -31,12 +31,14 @@ export interface Skill {
   readonly whim: number;
   /** Arcs tried per target. */
   readonly arcs: number;
+  /** How much it likes a joke (the gags' worth to it, and how often it puts a decoy down): an easy one plays them more. */
+  readonly gag: number;
 }
 
 export const SKILLS: readonly Skill[] = [
-  { id: 'easy', label: 'computer, easy', yaw: 0.16, pitch: 0.11, charge: 8, mark: 9, special: 0.3, whim: 0.45, arcs: 8 },
-  { id: 'normal', label: 'computer, normal', yaw: 0.07, pitch: 0.05, charge: 3, mark: 5, special: 0.6, whim: 0.2, arcs: 14 },
-  { id: 'hard', label: 'computer, hard', yaw: 0.008, pitch: 0.006, charge: 0, mark: 1.5, special: 0.9, whim: 0, arcs: 24 },
+  { id: 'easy', label: 'computer, easy', yaw: 0.16, pitch: 0.11, charge: 8, mark: 9, special: 0.3, whim: 0.45, arcs: 8, gag: 1.6 },
+  { id: 'normal', label: 'computer, normal', yaw: 0.07, pitch: 0.05, charge: 3, mark: 5, special: 0.6, whim: 0.2, arcs: 14, gag: 1.15 },
+  { id: 'hard', label: 'computer, hard', yaw: 0.008, pitch: 0.006, charge: 0, mark: 1.5, special: 0.9, whim: 0, arcs: 24, gag: 1 },
 ];
 
 /** Tried shots and paths per tick; ticks it looks round before it thinks, and at its aim before it lets go. */
@@ -62,12 +64,25 @@ const normal = new Float64Array(3);
 const WALKS = 4;
 /** How long a tried shot flies at most; how long it walks at most (ticks, in three steps). */
 const FLIGHT = 260;
-/** What a balloon on an enemy is worth (it hurts only as it falls). */
-const BALLOON_WORTH = 14;
-/** What sneezes in an enemy's next turn are worth, each enemy. */
-const POLLEN_WORTH = 9;
-/** How often, with an enemy not far off, it puts a decoy box down. */
-const DECOY_CHANCE = 0.35;
+/**
+ * A balloon on an enemy: worth this much by itself (its turn spent up there), and then what its fall does; where it
+ * comes down is looked at as the match will have it: carried by this turn's wind this long (ticks), then let fall.
+ */
+const BALLOON_BASE = 6;
+const BALLOON_DRIFT = 900;
+const BALLOON_FALL = 300;
+/**
+ * What sneezes in an enemy's next turn are worth, each enemy; more if its side's special is loaded (a sneeze spoils the
+ * charge); and what a sneeze would do to it where it stands (thrown back off an edge, a fall), by the odds it faces that
+ * way then; followed this long (ticks).
+ */
+const POLLEN_WORTH = 13;
+const POLLEN_LOADED = 6;
+const SNEEZE_ODDS = 0.5;
+const SNEEZE_FLIGHT = 150;
+/** How often, with an enemy that would walk to it, it puts a decoy box down (times its taste for a joke); how near a box it puts one by. */
+const DECOY_MOOD = 0.45;
+const DECOY_BY = 7;
 /** An egg sac bowled: the turns either way it tries (radians), and how much harder than just enough. */
 const ROLLS: readonly (readonly [number, number])[] = [[0, 1.15], [0, 1.5], [0.06, 1.3], [-0.06, 1.3], [0.12, 1.4], [-0.12, 1.4], [0, 2]];
 /** ...and a rolled egg sac (it rolls a while). */
@@ -228,7 +243,13 @@ export class Brain {
       else if (match.retreatTicks > 0) this.hide(match, u);
       return o;
     }
-    if (match.phase !== 'aim' || (!u.bug.grounded && this.state !== 'walk' && this.state !== 'fetch')) return o;
+    // (under a balloon of its own, in its turn: it may shoot from up there, or pop it)
+    const aloft = match.balloons.has(u.id) && !u.bug.grounded;
+    if (match.phase !== 'aim' || (!u.bug.grounded && !aloft && this.state !== 'walk' && this.state !== 'fetch')) return o;
+    if (aloft && this.state === 'look') {
+      if (--this.timer <= 0) this.think(match, u);
+      return o;
+    }
     switch (this.state) {
       case 'look':
         if (this.timer === LOOK_TICKS) this.useKept(match, u);
@@ -314,8 +335,11 @@ export class Brain {
     this.tuned = false;
     const bugs = match.units.map((q) => q.bug);
     const enemies = this.enemies(match, u);
+    const aloft = match.balloons.has(u.id) && !u.bug.grounded;
     WEAPONS.forEach((w, index) => {
       if (!match.canUse(u, index) || (w.sceneTicks > 0 && !this.specials)) return;
+      // (under a balloon: only a plain shot goes)
+      if (aloft && !fromBalloon(w)) return;
       // (not a shot: what builds, hides or digs is thought of on its own; a burrow, as a way somewhere)
       if (w.kind === 'tunnel' || w.kind === 'trap' || w.kind === 'wall' || w.kind === 'bridge' || w.kind === 'shelter' || w.kind === 'burrow' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'dead' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum') return;
       if (marked(w)) {
@@ -470,16 +494,18 @@ export class Brain {
           const qb = q.bug;
           if (!qb.alive || q.cover || match.sneezy.has(q.id)) continue;
           const d2 = (qb.x - p.x) * (qb.x - p.x) + (qb.y - p.y) * (qb.y - p.y) + (qb.z - p.z) * (qb.z - p.z);
-          if (d2 <= w.coverRadius * w.coverRadius) score += q.team === u.team ? -POLLEN_WORTH : POLLEN_WORTH;
+          if (d2 > w.coverRadius * w.coverRadius) continue;
+          if (q.team === u.team) score -= POLLEN_WORTH;
+          else score += (POLLEN_WORTH + (match.skill[q.team] >= SKILL_FULL ? POLLEN_LOADED : 0) + SNEEZE_ODDS * this.sneezeHarm(match, u, q)) * this.skill.gag;
         }
         return score > 0 ? score : -1;
       }
-      // (a balloon on an enemy: up it goes, and falls when it pops; worth less than a good blow)
+      // (a balloon on an enemy: up it goes, the wind carrying it, and down it comes when it pops: off the map, at best)
       if (w.kind === 'balloon') {
         const hit = p.touched(bugs);
         const v = hit ? match.units.find((q) => q.bug === hit) : undefined;
         if (!v || v.team === u.team || match.balloons.has(v.id) || v.cover) return -1;
-        return BALLOON_WORTH;
+        return this.balloonScore(match, u, v) * this.skill.gag;
       }
       if (w.kind === 'web') {
         // (held for some turns: worth a little)
@@ -554,6 +580,66 @@ export class Brain {
       fz = b.z;
     }
     return s;
+  }
+
+  /** A balloon tied to `v` now: carried by this turn's wind a while, then let fall; what its fall does to it (off the map: all). */
+  private balloonScore(match: Match, u: Unit, v: Unit): number {
+    const f = new Bug(v.bug.species);
+    f.copy(v.bug);
+    f.buoyant = true;
+    f.buoyTop = f.y + BUOY_HEIGHT;
+    step.move = step.turn = step.faceX = step.faceZ = 0;
+    step.jump = step.run = false;
+    const k = BALLOON_WIND * DT;
+    for (let n = 0; n < BALLOON_DRIFT && f.alive; n++) {
+      f.vx += match.windX * k;
+      f.vz += match.windZ * k;
+      f.step(match.field, step);
+    }
+    if (f.alive) {
+      f.buoyant = false;
+      f.vx = f.vy = f.vz = 0;
+      const fall = this.landing(match, f, BALLOON_FALL);
+      if (f.alive) return BALLOON_BASE + this.harmScore(u, v, fall);
+    }
+    return BALLOON_BASE + this.harmScore(u, v, v.bug.health);
+  }
+
+  /** A sneeze of `q`'s where it stands, the way it faces now: what its throw and its fall would do (off the map: all). */
+  private sneezeHarm(match: Match, u: Unit, q: Unit): number {
+    const f = new Bug(q.bug.species);
+    f.copy(q.bug);
+    const s = match.tuning.get(RULE.sneeze);
+    f.push(-f.fx * s, s * 0.8, -f.fz * s);
+    step.move = step.turn = step.faceX = step.faceZ = 0;
+    step.jump = step.run = false;
+    const fall = this.landing(match, f, SNEEZE_FLIGHT);
+    return this.harmScore(u, q, f.alive ? fall : q.bug.health);
+  }
+
+  /** `f` let fall (or thrown) for up to `ticks`: the harm of its landing, as the match's own fall has it. */
+  private landing(match: Match, f: Bug, ticks: number): number {
+    let fall = 0;
+    for (let n = 0; n < ticks && f.alive; n++) {
+      f.step(match.field, step);
+      if (f.justLanded) {
+        if (f.lastImpact > match.tuning.get(RULE.fallSafe)) fall = Math.round((f.lastImpact - match.tuning.get(RULE.fallSafe)) * match.tuning.get(RULE.fallDamage));
+        break;
+      }
+    }
+    return fall;
+  }
+
+  /** Whether its balloon popped now would let it down alive, and not too hurt (a fall that takes no more than half). */
+  private falls(match: Match, u: Unit): boolean {
+    const f = new Bug(u.bug.species);
+    f.copy(u.bug);
+    f.buoyant = false;
+    f.vx = f.vy = f.vz = 0;
+    step.move = step.turn = step.faceX = step.faceZ = 0;
+    step.jump = step.run = false;
+    const fall = this.landing(match, f, BALLOON_FALL);
+    return f.alive && f.grounded && match.dealt(u, fall) < u.bug.health * 0.5;
   }
 
   /** What hurting unit `q` by `harm` is worth. */
@@ -896,6 +982,40 @@ export class Brain {
     return after < before - 100;
   }
 
+  /**
+   * Which way to face to put a decoy down (it lands `w.reach` before the bug): towards a real box near it first (the
+   * decoy lies by it, where enemies come), else towards each enemy in turn; one an enemy would walk to (null: none).
+   */
+  private decoyWay(match: Match, u: Unit, w: Weapon): readonly [number, number] | null {
+    const b = u.bug;
+    const ways: [number, number][] = [];
+    for (const it of match.items.list) {
+      if (it.due > 0 || !it.resting || it.kind === 'decoy') continue;
+      const dx = it.x - b.x;
+      const dz = it.z - b.z;
+      const l = Math.sqrt(dx * dx + dz * dz);
+      if (l > 1 && l < DECOY_BY) ways.push([dx / l, dz / l]);
+    }
+    const enemies = this.enemies(match, u);
+    for (const e of enemies) {
+      const dx = e.bug.x - b.x;
+      const dz = e.bug.z - b.z;
+      const l = Math.sqrt(dx * dx + dz * dz);
+      if (l > 8 && l < 38) ways.push([dx / l, dz / l]);
+    }
+    for (const [fx, fz] of ways) {
+      const spot = { x: b.x + fx * w.reach, y: b.y, z: b.z + fz * w.reach } as Item;
+      // (on ground before it, and an enemy that would get there walking, as it would to a box)
+      if (match.field.sample(spot.x, spot.y - b.species.radius - 0.6, spot.z) > 0.4) continue;
+      for (const e of enemies) {
+        const dx = spot.x - e.bug.x;
+        const dz = spot.z - e.bug.z;
+        if (dx * dx + dz * dz < 38 * 38 && this.reaches(match, e, spot)) return [fx, fz];
+      }
+    }
+    return null;
+  }
+
   /** Whether it should play dead: it can, it is weak, and it has nothing good to shoot. */
   private weakDead(match: Match, u: Unit, best: number): boolean {
     const dead = WEAPONS.findIndex((w) => w.kind === 'dead');
@@ -910,16 +1030,14 @@ export class Brain {
     const p: Plan = { weapon: -1, fx: b.fx, fz: b.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: 0, target: -1, mark: null };
     WEAPONS.forEach((w, index) => {
       if (p.weapon >= 0 || (!w.cls && w.kind !== 'decoy') || !match.canUse(u, index)) return;
-      // (a decoy box the way an enemy not far off would come: now and then, a joke on it)
-      if (w.kind === 'decoy' && b.grounded && match.turnNumber > 2 && this.rng() < DECOY_CHANCE) {
-        const e = this.enemies(match, u)[0];
-        const dx = e ? e.bug.x - b.x : 0;
-        const dz = e ? e.bug.z - b.z : 0;
-        const l = Math.sqrt(dx * dx + dz * dz);
-        if (e && l > 8 && l < 30) {
+      // (a decoy box where an enemy would walk to it, as it walks to boxes: by a real box near it, else the way the
+      // enemy would come; now and then, a joke on it)
+      if (w.kind === 'decoy' && b.grounded && match.turnNumber > 2 && this.rng() < DECOY_MOOD * this.skill.gag) {
+        const way = this.decoyWay(match, u, w);
+        if (way) {
           p.weapon = index;
-          p.fx = dx / l;
-          p.fz = dz / l;
+          p.fx = way[0];
+          p.fz = way[1];
         }
       }
       if (w.kind === 'mend' && match.mendTarget(u, w)) p.weapon = index;
@@ -1009,6 +1127,23 @@ export class Brain {
   // ---------------------------------------------------------------- what to do
 
   private decide(match: Match, u: Unit): void {
+    // (under a balloon: a good shot from up there; else it pops it and thinks again on the ground, if the fall leaves it alive)
+    if (match.balloons.has(u.id) && !u.bug.grounded) {
+      const best = this.bestOf(this.plans);
+      if (!best || best.score < GOOD) {
+        if (this.falls(match, u)) {
+          this.out.jump = true;
+          this.state = 'flown';
+          return;
+        }
+        if (!best) {
+          this.state = 'done';
+          return;
+        }
+      }
+      this.choose(match, u);
+      return;
+    }
     if (this.state === 'spots') {
       this.walkTo = null;
       let best = this.bestOf(this.plans)?.score ?? 0;
@@ -1387,7 +1522,7 @@ export class Brain {
   /** Its way of hiding, if it has one and would rather do that now. */
   private shelter(match: Match, u: Unit, best: number): Plan | null {
     const index = WEAPONS.findIndex((w) => w.kind === 'shelter' && w.species === u.bug.species.id);
-    if (!this.hides || index < 0 || u.web >= 0 || best >= (u.bug.health < u.bug.maxHealth * 0.4 ? 16 : 6)) return null;
+    if (!this.hides || index < 0 || u.web >= 0 || !u.bug.grounded || best >= (u.bug.health < u.bug.maxHealth * 0.4 ? 16 : 6)) return null;
     const e = this.enemies(match, u)[0];
     if (!e) return null;
     const dx = e.bug.x - u.bug.x;
