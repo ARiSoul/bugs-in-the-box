@@ -15,8 +15,9 @@ const TABS: readonly (readonly [Category, string, string, string])[] = [
 ];
 const COLORS: Record<string, string> = Object.fromEntries(TABS.map(([c, , k]) => [c, k]));
 const BAG = `<svg viewBox="0 0 48 48"><path fill="currentColor" d="${TABS[TABS.length - 1][3]}"/><path fill="var(--b)" d="M15 21h18v4H15z"/></svg>`;
-/** A press that moves this far is a drag. */
+/** A press that moves this far is a drag. A second click on the same thing within this (ms) uses it. */
 const DRAG = 7;
+const TWICE = 450;
 
 const div = (cls: string): HTMLElement => {
   const e = document.createElement('div');
@@ -66,6 +67,8 @@ export class Inventory {
   private match: Match | null = null;
   private unit: Unit | null = null;
   private press: { id: string; from: number; x: number; y: number; on: boolean } | null = null;
+  /** When a thing in the inventory was last clicked (ms). */
+  private clicked = 0;
 
   /** The slots kept for a species (none: empty). */
   private savedOf(species: string): string[] {
@@ -89,14 +92,17 @@ export class Inventory {
       this.bag.blur();
     });
     this.panel.addEventListener('click', (e) => {
+      // (the chosen one's button: used, or taken in hand)
+      const go = (e.target as HTMLElement).closest<HTMLElement>('[data-use]');
+      if (go) {
+        const a = byId(go.dataset.use ?? '');
+        if (a) this.fromPanel(a);
+        return;
+      }
       const t = (e.target as HTMLElement).closest<HTMLElement>('[data-tab]');
       if (!t) return;
       this.tab = t.dataset.tab as Category;
       this.chosen = '';
-    });
-    this.panel.addEventListener('dblclick', (e) => {
-      const a = byId((e.target as HTMLElement).closest<HTMLElement>('.cell')?.dataset.id ?? '');
-      if (a) this.act(a);
     });
     this.dock.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -134,8 +140,28 @@ export class Inventory {
     return this.open;
   }
 
-  private act(a: Action): void {
-    if (!this.match || !this.unit || this.locked) return;
+  /**
+   * Used from the inventory: done, so it closes and the match is in view. While time stands still for reading too: the
+   * inventory closing ends the reading, and what was picked comes on the next tick, once time runs again.
+   */
+  private fromPanel(a: Action): void {
+    if (!this.usable(a)) return;
+    // (in hand already: it stays there, not put away)
+    if (a.item !== null || this.match?.weapon !== a.weapon) this.act(a, true);
+    this.toggle(false);
+  }
+
+  /** Whether it can be used now (it is there, it has uses left, an item not already used this turn, a build not already built). */
+  private usable(a: Action): boolean {
+    const m = this.match;
+    if (!m || !this.unit) return false;
+    if (!this.has(a) || this.left(a) === 0) return false;
+    if (a.item !== null) return !m.usedItem;
+    return !(m.built && a.weapon >= 0 && (WEAPONS[a.weapon].kind === 'wall' || WEAPONS[a.weapon].kind === 'bridge'));
+  }
+
+  private act(a: Action, reading = false): void {
+    if (!this.match || !this.unit || (this.locked && !reading)) return;
     if (a.item) this.use.item(a);
     else if (this.match.weapon === a.weapon) {
       if (!this.use.again?.(a.weapon)) this.use.drop();
@@ -177,7 +203,16 @@ export class Inventory {
     for (const s of this.quick.children) s.classList.remove('over');
     if (!p.on) {
       if (p.from >= 0) this.pick(p.from);
-      else this.chosen = p.id;
+      else {
+        // (clicked: chosen, to read; clicked again soon after: used. The panel is drawn anew between the two clicks, so
+        // the browser's own double click, which wants the same element twice, does not come)
+        const now = performance.now();
+        const twice = this.chosen === p.id && now - this.clicked < TWICE;
+        this.chosen = p.id;
+        this.clicked = twice ? 0 : now;
+        const a = byId(p.id);
+        if (twice && a) this.fromPanel(a);
+      }
       return;
     }
     const o = this.over(e);
@@ -254,7 +289,7 @@ export class Inventory {
       this.chosen = '';
     }
     const load = Math.floor((match.skill[u.team] / SKILL_FULL) * 50) / 50;
-    const key = `${id}|${u.team}|${match.weapon}|${match.stock[u.team].join()}|${match.works[u.team]}|${JSON.stringify(match.bag[u.team])}|${load}|${this.slots.join()}|${this.tab}|${this.chosen}|${this.open}|${match.built}|${match.usedItem}`;
+    const key = `${id}|${u.team}|${match.weapon}|${match.stock[u.team].join()}|${match.works[u.team]}|${JSON.stringify(match.bag[u.team])}|${load}|${this.slots.join()}|${this.tab}|${this.chosen}|${this.open}|${match.built}|${match.usedItem}|${this.locked}`;
     if (key === this.last) return;
     this.last = key;
     this.quick.innerHTML = this.slots.map((s, i) => this.slot(s, i, load)).join('');
@@ -302,8 +337,16 @@ export class Inventory {
       `<div class="inv-tabs">${TABS.map(([c, n, k, d]) => `<button data-tab="${c}" class="${c === this.tab ? 'on' : ''}" style="--t:${k}"><svg viewBox="0 0 48 48"><path fill="currentColor" d="${d}"/></svg>${n}<sup>${tabOf(c).length}</sup></button>`).join('')}</div>` +
       `<div class="inv-grid">${cells.join('')}${'<div class="cell none"></div>'.repeat(spaces)}${cells.length + spaces === 0 ? `<p>${this.tab === 'special' ? 'nothing yet' : 'empty'}</p>` : ''}</div>` +
       (about
-        ? `<div class="inv-about" style="--g:${colorOf(about)}">${picture(about)}<div><b>${about.name}</b><p>${about.text}</p>${about.tags.map((t) => `<span>${t}</span>`).join('')}</div></div>`
-        : '<div class="inv-about"><p>Drag anything to a slot. Click it to read what it does, twice to use it.</p></div>');
+        ? `<div class="inv-about" style="--g:${colorOf(about)}">${picture(about)}<div><b>${about.name}</b><p>${about.text}</p>${about.tags.map((t) => `<span>${t}</span>`).join('')}</div>${this.useButton(about)}</div>`
+        : '<div class="inv-about"><p>Click anything to read what it does, twice to use it. Drag it to a slot to keep it at hand.</p></div>');
+  }
+
+  /** The chosen one's button: an item is used at once, the rest taken in hand; greyed (with why) when it cannot be now. */
+  private useButton(a: Action): string {
+    const m = this.match as Match;
+    const label = a.item !== null ? 'Use' : 'Take';
+    const why = this.usable(a) ? '' : a.item !== null && m.usedItem ? 'one a turn' : this.left(a) === 0 ? 'none left' : 'not now';
+    return `<button class="inv-use${why ? ' off' : ''}" data-use="${a.id}"${why ? ' disabled' : ''}>${label}${why ? `<small>${why}</small>` : ''}</button>`;
   }
 }
 
