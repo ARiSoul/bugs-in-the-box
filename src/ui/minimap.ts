@@ -1,4 +1,6 @@
+import type { MapSight } from '../game/mapSight';
 import type { Match } from '../game/match';
+import { ITEM_LOOKS } from '../render/gpu/itemLooks';
 import { SIDES } from '../game/sides';
 import { BUILT, COLLIDER, MATERIAL_RGB } from '../terrain/materials';
 import type { Terrain } from '../terrain/Terrain';
@@ -29,8 +31,14 @@ export class Minimap {
     this.root.classList.toggle('big', on);
   }
 
-  /** Whether a unit shows on the map of the team whose turn it is. */
-  shows: (match: Match, unit: number) => boolean = () => true;
+  /** What each side sees of the others (the map perks), and whose map this is (a team). */
+  sight: MapSight | null = null;
+  viewer = 0;
+
+  /** Whether a unit shows on this map. */
+  private shows(match: Match, unit: number): boolean {
+    return this.sight ? this.sight.shows(this.viewer, match.units[unit]) : true;
+  }
 
   constructor() {
     this.root.className = 'minimap';
@@ -124,9 +132,61 @@ export class Minimap {
     g.lineTo(eye.x + Math.sin(yaw + 0.55) * span, eye.z + Math.cos(yaw + 0.55) * span);
     g.fill();
     const px = (1 / k) * (this.big ? 1.6 : 1);
-    g.fillStyle = '#ffc040';
-    for (const it of match.items.list) if (it.due === 0) g.fillRect(it.x - 2.2 * px, it.z - 2.2 * px, 4.4 * px, 4.4 * px);
     const pulse = 0.5 + 0.5 * Math.sin(performance.now() / 160);
+    const s = this.sight;
+    const me = this.viewer;
+    // (a weaver's side: the webs)
+    if (s?.has(me, 'web-sense')) {
+      g.strokeStyle = 'rgba(235, 235, 245, 0.55)';
+      g.lineWidth = 1.2 * px;
+      for (const w of match.webs) {
+        if (w.honey || w.paste >= 0) continue;
+        g.beginPath();
+        g.arc(w.x, w.z, w.radius, 0, Math.PI * 2);
+        g.stroke();
+      }
+    }
+    // the boxes: a worker's side sees what is in each, and the enemy's decoys; a forager's, those on their way
+    const contents = s?.has(me, 'trail-map') === true;
+    for (const it of match.items.list) {
+      if (it.due > 0) {
+        if (!s?.has(me, 'waggle-dance')) continue;
+        g.strokeStyle = `rgba(255, 192, 64, ${0.45 + 0.5 * pulse})`;
+        g.lineWidth = 1.4 * px;
+        g.strokeRect(it.x - 2.6 * px, it.z - 2.6 * px, 5.2 * px, 5.2 * px);
+        continue;
+      }
+      g.fillStyle = contents ? (it.kind === 'decoy' ? '#c9a46a' : ITEM_LOOKS[it.kind].color) : '#ffc040';
+      g.fillRect(it.x - 2.2 * px, it.z - 2.2 * px, 4.4 * px, 4.4 * px);
+      if (contents && it.kind === 'decoy' && it.owner !== me) {
+        g.strokeStyle = '#ff3b2b';
+        g.lineWidth = 1.4 * px;
+        g.beginPath();
+        g.moveTo(it.x - 3 * px, it.z - 3 * px);
+        g.lineTo(it.x + 3 * px, it.z + 3 * px);
+        g.moveTo(it.x + 3 * px, it.z - 3 * px);
+        g.lineTo(it.x - 3 * px, it.z + 3 * px);
+        g.stroke();
+      }
+    }
+    // (a hunter's side: the way a hidden enemy went, and a ripple where it is)
+    if (s)
+      for (const q of match.units) {
+        const way = q.bug.alive ? s.felt(me, q) : null;
+        if (!way || way.length < 4) continue;
+        g.strokeStyle = 'rgba(255, 255, 255, 0.35)';
+        g.lineWidth = 1 * px;
+        g.setLineDash([2.5 * px, 2.5 * px]);
+        g.beginPath();
+        g.moveTo(way[0], way[1]);
+        for (let i = 2; i < way.length; i += 2) g.lineTo(way[i], way[i + 1]);
+        g.stroke();
+        g.setLineDash([]);
+        g.strokeStyle = `rgba(255, 255, 255, ${0.7 * (1 - pulse)})`;
+        g.beginPath();
+        g.arc(q.bug.x, q.bug.z, (5 + 9 * pulse) * px, 0, Math.PI * 2);
+        g.stroke();
+      }
     match.units.forEach((q, n) => {
       if (!q.bug.alive || !this.shows(match, n)) return;
       const r = (q === match.activeUnit ? 5 : 3.8) * px;
@@ -137,6 +197,22 @@ export class Minimap {
       g.arc(q.bug.x, q.bug.z, r, 0, Math.PI * 2);
       g.fill();
       g.stroke();
+      // (a shield's false blip, on its enemies' map, just as it is drawn)
+      const blip = s?.blip(me, q);
+      if (blip) {
+        g.beginPath();
+        g.arc(blip[0], blip[1], r, 0, Math.PI * 2);
+        g.fill();
+        g.stroke();
+      }
+      // (a scout's side: an enemy whose side has its special loaded)
+      if (s?.loaded(me, q)) {
+        g.strokeStyle = '#ffe14a';
+        g.lineWidth = 1.2 * px;
+        g.beginPath();
+        g.arc(q.bug.x, q.bug.z, r + 2.2 * px, 0, Math.PI * 2);
+        g.stroke();
+      }
       if (q !== match.activeUnit) return;
       g.strokeStyle = `rgba(255, 240, 200, ${0.4 + 0.6 * pulse})`;
       g.lineWidth = 1.4 * px;
@@ -151,10 +227,9 @@ export class Minimap {
       const s = Math.sin(yaw + Math.PI);
       g.font = `600 ${Math.round(size * 0.022)}px Bahnschrift, 'Segoe UI', sans-serif`;
       g.textAlign = 'center';
-      match.units.forEach((q, n) => {
-        if (!q.bug.alive || !this.shows(match, n)) return;
-        const dx = (q.bug.x - cx) * k;
-        const dz = (q.bug.z - cz) * k;
+      const label = (q: (typeof match.units)[number], wx: number, wz: number): void => {
+        const dx = (wx - cx) * k;
+        const dz = (wz - cz) * k;
         const x = size / 2 + dx * c - dz * s;
         const y = size / 2 + dx * s + dz * c - size * 0.03;
         g.fillStyle = 'rgba(10, 8, 7, 0.8)';
@@ -162,6 +237,13 @@ export class Minimap {
         g.fillStyle = TEAMS[q.team] ?? '#fff';
         g.fillText(q.name, x, y - size * 0.002);
         g.fillRect(x - size * 0.04, y + size * 0.004, size * 0.08 * Math.max(0, q.bug.health / q.bug.maxHealth), size * 0.004);
+      };
+      match.units.forEach((q, n) => {
+        if (!q.bug.alive || !this.shows(match, n)) return;
+        label(q, q.bug.x, q.bug.z);
+        // (a false blip has its name and health too: nothing tells which is which)
+        const blip = this.sight?.blip(this.viewer, q);
+        if (blip) label(q, blip[0], blip[1]);
       });
       return;
     }

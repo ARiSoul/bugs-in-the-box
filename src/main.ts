@@ -72,6 +72,7 @@ import { setupKeysMenu } from './ui/keys';
 import { SoundMenu } from './ui/sound';
 import { readPlayerSettings, type PlayerSettings } from './ui/playerSettings';
 import { SettingsPage } from './ui/settingsPage';
+import { MapSight } from './game/mapSight';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
@@ -757,6 +758,10 @@ function onMeshBatch(b: MeshBatch): void {
 }
 
 let match: Match;
+/** What each side sees of the others on the mini-map (the map perks): made with the match, told of every tick. */
+let mapSight: MapSight | null = null;
+/** Whose mini-map it is: online, this side's; else the last side a player here played (the computer's, if none has). */
+let mapViewer = -1;
 /** A special attack starts: its scene is set up with the frame's bugs in place. */
 let bowPending = false;
 /** The turntable's turn when the drawn ground was indexed. */
@@ -933,6 +938,7 @@ function keepRecord(end: MatchRecord['end']): void {
 function newTeams(s: number, turns = 0): void {
   keepRecord('left');
   const sides = teams();
+  mapSight = null;
   match = new Match(terrain, sides, s, { tuning, turned: turns, turnSeconds: rules.seconds, wind: rules.wind, strictBounds: scenario.strictBounds, spawnLevels: scenario.spawnLevels === true, turntable: scenario.turntable?.(terrain.W, terrain.H, terrain.D), confine: scenario.confine?.(terrain.W, terrain.H, terrain.D) });
   const groundNow = (): string => groundDigest(terrain);
   const start = groundNow();
@@ -951,7 +957,8 @@ function newTeams(s: number, turns = 0): void {
     recorder = null;
     const l = new Lockstep(match, online.seat);
     if (online.start.known > 0) l.take({ t: 'inputs', from: 0, upTo: online.start.known, changes: online.start.inputs });
-    while (l.tick < online.start.known) l.step();
+    mapSight = new MapSight(match);
+    while (l.tick < online.start.known) if (l.step()) mapSight.tick();
     online.sentChecks = l.digests.length;
     online.start = { inputs: [], known: 0 };
     online.lock = l;
@@ -2756,9 +2763,15 @@ let accumulator = 0;
 /** One tick of the match, recorded (online: in lockstep). False: online, and the other's input for it has not come. */
 function step(input: Readonly<MatchInput>): boolean {
   const l = online?.lock;
-  if (l) return l.step(l.own ? input : NO_INPUT);
+  mapSight ??= new MapSight(match);
+  if (l) {
+    const ok = l.step(l.own ? input : NO_INPUT);
+    if (ok) mapSight.tick();
+    return ok;
+  }
   if (recorder) recorder.step(input);
   else match.step(input);
+  mapSight.tick();
   if (match.phase === 'over') keepRecord('over');
   return true;
 }
@@ -3356,6 +3369,10 @@ function frame(now: number): void {
   const right = match.windX * -fz + match.windZ * fx;
   const away = match.windX * fx + match.windZ * fz;
   hud.renderMatch(match, Math.atan2(-away, right), notMine(), watching() ? online?.names[match.activeUnit.team] || match.teams[match.activeUnit.team].name : '');
+  if (online) mapViewer = online.seat;
+  else if (!notMine() || mapViewer < 0 || mapViewer >= match.teams.length) mapViewer = match.activeUnit.team;
+  minimap.viewer = mapViewer;
+  minimap.sight = mapSight;
   minimap.update(terrain, match, Math.atan2(fx, fz), stage.camera.position, dt, !inMenu && !menus.over && !inScene() && !debugCamera);
 
   if (debugCamera) {
