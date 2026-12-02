@@ -183,6 +183,8 @@ export class Bug {
   /** Tied to a balloon: it floats up, to `buoyTop` at most (see Match.balloons). */
   buoyant = false;
   buoyTop = 0;
+  /** Ticks it hangs in the air, held by nothing (its balloon just popped), before it falls. */
+  hang = 0;
   breath = 0;
   /** It has stood somewhere (there is a place for a thread to hang from). */
   private stood = false;
@@ -280,6 +282,7 @@ export class Bug {
     this.floating = o.floating;
     this.buoyant = o.buoyant;
     this.buoyTop = o.buoyTop;
+    this.hang = o.hang;
     this.breath = o.breath;
     this.hung = o.hung;
     this.airTicks = o.airTicks;
@@ -351,6 +354,9 @@ export class Bug {
       this.vz *= BUOY_DRAG;
       this.flying = false;
       this.thread = false;
+    } else if (this.hang > 0) {
+      this.hang--;
+      this.vx = this.vy = this.vz = 0;
     } else {
       if (input.jump && this.breath > 0) this.flying = !this.flying;
       if (input.jump && sp.silk && this.stood) this.thread = !this.thread;

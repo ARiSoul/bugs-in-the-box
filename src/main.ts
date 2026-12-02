@@ -577,6 +577,24 @@ const sacAt = new THREE.Vector3();
 const rollWay = new THREE.Vector3(0, 0, 1);
 const rollEye = new THREE.Vector3();
 const ROLL_VIEW = 4;
+/** A gag's payoff seen up close: on whom, till when (ms), from where; how far from it. */
+let gagUnit = -1;
+let gagUntil = 0;
+const gagEye = new THREE.Vector3();
+const GAG_BACK = 9;
+/** The view goes to `unit` for `ms`, to see what a gag does to it. */
+function gagLook(unit: number, ms: number, cut = false): void {
+  if (debugCamera || menus.setup) return;
+  gagUnit = unit;
+  gagUntil = lastFrame + ms;
+  gagCut = cut;
+}
+/** The next gag view starts at once, not by a glide (the moment would be gone before it got there). */
+let gagCut = false;
+/** Whether a gag has the view now. */
+function gagViewed(): boolean {
+  return gagUnit >= 0 && lastFrame < gagUntil && match.units[gagUnit]?.bug.alive === true && !inScene() && !rollViewed() && match.phase !== 'over';
+}
 /** Whether the map stands close before the view at `eye` looking along (dx, dy, dz), low in the picture (where a block would fill its bottom). */
 function rollCramped(eye: THREE.Vector3, dx: number, dy: number, dz: number): boolean {
   // (the picture, its middle and its sides, low and a little high, out to 8 units: a cable there would be drawn as lines)
@@ -1064,6 +1082,7 @@ function handleEvents(events: readonly MatchEvent[]): void {
         // (a decoy: the glove at whoever opened it, or a cockroach's bite)
         if (e.kind === 'decoy') {
           gotchaAt = lastFrame;
+          gagLook(e.unit, 1800);
           if (e.gain === 1) gotcha.open(at.set(e.x, e.y, e.z), bugViews[e.unit].view.root.position, lastFrame);
           else wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
           shake = Math.max(shake, 0.15);
@@ -1415,6 +1434,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
         shake = Math.max(shake, 0.3);
         break;
       case 'dizzy':
+        // (the bug the blow left dizzy, a moment, unless it is one whose turn it is, already in view)
+        if (e.on && e.unit !== match.active && lastFrame - gotchaAt > 100) gagLook(e.unit, 1100);
         // (after a decoy's "Gotcha!", a moment later, not over it)
         if (e.on && lastFrame - gotchaAt < 100) {
           const u = e.unit;
@@ -1440,7 +1461,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       }
       case 'balloon':
-        if (e.on && e.unit >= 0) wordOver(e.unit, 'up you go!', 0xff7a90);
+        if (e.on && e.unit >= 0) {
+          wordOver(e.unit, 'up you go!', 0xff7a90);
+          gagLook(e.unit, 2200);
+        }
         else if (e.on) texts.spawn('missed', 0xff7a90, at.set(e.x, e.y + 1.5, e.z), 1);
         else {
           balloons.pop(at.set(e.x, e.y, e.z), lastFrame);
@@ -1448,6 +1472,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
           // (it hangs there a moment...)
           const u = e.unit;
           poppedAt.set(u, lastFrame);
+          // (its fall to the ground and its landing, seen)
+          gagLook(u, 2600, true);
           window.setTimeout(() => {
             const q = match.units[u]?.bug;
             if (q) texts.spawn('...oh.', 0xf2f2ee, at.set(q.x, q.y - 1.2, q.z), 1, 2, false);
@@ -3089,7 +3115,7 @@ function frame(now: number): void {
       stage.controls.target.copy(bugViews[match.active].view.root.position);
       follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 0.7);
     }
-    if (tracking && !swinging && !brooding && !held && !knitting && !rollViewed()) follow.update(target, dt);
+    if (tracking && !swinging && !brooding && !held && !knitting && !rollViewed() && !gagViewed()) follow.update(target, dt);
     else if (tracking && held && !swinging && !brooding) {
       const c = stage.camera.position;
       // (and lifts as it holds, as high as what lies between it and the bug the view goes to next (4 to 8), so the way on starts from above it)
@@ -3163,7 +3189,30 @@ function frame(now: number): void {
       follow.chase(terrain, active.view.root.position, b.fx, b.fz, 1.1);
     }
     stage.controls.update();
-    if (!(swingWay !== null && match.tick < swingUntil) && !(broodUntil > match.tick && match.projectiles.length === 0) && !rollViewed()) follow.avoid(terrain, dt);
+    if (!(swingWay !== null && match.tick < swingUntil) && !(broodUntil > match.tick && match.projectiles.length === 0) && !rollViewed() && !gagViewed()) follow.avoid(terrain, dt);
+    // (a gag's payoff: the view on the bug it got, in open air, a moment)
+    if (gagViewed()) {
+      const p = bugViews[gagUnit].view.root.position;
+      const c = stage.camera.position;
+      const l = Math.hypot(c.x - p.x, c.z - p.z) || 1;
+      const ux = (c.x - p.x) / l;
+      const uz = (c.z - p.z) / l;
+      const ya = Math.atan2(ux, uz);
+      search: for (const up of [4.5, 7, 10])
+        for (const turn of [0, 0.7, -0.7, 1.4, -1.4]) {
+          gagEye.set(p.x + Math.sin(ya + turn) * GAG_BACK, p.y + up, p.z + Math.cos(ya + turn) * GAG_BACK);
+          const d = at2.copy(gagEye).sub(p);
+          const dl = d.length();
+          if (terrain.raycast(p.x, p.y + 0.5, p.z, d.x / dl, d.y / dl, d.z / dl, dl) < 0 && terrain.sample(gagEye.x, gagEye.y, gagEye.z) > 3) break search;
+        }
+      const k = gagCut ? 1 : 1 - Math.exp(-dt * 5);
+      c.lerp(gagEye, k);
+      if (gagCut) stage.controls.target.copy(p);
+      gagCut = false;
+      for (let n = 0; n < 10 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.y += 1;
+      stage.controls.target.lerp(at2.copy(p).setY(p.y + 0.6), 1 - Math.exp(-dt * 7));
+      stage.camera.lookAt(stage.controls.target);
+    }
     // (an egg sac bowled: once it is away, the view goes behind it, low, the way it rolls; dropping off an edge, it
     // stays where it is and looks down after it)
     const bowled = match.projectiles.length > 0 && match.projectiles[0].weapon.kind === 'sac' && match.projectiles[0].age > ROLL_VIEW && !debugCamera && !inMenu ? match.projectiles[0] : null;

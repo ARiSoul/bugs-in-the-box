@@ -1749,7 +1749,7 @@ export class Match {
     u.bug.buoyant = false;
     // (a moment in the air, as if it has not seen yet that it has nothing to hold it; then down)
     u.bug.vx = u.bug.vy = u.bug.vz = 0;
-    u.bug.floating = POP_HANG;
+    u.bug.hang = POP_HANG;
     const [x, y, z] = this.balloonAt(u.bug);
     this.events.push({ type: 'balloon', unit: u.id, on: false, x, y, z });
   }

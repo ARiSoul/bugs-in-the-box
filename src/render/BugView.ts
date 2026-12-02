@@ -123,6 +123,7 @@ export class BugView {
   rear = 0;
   /** Dizzy (0..1): the body sways round in a slow circle, and lurches aside now and then. */
   wobble = 0;
+  private wobbled = false;
   /** Under a balloon (0..1): its legs paddle at nothing, and it turns slowly on the string. */
   paddle = 0;
   /** A sneeze (render only): drawn back as it comes (`rear`), then snapped forward (0..1). */
@@ -421,11 +422,16 @@ export class BugView {
     // (reared up: its front lifted, pitched back on its back legs)
     if (this.rear > 0.001) this.root.rotateX(-0.85 * this.rear);
     const t = performance.now() / 1000;
+    if (this.wobble <= 0.001 && this.wobbled) this.head.rotation.z = 0;
+    this.wobbled = this.wobble > 0.001;
     if (this.paddle > 0.001) this.root.rotateY(t * 0.8 * this.paddle);
     if (this.nod > 0.001) this.root.rotateX(0.7 * this.nod);
     if (this.wobble > 0.001) {
       this.root.rotateZ(0.36 * this.wobble * Math.sin(t * 3.1));
       this.root.rotateX(0.2 * this.wobble * Math.cos(t * 3.1));
+      // (its head lolls to the side)
+      this.head.rotation.z = 0.6 * this.wobble * Math.sin(t * 2.3);
+      this.root.rotateZ(0.12 * this.wobble * Math.sin(t * 2.3));
       // (a lurch aside, every half a second)
       const lurch = Math.sin(t * Math.PI * 2) ** 9;
       this.root.position.addScaledVector(this.side, 0.3 * this.wobble * lurch * this.species.radius * 1.5);
