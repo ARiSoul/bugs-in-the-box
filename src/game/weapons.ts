@@ -373,7 +373,7 @@ export const WING_STORM: Weapon = {
   kind: 'gale',
   species: 'cockroach',
   damage: 18,
-  reach: 28,
+  reach: 22,
   push: 44,
   cone: 0.8,
   sceneTicks: 60,

@@ -14,7 +14,7 @@ export const TUNING = new Settings();
 const title = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
 
 /** Setting ids, by what they tune. */
-export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push' | 'cover' | 'honey' | 'rounds' | 'web' | 'turns'): string => `weapon.${w.id}.${what}`;
+export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push' | 'cover' | 'honey' | 'rounds' | 'web' | 'turns' | 'cone'): string => `weapon.${w.id}.${what}`;
 export const speciesSetting = (s: BugSpecies, what: 'toughness' | 'walk' | 'jump'): string => `species.${s.id}.${what}`;
 
 for (const w of WEAPONS) {
@@ -22,6 +22,7 @@ for (const w of WEAPONS) {
   if (w.blastRadius > 0) TUNING.define({ id: weaponSetting(w, 'blast'), group: w.name, label: 'Blast radius', unit: 'units', min: 0.5, max: 12, step: 0.1, value: w.blastRadius, help: 'How far its blast reaches, and the crater it leaves.' });
   if (w.kind === 'gale') {
     TUNING.define({ id: weaponSetting(w, 'reach'), group: w.name, label: 'Reach', unit: 'units', min: 4, max: 60, step: 1, value: w.reach, help: 'How far its gale reaches.' });
+    TUNING.define({ id: weaponSetting(w, 'cone'), group: w.name, label: 'Cone', unit: 'cosine', min: 0.5, max: 0.99, step: 0.01, value: w.cone ?? 1, help: 'How narrow its cone is: the cosine of its half-angle (higher: narrower).' });
     TUNING.define({ id: weaponSetting(w, 'push'), group: w.name, label: 'Push', unit: 'units/s', min: 0, max: 80, step: 1, value: w.push ?? 0, help: 'How hard it throws a bug right before it (60% of that at its far end).' });
   }
   if (w.kind === 'comb') {
@@ -153,10 +154,11 @@ export function tunedWeapons(set: SettingsSet): readonly Weapon[] {
     const arcDamage = w.arcs > 0 ? set.get(weaponSetting(w, 'arc')) : w.arcDamage;
     const reach = w.kind === 'gale' ? set.get(weaponSetting(w, 'reach')) : w.reach;
     const push = w.kind === 'gale' ? set.get(weaponSetting(w, 'push')) : w.push;
+    const cone = w.kind === 'gale' ? set.get(weaponSetting(w, 'cone')) : w.cone;
     const coverRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'cover')) : w.coverRadius;
     const webRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'honey')) : w.kind === 'web' ? set.get(weaponSetting(w, 'web')) : w.webRadius;
     const webTurns = w.kind === 'comb' ? set.get(weaponSetting(w, 'rounds')) : w.kind === 'web' ? set.get(weaponSetting(w, 'turns')) : w.webTurns;
-    const same = damage === w.damage && blastRadius === w.blastRadius && arcDamage === w.arcDamage && reach === w.reach && push === w.push && coverRadius === w.coverRadius && webRadius === w.webRadius && webTurns === w.webTurns;
-    return same ? w : { ...w, damage, blastRadius, arcDamage, reach, push, coverRadius, webRadius, webTurns };
+    const same = damage === w.damage && blastRadius === w.blastRadius && arcDamage === w.arcDamage && reach === w.reach && push === w.push && cone === w.cone && coverRadius === w.coverRadius && webRadius === w.webRadius && webTurns === w.webTurns;
+    return same ? w : { ...w, damage, blastRadius, arcDamage, reach, push, cone, coverRadius, webRadius, webTurns };
   });
 }
