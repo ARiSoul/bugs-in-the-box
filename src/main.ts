@@ -673,8 +673,9 @@ const itemViews = new ItemViews(stage.scene);
 const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
-// (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables(), ...gales.warmables()]);
+// (everything a Titan Lift shows is compiled with the map; and every bug whole, un-culled: on a narrow screen a part of
+// one is out of the warm-up's view, and its own material was compiled seconds later, when the view turned to it)
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...bugViews.map((v) => v.view.root), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables(), ...gales.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);

@@ -831,6 +831,8 @@ export function dressBee(view: BugView, side: number): Face {
   let close = -1;
   let raised = 0;
   return {
+    // (for the warm-up: its lids, its open jaw and its cry show only now and then, its fur and small parts only near)
+    hidden: () => [...lids, jaw, oh, sting, ...small, ...coats],
     near(on, distance = on ? 0 : 99) {
       // (a thinner coat the farther it is)
       const step = !on ? 0 : distance < 17 ? 3 : distance < 32 ? 2 : 1;
