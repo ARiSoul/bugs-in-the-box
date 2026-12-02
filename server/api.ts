@@ -5,7 +5,7 @@ import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
 import { Config } from './config';
 import { LogMailer, mailOf, type Mailer } from './mail';
-import type { Store, User } from './store';
+import type { MatchRecordRow, Store, User } from './store';
 
 /** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
 export const SESSION_MS = 30 * 24 * 3600 * 1000;
@@ -65,6 +65,8 @@ export interface ApiOptions {
  *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
+ * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
+ *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
  * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
  *   `GET /api/info`: `{ discord }`, whether this server signs in with Discord.
  * The emails' links go to the game (`back#confirm=…`, `back#reset=…`), which sends their token here: a link opened by a
@@ -124,6 +126,16 @@ export class Api {
     const route = `${req.method} ${url.pathname}`;
     const who = req.socket.remoteAddress ?? '';
     if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
+    // (what anyone may see: the rankings, a player's public page, a match)
+    if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
+    if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {
+      const p = this.player(decodeURIComponent(url.pathname.slice('/api/players/'.length)));
+      return p ? send(res, 200, p) : send(res, 404, { error: 'no such player' });
+    }
+    if (req.method === 'GET' && /^\/api\/matches\/\d+$/.test(url.pathname)) {
+      const m = this.store.matchById(Number(url.pathname.slice('/api/matches/'.length)));
+      return m ? send(res, 200, { match: publicMatch(m) }) : send(res, 404, { error: 'no such match' });
+    }
     if (route === 'GET /api/auth/discord') return this.toDiscord(res, url);
     if (route === 'GET /api/auth/discord/callback') return this.fromDiscord(res, url);
     if (route === 'POST /api/signup' || route === 'POST /api/login' || route === 'POST /api/forgot' || route === 'POST /api/reset' || route === 'POST /api/confirm') {
@@ -239,6 +251,49 @@ export class Api {
     return send(res, 200, { ok: true });
   }
 
+  /** Who sent this request, if signed in (for the parts anyone may see, that say more to one signed in). */
+  private whoIs(req: IncomingMessage): User | null {
+    const token = (req.headers.authorization ?? '').replace(/^Bearer /, '');
+    const id = token ? this.store.session(token, this.clock()) : null;
+    return id === null ? null : this.store.userById(id);
+  }
+
+  /** A page of the rankings of a scope (`all`, or a species), and where one signed in stands in them. */
+  private rankings(url: URL, me: User | null): Record<string, unknown> {
+    const scope = url.searchParams.get('scope') ?? 'all';
+    const ok = scope === 'all' || SPECIES.some((s) => s.id === scope);
+    const c = this.config;
+    const min = c.get('minGames');
+    const spread = c.get('shownSpread');
+    const offset = Math.max(0, Math.floor(Number(url.searchParams.get('offset') ?? 0)) || 0);
+    const limit = Math.min(100, Math.max(1, Math.floor(Number(url.searchParams.get('limit') ?? 100)) || 100));
+    const rows = ok ? this.store.rankings(scope, min, spread, offset, limit) : [];
+    const mine = me && ok ? this.store.rating(me.id, scope) : null;
+    return {
+      scope: ok ? scope : 'all',
+      minGames: min,
+      rows: rows.map((r, i) => ({ rank: offset + i + 1, name: r.name, rating: Math.round(r.shown), games: r.games, wins: r.wins })),
+      you: me && mine ? { name: me.name, rank: this.store.rankOf(me.id, scope, min, spread), rating: Math.round(mine.rating - spread * mine.rd), games: mine.games, wins: mine.wins } : null,
+    };
+  }
+
+  /** A player's public page: their ratings and places, overall and by species, and their last matches. */
+  private player(name: string): Record<string, unknown> | null {
+    const u = this.store.userByName(name);
+    if (!u) return null;
+    const c = this.config;
+    const min = c.get('minGames');
+    const spread = c.get('shownSpread');
+    const ratings = Object.fromEntries(
+      ['all', ...SPECIES.map((s) => s.id)].flatMap((scope) => {
+        const r = this.store.rating(u.id, scope);
+        return r ? [[scope, { rating: Math.round(r.rating - spread * r.rd), games: r.games, wins: r.wins, rank: this.store.rankOf(u.id, scope, min, spread) }]] : [];
+      }),
+    );
+    const growth = Object.fromEntries(SPECIES.map((s) => [s.id, levelOf(this.store.xpOf(u.id, s.id)).level]));
+    return { name: u.name, since: u.created, minGames: min, ratings, growth, matches: this.store.matchesOf(u.id, 20).map(publicMatch) };
+  }
+
   private signedIn(u: User): { token: string; user: ReturnType<typeof ownUser> } {
     return { token: this.store.newSession(u.id, this.clock() + SESSION_MS), user: ownUser(u) };
   }
@@ -310,6 +365,16 @@ const linkTo = (back: string, kind: 'confirm' | 'reset', token: string): string 
   u.hash = `${kind}=${token}`;
   return u.toString();
 };
+
+/** A match as anyone may see it: no accounts' ids, no setup or inputs. */
+const publicMatch = (m: MatchRecordRow): Record<string, unknown> => ({
+  id: m.id,
+  ranked: m.ranked,
+  ended: m.ended,
+  minutes: Math.round((m.ended - m.started) / 60_000),
+  scenario: m.scenario,
+  players: m.players.map((p) => ({ name: p.name, species: p.species, place: p.place, left: p.left, stats: p.stats, ratings: p.ratings })),
+});
 
 /** What an account's owner sees of it. */
 const ownUser = (u: User): { id: number; name: string; discord: boolean; email: string | null; confirmed: boolean; admin: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null, email: u.email, confirmed: u.confirmed, admin: u.admin });

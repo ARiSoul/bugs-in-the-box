@@ -9,6 +9,8 @@ import { Config, CONFIG } from '../server/config';
 import { Lobby, type Peer } from '../server/room';
 import { Results, type SeatEnd } from '../server/results';
 import { SqliteStore, type User } from '../server/store';
+import { Api } from '../server/api';
+import { createServer } from 'node:http';
 
 const DAY = 24 * 3600 * 1000;
 const T0 = 400 * DAY;
@@ -206,5 +208,33 @@ describe('a ranked room', () => {
     const kept = store.matchById(r.id);
     expect(kept?.players.map((p) => p.user)).toEqual(users.map((u) => u.id));
     expect(kept?.players.every((p) => typeof p.stats.shots === 'number' && p.stats.shots > 0)).toBe(true);
+  });
+});
+
+describe('the rankings API', () => {
+  it('a page of a scope, where one signed in stands, a player’s page and a match: no accounts’ ids, no inputs', async () => {
+    const { store, users, sessions } = accounts('Ana', 'Rui', 'Eva');
+    const api = new Api(store);
+    const results = new Results(store, api.config);
+    let id = 0;
+    for (let k = 0; k < 6; k++) id = results.finish({ code: 'X', ranked: true, started: T0 + k * DAY, ended: T0 + k * DAY + 600_000, scenario: 'desk', setup: { secret: 1 }, inputs: [[0, { move: 1 }]], seats: [seat(0, users[0], 1, 'spider'), seat(1, users[1], 2), seat(2, users[2], 3, 'bee')] }).id;
+    const server = createServer((req, res) => void api.handles(req, res));
+    await new Promise<void>((r) => server.listen(0, r));
+    const port = (server.address() as { port: number }).port;
+    const get = async (path: string, token?: string) => (await (await fetch(`http://127.0.0.1:${port}${path}`, { headers: token ? { authorization: `Bearer ${token}` } : {} })).json()) as Record<string, unknown>;
+    const all = await get('/api/rankings?scope=all', sessions[1]);
+    expect((all.rows as { rank: number; name: string }[]).map((r) => [r.rank, r.name])).toEqual([[1, 'Ana'], [2, 'Rui'], [3, 'Eva']]);
+    expect(all.you).toMatchObject({ name: 'Rui', rank: 2, games: 6 });
+    expect(((await get('/api/rankings?scope=spider')).rows as { name: string }[]).map((r) => r.name)).toEqual(['Ana']);
+    expect((await get('/api/rankings?scope=dragons')).rows).toEqual([]);
+    const ana = await get('/api/players/ana');
+    expect(ana).toMatchObject({ name: 'Ana', ratings: { all: { rank: 1, games: 6, wins: 6 }, spider: { rank: 1 } } });
+    expect((ana.matches as unknown[]).length).toBe(6);
+    const m = (await get(`/api/matches/${id}`)).match as Record<string, unknown>;
+    expect(m).toMatchObject({ id, ranked: true, scenario: 'desk', minutes: 10 });
+    expect(JSON.stringify(m)).not.toContain('secret');
+    expect(JSON.stringify(m)).not.toContain('"user"');
+    expect(await get('/api/players/nobody')).toEqual({ error: 'no such player' });
+    server.close();
   });
 });
