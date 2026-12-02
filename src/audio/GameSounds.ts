@@ -356,6 +356,14 @@ export class GameSounds {
       case 'glide':
         if (e.on) engine.play('wings', { at: match.units[e.unit].bug, rate: 0.8, level: 0.8 });
         break;
+      case 'pollen':
+        engine.play('cloth', { at: { x: e.x, y: e.y, z: e.z }, rate: 1.3, level: 0.6 });
+        break;
+      case 'sneeze':
+        // (a breath in, and out it comes)
+        engine.play('pour', { at: match.units[e.unit].bug, rate: 2.6, level: 0.4 });
+        engine.play('spit', { at: match.units[e.unit].bug, rate: 0.8, level: 0.9 });
+        break;
       case 'balloon':
         // (blown up as it is tied; a pop, and a little rip of rubber)
         if (e.on && e.unit >= 0) engine.play('pour', { at: match.units[e.unit].bug, rate: 2, level: 0.5 });

@@ -284,6 +284,9 @@ export type MatchEvent =
   | { type: 'hum'; unit: number; x: number; y: number; z: number; reach: number; hit: number[] }
   /** Venom took this much from a unit as its turn started. */
   | { type: 'venom'; unit: number; amount: number }
+  /** A puff of pollen burst at (x, y, z): the bugs in its cloud. A bug sneezes (and lost the charge it had: `lost`). */
+  | { type: 'pollen'; x: number; y: number; z: number; units: number[] }
+  | { type: 'sneeze'; unit: number; lost: boolean }
   /** A balloon tied to a bug (`on`; `unit` -1: it missed), or popped (not `on`), where it was. */
   | { type: 'balloon'; unit: number; on: boolean; x: number; y: number; z: number }
   /** A bug left dizzy by a hard blow (`on`), and when it has its head back (not `on`). */
@@ -656,6 +659,10 @@ const LING_SPEED = 12;
 const LING_STUCK = 30;
 /** Ticks a spiderling with nobody to run to scatters before it is gone. */
 const LING_SCATTER = 48;
+/** Pollen: the first sneeze comes this many ticks into its turn at least, then one every so many at least, give or take. */
+const SNEEZE_FIRST = 90;
+const SNEEZE_GAP = 150;
+const SNEEZE_SPREAD = 360;
 /** A balloon over a bug's head: how high over it, how big (what pops it reaches it from this much further). */
 export const BALLOON_UP = 2.4;
 const BALLOON_SIZE = 1;
@@ -788,6 +795,8 @@ export class Match {
   private nextWireId = 0;
   /** Units a hunter's venom is in: for how many more of their turns, and whose. */
   readonly venoms: { unit: number; team: number; turns: number }[] = [];
+  /** Bugs a cloud of pollen got to: the match ticks of their next turn they sneeze at (none yet: waiting for that turn). */
+  readonly sneezy = new Map<number, number[]>();
   /** Bugs tied to a balloon (the value: unused, 1). */
   readonly balloons = new Map<number, number>();
   /** Bugs a hard blow left dizzy: 0, for their next turn; more, the ticks of their turn they still turn left for right. */
@@ -1092,6 +1101,13 @@ export class Match {
       const sgn = fx * tun.ax + fz * tun.az >= 0 ? 1 : -1;
       input = { ...input, faceX: tun.ax * sgn, faceZ: tun.az * sgn, turn: 0, fire: false };
     }
+    // (pollen: it sneezes when its time comes, in its own turn)
+    const sn = this.sneezy.get(unit.id);
+    if (sn && sn.length > 0 && this.tick >= sn[0] && (this.phase === 'aim' || this.phase === 'flight') && unit.bug.alive) {
+      sn.shift();
+      this.sneeze(unit);
+      if (sn.length === 0) this.sneezy.delete(unit.id);
+    }
     // (dizzy: its turn keys the wrong way round, for a while)
     const daze = this.dizzy.get(unit.id) ?? 0;
     if (daze > 0 && (this.phase === 'aim' || this.phase === 'flight')) {
@@ -1211,6 +1227,7 @@ export class Match {
         if (p.weapon.kind === 'arrow') this.arrowHit(p);
         else if (p.weapon.kind === 'balloon') this.tieBalloon(p);
         else if (p.weapon.kind === 'web') this.castWeb(p.x, p.y, p.z, p.weapon, p.owner);
+        else if (p.weapon.kind === 'pollen') this.puff(p.x, p.y, p.z, p.weapon);
         else if (p.weapon.kind === 'sac') this.burstSac(p.x, p.y, p.z, p.weapon);
         else this.explode(p.x, p.y, p.z, p.weapon);
       }
@@ -1658,6 +1675,34 @@ export class Match {
   }
 
   /** A dart ends: a bug it hits is hurt, the faster the more, and held by the web it bursts into. */
+  /** A puff of pollen bursts: every bug in its cloud (not in a shelter) will sneeze in its next turn. */
+  private puff(x: number, y: number, z: number, w: Weapon): void {
+    const units: number[] = [];
+    for (const u of this.units) {
+      const b = u.bug;
+      if (!b.alive || u.cover || this.sneezy.has(u.id)) continue;
+      const dx = b.x - x;
+      const dy = b.y - y;
+      const dz = b.z - z;
+      if (dx * dx + dy * dy + dz * dz > w.coverRadius * w.coverRadius) continue;
+      this.sneezy.set(u.id, []);
+      units.push(u.id);
+    }
+    this.lingerTicks = LINGER_TICKS;
+    this.events.push({ type: 'pollen', x, y, z, units });
+  }
+
+  /** A sneeze: thrown backwards a little, and up; a shot being charged is lost. */
+  private sneeze(u: Unit): void {
+    const b = u.bug;
+    const s = this.tuning.get(RULE.sneeze);
+    b.push(-b.fx * s, s * 0.55, -b.fz * s);
+    const lost = this.charging;
+    this.charging = false;
+    this.power = 0;
+    this.events.push({ type: 'sneeze', unit: u.id, lost });
+  }
+
   /** A balloon shot lands: on a bug, a balloon is tied to it, and up it goes. */
   private tieBalloon(p: Projectile): void {
     const b = p.touched(this.bugs);
@@ -3494,6 +3539,8 @@ export class Match {
   private endTurn(): void {
     // (a bug under a balloon, its own turn over: the balloon pops)
     if (this.balloons.has(this.units[this.active].id)) this.pop(this.units[this.active]);
+    // (sneezes not had in its turn are gone with it)
+    if ((this.sneezy.get(this.units[this.active].id)?.length ?? 0) > 0) this.sneezy.delete(this.units[this.active].id);
     // (what is left of a dizzy turn goes with it)
     const was = this.units[this.active];
     if ((this.dizzy.get(was.id) ?? 0) > 0) {
@@ -3691,6 +3738,16 @@ export class Match {
           if (box) this.events.push({ type: 'box', id: box.id });
         }
         this.events.push({ type: 'turn', unit: u.id });
+        // (pollen in it from before: when it will sneeze this turn, when it cannot help it)
+        const sn = this.sneezy.get(u.id);
+        if (sn && sn.length === 0) {
+          let at = this.tick + SNEEZE_FIRST + Math.floor(this.luck() * SNEEZE_SPREAD);
+          for (let k = 0; k < this.tuning.get(RULE.sneezes); k++) {
+            sn.push(at);
+            at += SNEEZE_GAP + Math.floor(this.luck() * SNEEZE_SPREAD);
+          }
+          if (sn.length === 0) this.sneezy.delete(u.id);
+        }
         // (dizzy from a blow before: its turn starts with left and right swapped)
         if (this.dizzy.get(u.id) === 0) this.dizzy.set(u.id, Math.max(1, Math.round(this.tuning.get(RULE.dizzyTime) * TICK_RATE)));
         this.triggers.emit('turnStart', { turn: this.turnNumber, team: u.team, unit: u.id });

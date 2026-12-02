@@ -44,6 +44,7 @@ import { applyGenerated, type GenReply } from './workers/generateProtocol';
 import { Pulses, ScentMarks } from './render/scents';
 import { DizzyStars } from './render/dizzy';
 import { Balloons } from './render/balloons';
+import { PollenView } from './render/pollen';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
 import { MeshWorkers, type MeshBatch } from './render/MeshWorkers';
@@ -271,6 +272,8 @@ const venomed = new ScentMarks(stage.scene, 0x7cff5a, 0.6, false);
 const dizzyStars = new DizzyStars(stage.scene);
 /** Balloons over the bugs tied to them, and the bits of those popped. */
 const balloons = new Balloons(stage.scene);
+/** Pollen: its clouds, the itch of those that will sneeze, the spray of a sneeze. */
+const pollen = new PollenView(stage.scene);
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
@@ -606,7 +609,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -918,6 +921,7 @@ function newTeams(s: number, turns = 0): void {
   swingView.clear();
   broodLings.clear();
   balloons.clear();
+  pollen.clear();
   swingBitAt = -1;
   swingWay = null;
   swingUntil = -1;
@@ -1394,6 +1398,19 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'dizzy':
         if (e.on) wordOver(e.unit, 'dizzy!', 0xffe14a);
         break;
+      case 'pollen':
+        pollen.burst(at.set(e.x, e.y, e.z), match.currentWeapon.coverRadius || 5, lastFrame);
+        for (const u of e.units) wordOver(u, 'itchy nose...', 0xffd23a);
+        if (e.units.length === 0) texts.spawn('nobody sniffed it', 0xffd23a, at.set(e.x, e.y + 1.5, e.z), 1);
+        break;
+      case 'sneeze': {
+        const b = match.units[e.unit].bug;
+        const v = bugViews[e.unit];
+        pollen.sneeze(at.set(v.view.root.position.x + b.fx * b.species.radius, v.view.root.position.y + v.height * 0.5, v.view.root.position.z + b.fz * b.species.radius), b.fx, b.fz, lastFrame);
+        wordOver(e.unit, e.lost ? 'ACHOO! (the shot too)' : 'ACHOO!', 0xffd23a);
+        shake = Math.max(shake, 0.1);
+        break;
+      }
       case 'balloon':
         if (e.on && e.unit >= 0) wordOver(e.unit, 'up you go!', 0xff7a90);
         else if (e.on) texts.spawn('missed', 0xff7a90, at.set(e.x, e.y + 1.5, e.z), 1);
@@ -3231,6 +3248,7 @@ function frame(now: number): void {
   // (venom shows as a blot on its back, see BroodLings; the old marks over it go)
   for (const i of venomed.units()) if (!match.venoms.some((v) => v.unit === i)) venomed.remove(i);
   venomed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  pollen.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height);
   balloons.update(match, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);
   // (guarded by a shield: a blue gem over it while it is)

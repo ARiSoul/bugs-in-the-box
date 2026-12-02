@@ -64,6 +64,8 @@ const WALKS = 4;
 const FLIGHT = 260;
 /** What a balloon on an enemy is worth (it hurts only as it falls). */
 const BALLOON_WORTH = 14;
+/** What sneezes in an enemy's next turn are worth, each enemy. */
+const POLLEN_WORTH = 9;
 /** An egg sac bowled: the turns either way it tries (radians), and how much harder than just enough. */
 const ROLLS: readonly (readonly [number, number])[] = [[0, 1.15], [0, 1.5], [0.06, 1.3], [-0.06, 1.3], [0.12, 1.4], [-0.12, 1.4], [0, 2]];
 /** ...and a rolled egg sac (it rolls a while). */
@@ -330,7 +332,7 @@ export class Brain {
         for (const e of enemies) for (let k = 0; k < ROLLS.length; k++) this.queue.push(() => this.tryRoll(match, u, bugs, w, index, e, k));
       } else if (w.kind === 'swing') {
         for (const e of enemies) for (const yaw of SWING_YAWS) this.queue.push(() => this.trySwing(match, u, w, index, e, yaw));
-      } else if (w.kind === 'balloon') {
+      } else if (w.kind === 'balloon' || w.kind === 'pollen') {
         // (a balloon: the nearest enemy only, a few ways: it is a joke, not worth long thought)
         const e = enemies[0];
         const n = Math.max(1, this.skill.arcs >> 1);
@@ -459,6 +461,17 @@ export class Brain {
         return this.harmScore(u, v, Math.round(w.damage * Math.min(1, Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz) / w.maxSpeed)));
       }
       if (w.kind === 'sac') return this.broodScore(match, u, w, p.x, p.y, p.z);
+      // (pollen over enemies: each will sneeze in its turn; over its own side, as bad)
+      if (w.kind === 'pollen') {
+        let score = 0;
+        for (const q of match.units) {
+          const qb = q.bug;
+          if (!qb.alive || q.cover || match.sneezy.has(q.id)) continue;
+          const d2 = (qb.x - p.x) * (qb.x - p.x) + (qb.y - p.y) * (qb.y - p.y) + (qb.z - p.z) * (qb.z - p.z);
+          if (d2 <= w.coverRadius * w.coverRadius) score += q.team === u.team ? -POLLEN_WORTH : POLLEN_WORTH;
+        }
+        return score > 0 ? score : -1;
+      }
       // (a balloon on an enemy: up it goes, and falls when it pops; worth less than a good blow)
       if (w.kind === 'balloon') {
         const hit = p.touched(bugs);
