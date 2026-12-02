@@ -106,7 +106,7 @@ Decided: the species evolves, per player · levels give options, not strength ·
 - [ ] A player's growth the server's to check (its experience from the matches it played itself)
 - [ ] Accounts, decided: a name and a password, and Discord, for now; the server keeps its data in SQLite (one file), behind an interface of its own so PostgreSQL can take its place later; ratings by Glicko-2 (a rating and how sure it is: a new or rare player moves fast and moves the others little; in a match of three or four, every pair counts as a game)
 - [ ] Profiles and accounts, and what is kept with them online: scores, rankings (pages for them), prizes, challenges, maybe quests, and progress per creature and per player; players make their team their own (a name for each creature, and more)
-- [ ] Host the room server (the owner's VPS, behind its proxy with TLS): one of the last steps, once the game's systems, engine and mechanics are done
+- [ ] Host the room server (the owner's VPS, behind its proxy with TLS): one of the last steps, once the game's systems, engine and mechanics are done. When it goes live: a Discord application (its redirect `https://<server>/api/auth/discord/callback`; `DISCORD_ID`, `DISCORD_SECRET`, `DISCORD_CALLBACK`), the Resend key and a sending address of a domain set up there (`RESEND_API_KEY`, `MAIL_FROM`), the game's own address for links (`GAME_ORIGINS`), the accounts' file kept and backed up (`DB`); try a real sign-in by Discord and a real email
 - [ ] Asynchronous mode (play when you can)
 - [ ] Ready as a PWA (installable, a manifest and icons, a service worker that keeps the game for offline play against the computer)
 
