@@ -665,7 +665,7 @@ const LING_STUCK = 30;
 const LING_SCATTER = 48;
 /** A decoy: how often it is the glove (else a bite), how hard the glove throws, what the bite takes. */
 const GLOVE_ODDS = 0.7;
-const GLOVE_THROW = 15;
+const GLOVE_THROW = 22;
 const DECOY_BITE = 16;
 /** Pollen: the first sneeze comes this many ticks into its turn at least, then one every so many at least, give or take. */
 const SNEEZE_FIRST = 90;

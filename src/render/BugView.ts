@@ -121,8 +121,14 @@ export class BugView {
   splay = 0;
   /** Reared up on its back legs (0..1), and weaving with its front ones (0..1), as a spider spins an egg sac. */
   rear = 0;
-  /** Dizzy (0..1): the body sways round in a slow circle. */
+  /** Dizzy (0..1): the body sways round in a slow circle, and lurches aside now and then. */
   wobble = 0;
+  /** Under a balloon (0..1): its legs paddle at nothing, and it turns slowly on the string. */
+  paddle = 0;
+  /** A sneeze (render only): drawn back as it comes (`rear`), then snapped forward (0..1). */
+  nod = 0;
+  /** Landed hard after a balloon popped (0..1): squashed flat a moment. */
+  squash = 0;
   knit = 0;
   private knitT = 0;
   private fronts: Leg[] | null = null;
@@ -414,10 +420,15 @@ export class BugView {
     this.root.quaternion.setFromRotationMatrix(this.basis);
     // (reared up: its front lifted, pitched back on its back legs)
     if (this.rear > 0.001) this.root.rotateX(-0.85 * this.rear);
+    const t = performance.now() / 1000;
+    if (this.paddle > 0.001) this.root.rotateY(t * 0.8 * this.paddle);
+    if (this.nod > 0.001) this.root.rotateX(0.7 * this.nod);
     if (this.wobble > 0.001) {
-      const t = performance.now() / 1000;
-      this.root.rotateZ(0.22 * this.wobble * Math.sin(t * 3.1));
-      this.root.rotateX(0.14 * this.wobble * Math.cos(t * 3.1));
+      this.root.rotateZ(0.36 * this.wobble * Math.sin(t * 3.1));
+      this.root.rotateX(0.2 * this.wobble * Math.cos(t * 3.1));
+      // (a lurch aside, every half a second)
+      const lurch = Math.sin(t * Math.PI * 2) ** 9;
+      this.root.position.addScaledVector(this.side, 0.3 * this.wobble * lurch * this.species.radius * 1.5);
     }
     if (this.rear > 0.001) this.root.position.addScaledVector(this.up, this.species.radius * 0.45 * this.rear);
     // the body rides at its height over what is drawn under it
@@ -448,15 +459,16 @@ export class BugView {
     const dy = bug.grounded ? bug.y - bug.py : 0;
     const speed = Math.sqrt(dx * dx + dy * dy + dz * dz) * TICK_RATE + this.pace;
     const stands = bug.grounded && !this.hover;
-    this.phase += speed * dt * 2.2;
-    const swingAmp = stands ? Math.min(1, speed / 2) * 0.45 : 0;
+    this.phase += speed * dt * 2.2 + (this.paddle > 0.01 ? dt * 16 * this.paddle : 0);
+    const swingAmp = stands ? Math.min(1, speed / 2) * 0.45 : this.paddle > 0.01 ? 0.75 * this.paddle : 0;
+    const paddles = !stands && this.paddle > 0.01;
     this.feetOffset = 0;
     for (const leg of this.legs) {
       const a = this.phase + leg.offset;
       leg.pivot.rotation.y = leg.side * (Math.sin(a) * swingAmp + (this.hover ? 0.85 * this.trail : 0));
       const bend = stands && ground ? this.bendToGround(leg, ground) : 0;
       leg.bend += (bend - leg.bend) * (1 - Math.exp(-dt * 25));
-      leg.pivot.rotation.z = leg.side * (leg.bend + (stands ? Math.max(0, Math.cos(a)) * swingAmp * 0.5 : 0.35));
+      leg.pivot.rotation.z = leg.side * (leg.bend + (stands ? Math.max(0, Math.cos(a)) * swingAmp * 0.5 : paddles ? 0.1 + Math.cos(a) * swingAmp * 0.6 : 0.35));
       // (hanging from a thread: legs spread wide)
       if (this.splay > 0.01) leg.pivot.rotation.z -= leg.side * 0.6 * this.splay;
     }

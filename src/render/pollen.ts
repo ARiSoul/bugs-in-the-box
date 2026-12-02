@@ -8,7 +8,7 @@ const CLOUD_LIFE = 2.6;
 /** Motes round each sneezy bug's head, how many bugs at once; the spray of a sneeze, how many at once, how long (s). */
 const ITCH = 6;
 const BUGS = 16;
-const SPRAY = 18;
+const SPRAY = 30;
 const SPRAYS = 4;
 const SPRAY_LIFE = 0.6;
 
@@ -99,7 +99,7 @@ export class PollenView {
         const sx = -s.fz * side * 0.5;
         const sz = s.fx * side * 0.5;
         this.p.set(s.at.x + (s.fx + sx) * go * 3, s.at.y + up * go * 0.8 - a * a * 2, s.at.z + (s.fz + sz) * go * 3);
-        const k = 1.4 * (1 - a / SPRAY_LIFE);
+        const k = 2.4 * (1 - a / SPRAY_LIFE);
         this.m.makeScale(k, k, k).setPosition(this.p);
         this.motes.setMatrixAt(n++, this.m);
       }

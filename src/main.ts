@@ -281,6 +281,9 @@ const gotcha = new Gotcha(stage.scene);
 let gotchaAt = -1e9;
 let wrongWayAt = -1e9;
 const sneezeSaid = new Map<number, number>();
+/** The word shown before a bug's sneeze (replaced by the next, so they do not pile up), and bugs whose balloon popped (ms). */
+const sneezeWord = new Map<number, object>();
+const poppedAt = new Map<number, number>();
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
@@ -1054,7 +1057,8 @@ function handleEvents(events: readonly MatchEvent[]): void {
       case 'open': {
         const look = ITEM_LOOKS[e.kind];
         const what = e.kept ? `${look.name} kept` : e.kind === 'patch' ? `+${e.gain}` : look.name;
-        texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + 2.2, e.z), 1.5);
+        // (a decoy's word high over the box, clear of what the bug it threw says)
+        texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + (e.kind === 'decoy' ? 3.6 : 2.2), e.z), 1.5, e.kind === 'decoy' ? 1.5 : 1);
         hud.found(match, e.unit, e.kind, look, e.kept);
         if (e.kind === 'dud') break;
         // (a decoy: the glove at whoever opened it, or a cockroach's bite)
@@ -1426,7 +1430,12 @@ function handleEvents(events: readonly MatchEvent[]): void {
         const b = match.units[e.unit].bug;
         const v = bugViews[e.unit];
         pollen.sneeze(at.set(v.view.root.position.x + b.fx * b.species.radius, v.view.root.position.y + v.height * 0.5, v.view.root.position.z + b.fz * b.species.radius), b.fx, b.fz, lastFrame);
+        texts.drop(sneezeWord.get(e.unit));
+        sneezeWord.delete(e.unit);
         texts.spawn(e.lost ? 'ACHOO! pfft...' : 'ACHOO!', 0xffd23a, at.set(b.x, b.y + v.height + 1.8, b.z), 1.3, 2, false);
+        // (snapped forward)
+        v.view.nod = 1;
+        v.view.rear = 0;
         shake = Math.max(shake, 0.1);
         break;
       }
@@ -1438,7 +1447,11 @@ function handleEvents(events: readonly MatchEvent[]): void {
           texts.spawn('POP!', 0xff7a90, at.set(e.x, e.y + 1.2, e.z), 1.2, 2.4, false);
           // (it hangs there a moment...)
           const u = e.unit;
-          window.setTimeout(() => wordOver(u, '...oh.', 0xf2f2ee), 140);
+          poppedAt.set(u, lastFrame);
+          window.setTimeout(() => {
+            const q = match.units[u]?.bug;
+            if (q) texts.spawn('...oh.', 0xf2f2ee, at.set(q.x, q.y - 1.2, q.z), 1, 2, false);
+          }, 120);
           shake = Math.max(shake, 0.08);
         }
         break;
@@ -3280,12 +3293,28 @@ function frame(now: number): void {
     if (step > 0 && said !== ticks[0] * 10 + step) {
       sneezeSaid.set(unit, ticks[0] * 10 + step);
       const b = match.units[unit].bug;
-      texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.4, b.z), 0.7, step === 1 ? 1 : 1.3, false);
+      texts.drop(sneezeWord.get(unit));
+      sneezeWord.set(unit, texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.8, b.z), 0.9, step === 1 ? 1.2 : 1.6, false));
     }
   }
   // (a dizzy bug sways; its player, turning it, is told it goes the wrong way)
   for (let i = 0; i < bugViews.length; i++) {
     const v = bugViews[i].view;
+    const q = match.units[i]?.bug;
+    // (under a balloon its legs paddle; landed after it popped, squashed; a sneeze coming draws it back, and it snaps forward)
+    v.paddle += ((q?.buoyant ? 1 : 0) - v.paddle) * (1 - Math.exp(-scaled * 5));
+    const pop = poppedAt.get(i);
+    if (pop !== undefined && q?.grounded && lastFrame - pop > 150) {
+      poppedAt.delete(i);
+      v.squash = 1;
+    } else if (pop !== undefined && lastFrame - pop > 5000) poppedAt.delete(i);
+    v.squash = Math.max(0, v.squash - scaled / 0.25);
+    v.nod = Math.max(0, v.nod - scaled / 0.35);
+    const sn = match.sneezy.get(i);
+    if (sn && sn.length > 0 && i === match.active && broodLings.spinning === 0) {
+      const left = sn[0] - match.tick;
+      v.rear = left <= 34 && left >= 0 ? 0.8 * (1 - left / 34) : v.rear * Math.exp(-scaled * 6);
+    }
     const want = match.dizzy.has(i) ? (match.dizzyLeft(i) > 0 ? 1 : 0.5) : 0;
     v.wobble += (want - v.wobble) * (1 - Math.exp(-scaled * 4));
   }
@@ -3450,6 +3479,8 @@ function placeLabels(): void {
     // (a scene that moves the bug places it)
     if (flock.camera.active && i === match.active) v.view.root.scale.setScalar(1);
     else v.view.setCameraDistance(dist);
+    // (landed flat after its balloon popped: squashed a moment)
+    if (v.view.squash > 0.01) v.view.root.scale.multiply(at3.set(1 + 0.45 * v.view.squash, 1 - 0.5 * v.view.squash, 1 + 0.45 * v.view.squash));
     // (right against the lens it would fill much of the picture: not drawn, unless it is the one whose turn it is)
     if (dist < Math.max(4, u.bug.species.radius * 7) && !(i === match.active && (match.phase === 'aim' || match.phase === 'special') && (!follow.gliding || match.stance)) && !debugCamera) v.view.root.visible = false;
     // (another bug between the view and what it looks at, big in the picture: not drawn either)
