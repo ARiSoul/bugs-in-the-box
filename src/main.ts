@@ -247,6 +247,9 @@ if (online) {
   rules.seconds = s.rules.turnSeconds ?? rules.seconds;
   rules.wind = s.rules.wind ?? rules.wind;
   equal = s.teams[0].growth === undefined;
+  // (in development, for the online end-to-end test: the computer plays this side's seat, `?bot=normal`)
+  const bot = params.get('bot');
+  if (import.meta.env.DEV && bot && SKILLS.some((q) => q.id === bot)) players[online.seat] = bot;
   params.set('seed', String(s.seed));
   params.set('scenario', s.scenario);
 }

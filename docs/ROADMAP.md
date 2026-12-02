@@ -102,9 +102,11 @@ Decided: the species evolves, per player · levels give options, not strength ·
 - [x] Turn-based room server; map sharing by seed/link (`server/`, Node + ws: rooms by a code and a link, lockstep inputs, turn order and checkpoints checked by the server's own simulation, seats that come back; **Online** on the setup screen)
 - [x] Reading time and pauses over the network: the other is told why the match stands still and for how long; online, the pause holds the match only on one's own turn, from a reserve; the limits are settings (kept by each client for now)
 - [ ] Accounts, so a player's growth is the server's to check; the server keeping the time limits (playing for one who holds too long)
+- [ ] Accounts, decided: a name and a password, and Discord, for now; the server keeps its data in SQLite (one file), behind an interface of its own so PostgreSQL can take its place later; ratings by Glicko-2 (a rating and how sure it is: a new or rare player moves fast and moves the others little; in a match of three or four, every pair counts as a game)
 - [ ] Profiles and accounts, and what is kept with them online: scores, rankings (pages for them), prizes, challenges, maybe quests, and progress per creature and per player; players make their team their own (a name for each creature, and more)
 - [ ] Host the room server (the owner's VPS, behind its proxy with TLS): one of the last steps, once the game's systems, engine and mechanics are done
 - [ ] Asynchronous mode (play when you can)
+- [ ] Ready as a PWA (installable, a manifest and icons, a service worker that keeps the game for offline play against the computer)
 
 ## Phase 6 · Audio and polish
 - [x] Sound effects: every weapon, the bugs, the turns, both special attacks' scenes, an ambience and an echo per map; all computed in code (no audio files)

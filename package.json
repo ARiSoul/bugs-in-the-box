@@ -23,7 +23,8 @@
     "perf:double": "node scripts/perf/doublechange.mjs",
     "perf:lift": "node scripts/perf/liftperf.mjs",
     "perf:steady": "node scripts/perf/steady.mjs",
-    "server": "tsx server/index.ts"
+    "server": "tsx server/index.ts",
+    "e2e:online": "tsx scripts/online-e2e.ts"
   },
   "dependencies": {
     "dexie": "^4.4.7",
