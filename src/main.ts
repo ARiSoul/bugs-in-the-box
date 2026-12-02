@@ -1211,7 +1211,10 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       case 'turn':
         // (dizzy from a blow before: said, so the player knows why its keys turn it the wrong way)
-        if (match.dizzyLeft(e.unit) > 0) wordOver(e.unit, 'dizzy: keys swapped!', 0xffe14a);
+        if (match.dizzyLeft(e.unit) > 0) {
+          const q = match.units[e.unit].bug;
+          texts.spawn('dizzy: keys swapped!', 0xffe14a, at.set(q.x, q.y + bugViews[e.unit].height + 2.6, q.z), 1.8, 1.5, false);
+        }
         aimUsed = false;
         chasePending = true;
         deathFocus = -1;
