@@ -1,3 +1,4 @@
+import { levelAt, levelOf, passivesOf, worth, type Growth } from '../src/game/progress';
 import { Config } from './config';
 import { idle, pairs, rate, type Rating } from './glicko';
 import type { Kept, PlayerRecord, Store, User } from './store';
@@ -60,13 +61,31 @@ export class Results {
     return { ...k, ...idle(k, periods, c.get('startDeviation')) };
   }
 
-  /** A match ended: kept, and rated if it was ranked. Its id, and each seat's ratings before and after. */
-  finish(e: Ended): { id: number; players: PlayerRecord[] } {
+  /**
+   * An account's growth with a species, as the server keeps it: its level from the experience the server gave it; the
+   * passives its player brought, only those of the species and as many as that level allows; no items (online, what is
+   * carried is not the server's to check yet).
+   */
+  growthOf(user: number, species: string, brought?: Growth): Growth {
+    const l = levelOf(this.store.xpOf(user, species));
+    const may = Math.min(levelAt(l.level).actives, levelAt(l.level).points);
+    const known = new Set(passivesOf(species).map((q) => q.id));
+    const passives = [...new Set(brought?.passives ?? [])].filter((p) => known.has(p)).slice(0, may);
+    return { level: l.level, passives, items: {} };
+  }
+
+  /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, and the experience each account got. */
+  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[] } {
+    // (experience, as the game counts it, for every account that played to the end)
+    const xp = e.seats.map((s) => (s.user && !s.left ? worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp : 0));
+    e.seats.forEach((s, i) => {
+      if (s.user && xp[i] > 0) this.store.addXp(s.user.id, s.species, xp[i]);
+    });
     const ratings: Record<string, { before: number; after: number }>[] = e.seats.map(() => ({}));
     if (e.ranked && e.seats.every((s) => s.user !== null)) this.rate(e, ratings);
     const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));
     const id = this.store.addMatch({ code: e.code, ranked: e.ranked, started: e.started, ended: e.ended, scenario: e.scenario, players }, JSON.stringify(e.setup), JSON.stringify(e.inputs));
-    return { id, players };
+    return { id, players, xp };
   }
 
   private rate(e: Ended, out: Record<string, { before: number; after: number }>[]): void {

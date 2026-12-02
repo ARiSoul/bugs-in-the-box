@@ -164,8 +164,11 @@ export class Room {
   private start(): void {
     // (every team but the first plays with the growth its player brought with its species, unless the match has no levels)
     // (and every team's bugs take the names their player gave that species, if it brought any)
+    // (a player signed in plays with the growth the server keeps for them: its level is the server's, not the one brought)
     const teams = this.setup.teams.map((t, i) => {
-      const grown = i >= 1 && t.growth !== undefined ? { ...t, growth: this.seats[i]?.growths?.[t.species] ?? { level: 1, passives: [], items: {} } } : t;
+      const user = this.seats[i]?.user;
+      const brought = i >= 1 ? this.seats[i]?.growths?.[t.species] : t.growth;
+      const grown = t.growth === undefined ? t : user && this.results ? { ...t, growth: this.results.growthOf(user.id, t.species, brought) } : i >= 1 ? { ...t, growth: brought ?? { level: 1, passives: [], items: {} } } : t;
       const names = this.seats[i]?.names?.[t.species];
       return names && names.some((n) => n !== '') ? { ...grown, names } : grown;
     });
@@ -215,7 +218,7 @@ export class Room {
     const l = this.lock as Lockstep;
     const m = l.match;
     const places = this.places();
-    const { id, players } = r.finish({
+    const { id, players, xp } = r.finish({
       code: this.code,
       ranked: this.ranked,
       started: this.startedAt,
@@ -233,7 +236,7 @@ export class Room {
         stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i] },
       })),
     });
-    const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p) => ({ seat: p.seat, place: p.place, ratings: p.ratings })) };
+    const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p, i) => ({ seat: p.seat, place: p.place, xp: xp[i], ratings: p.ratings })) };
     for (const s of this.seats) s?.peer?.send(said);
   }
 

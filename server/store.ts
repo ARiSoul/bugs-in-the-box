@@ -103,6 +103,9 @@ export interface Store extends ConfigStore {
   useLink(token: string, kind: LinkKind, now: number): { user: number; back: string } | null;
   profile(user: number): Profile;
   setProfile(user: number, p: Profile): void;
+  /** A user's experience with a species (0: none yet). */
+  xpOf(user: number, species: string): number;
+  addXp(user: number, species: string, xp: number): void;
   /** A user's rating in a scope ('all', or a species), if it has one. */
   rating(user: number, scope: string): Kept | null;
   setRating(user: number, scope: string, r: Kept): void;
@@ -147,6 +150,12 @@ export class SqliteStore implements Store {
       CREATE TABLE IF NOT EXISTS profiles (
         user INTEGER PRIMARY KEY REFERENCES users(id),
         json TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS growth (
+        user INTEGER NOT NULL REFERENCES users(id),
+        species TEXT NOT NULL,
+        xp INTEGER NOT NULL,
+        PRIMARY KEY (user, species)
       );
       CREATE TABLE IF NOT EXISTS ratings (
         user INTEGER NOT NULL REFERENCES users(id),
@@ -290,6 +299,15 @@ export class SqliteStore implements Store {
 
   setProfile(u: number, p: Profile): void {
     this.db.prepare('INSERT INTO profiles (user, json) VALUES (?, ?) ON CONFLICT(user) DO UPDATE SET json = excluded.json').run(u, JSON.stringify(p));
+  }
+
+  xpOf(u: number, species: string): number {
+    const r = this.db.prepare('SELECT xp FROM growth WHERE user = ? AND species = ?').get(u, species) as { xp: number } | undefined;
+    return r ? Number(r.xp) : 0;
+  }
+
+  addXp(u: number, species: string, xp: number): void {
+    this.db.prepare('INSERT INTO growth (user, species, xp) VALUES (?, ?, ?) ON CONFLICT(user, species) DO UPDATE SET xp = xp + excluded.xp').run(u, species, xp);
   }
 
   rating(u: number, scope: string): Kept | null {

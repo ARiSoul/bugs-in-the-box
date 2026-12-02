@@ -2,6 +2,7 @@ import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
+import { levelOf } from '../src/game/progress';
 import { Config } from './config';
 import { LogMailer, mailOf, type Mailer } from './mail';
 import type { Store, User } from './store';
@@ -163,7 +164,13 @@ export class Api {
       this.store.endSession(token);
       return send(res, 200, { ok: true });
     }
-    if (route === 'GET /api/me') return send(res, 200, { user: ownUser(user), profile: this.store.profile(user.id) });
+    if (route === 'GET /api/me')
+      return send(res, 200, {
+        user: ownUser(user),
+        profile: this.store.profile(user.id),
+        // (the experience the server gave it, by species, and the level that is)
+        growth: Object.fromEntries(SPECIES.map((s) => [s.id, { xp: this.store.xpOf(user.id, s.id), level: levelOf(this.store.xpOf(user.id, s.id)).level }])),
+      });
     if (route === 'POST /api/confirm/again') {
       const body = (await readBody(req)) ?? {};
       const back = typeof body.back === 'string' ? body.back : '';

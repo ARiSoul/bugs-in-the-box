@@ -131,6 +131,27 @@ const SETUP: MatchSetup = {
   fresh: true,
 };
 
+describe('growth kept by the server', () => {
+  it('its level is the experience the server gave; the passives brought, only those of the species and as many as it allows; no items', () => {
+    const { store, users, results } = accounts('Ana');
+    expect(results.growthOf(users[0].id, 'ant', { level: 9, passives: ['hot-tip', 'nursery', 'carrier'], items: { patch: 3 } })).toEqual({ level: 1, passives: [], items: {} });
+    store.addXp(users[0].id, 'ant', 2000);
+    const g = results.growthOf(users[0].id, 'ant', { level: 1, passives: ['hot-tip', 'leftovers', 'hot-tip', 'nursery', 'carrier', 'scent'], items: {} });
+    expect(g.level).toBeGreaterThan(5);
+    expect(g.passives.every((p) => ['hot-tip', 'nursery', 'carrier', 'scent'].includes(p))).toBe(true);
+    expect(new Set(g.passives).size).toBe(g.passives.length);
+  });
+
+  it('a match ended gives every account that played it to the end its experience, the winner more', () => {
+    const { store, users, results } = accounts('Ana', 'Rui');
+    const r = results.finish({ code: 'X', ranked: false, started: T0, ended: T0, scenario: 'desk', setup: {}, inputs: [], seats: [seat(0, users[0], 1, 'ant'), { ...seat(1, users[1], 2, 'bee'), left: true }] });
+    expect(r.xp[0]).toBeGreaterThan(0);
+    expect(r.xp[1]).toBe(0);
+    expect(store.xpOf(users[0].id, 'ant')).toBe(r.xp[0]);
+    expect(store.xpOf(users[1].id, 'bee')).toBe(0);
+  });
+});
+
 describe('a ranked room', () => {
   it('needs accounts with confirmed emails, one seat an account; its rules are as shipped', () => {
     const { store, sessions, results } = accounts('Ana', 'Rui');
@@ -181,6 +202,7 @@ describe('a ranked room', () => {
     expect(r.players.map((p) => p.place).sort()).toEqual([1, 2]);
     const winner = r.players.find((p) => p.place === 1) as (typeof r.players)[number];
     expect(winner.ratings.all.after).toBeGreaterThan(winner.ratings.all.before);
+    expect(winner.xp).toBeGreaterThan(0);
     const kept = store.matchById(r.id);
     expect(kept?.players.map((p) => p.user)).toEqual(users.map((u) => u.id));
     expect(kept?.players.every((p) => typeof p.stats.shots === 'number' && p.stats.shots > 0)).toBe(true);
