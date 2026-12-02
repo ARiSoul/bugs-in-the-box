@@ -52,7 +52,7 @@ export const RULE = {
   fallDamage: TUNING.define({ id: 'rules.fall.damage', group: 'Rules', label: 'Fall damage', unit: 'health per unit/s', min: 0, max: 10, step: 0.1, value: 2.5, help: 'What each unit/s over the safe speed takes.' }),
   sneezes: TUNING.define({ id: 'rules.sneezes', group: 'Rules', label: 'Pollen: sneezes', unit: 'a turn', min: 0, max: 6, step: 1, value: 3, help: 'How many times a bug in a cloud of pollen sneezes in its next turn.' }),
   sneeze: TUNING.define({ id: 'rules.sneeze', group: 'Rules', label: 'Pollen: sneeze', unit: 'units/s', min: 0, max: 20, step: 0.5, value: 11, help: 'How hard each sneeze throws it backwards.' }),
-  dizzySpeed: TUNING.define({ id: 'rules.dizzySpeed', group: 'Rules', label: 'Dizzy: blow', unit: 'units/s', min: 0, max: 40, step: 0.5, value: 11, help: 'A blast that throws a bug this hard leaves it dizzy for its next turn (0: never).' }),
+  dizzySpeed: TUNING.define({ id: 'rules.dizzySpeed', group: 'Rules', label: 'Dizzy: blow', unit: 'units/s', min: 0, max: 40, step: 0.5, value: 8, help: 'A blast that throws a bug this hard leaves it dizzy for its next turn (0: never).' }),
   dizzyTime: TUNING.define({ id: 'rules.dizzyTime', group: 'Rules', label: 'Dizzy: time', unit: 's', min: 0, max: 15, step: 0.5, value: 5, help: 'How long, from the start of its next turn, a dizzy bug turns left for right.' }),
   knockback: TUNING.define({ id: 'rules.knockback', group: 'Rules', label: 'Knockback', unit: 'units/s', min: 0, max: 40, step: 0.5, value: 14, help: 'How hard a full blast throws a bug.' }),
   patch: TUNING.define({ id: 'rules.patch', group: 'Rules', label: 'Patch heals', unit: '× full health', min: 0, max: 1, step: 0.05, value: 0.35, help: 'What a patch from a box heals.' }),
