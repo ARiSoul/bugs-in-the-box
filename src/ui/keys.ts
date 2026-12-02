@@ -11,16 +11,36 @@ const el = <T extends HTMLElement>(id: string): T => {
  * (Escape keeps the old one). Saved in the browser by `Controls`. Also writes the help line.
  */
 export function setupKeysMenu(controls: Controls): void {
-  const list = el('keyList');
   const hint = el('hint');
   const reset = el<HTMLButtonElement>('keyReset');
+  const render = keyRows(controls, el('keyList'), () => {
+    hint.textContent = keysHelp(controls);
+  });
+  reset.addEventListener('click', () => {
+    controls.resetKeys();
+    render();
+    reset.blur();
+  });
+  render();
+}
 
+/** What the keys do, in one line, with the player's own keys. */
+export function keysHelp(controls: Controls): string {
+  const k = (action: Parameters<Controls['keysOf']>[0]): string => keyName(controls.keysOf(action)[0]);
+  return (
+    `${k('forward')}/${k('back')} walk · ${k('run')} run · ${k('left')}/${k('right')} or ←/→ turn · ${k('jump')} jump · ` +
+    `hold the left mouse button to aim with the mouse (or ${k('aimUp')}/${k('aimDown')}, tap for fine steps) · hold ${k('fire')} to charge, release to fire · 1–6 weapon · ` +
+    'N new match · M map · K sound on/off · right drag to turn the view (the bug turns with it; A/D turn it too) · scroll to zoom'
+  );
+}
+
+/**
+ * The rows of `list`, one per action with its key: click it, then press the new key (Escape keeps the old one).
+ * Returns the function that draws them again (after a reset, or when they are shown); `drawn` runs after each.
+ */
+export function keyRows(controls: Controls, list: HTMLElement, drawn: () => void = () => {}): () => void {
   const render = (): void => {
-    const k = (action: Parameters<Controls['keysOf']>[0]): string => keyName(controls.keysOf(action)[0]);
-    hint.textContent =
-      `${k('forward')}/${k('back')} walk · ${k('run')} run · ${k('left')}/${k('right')} or ←/→ turn · ${k('jump')} jump · ` +
-      `hold the left mouse button to aim with the mouse (or ${k('aimUp')}/${k('aimDown')}, tap for fine steps) · hold ${k('fire')} to charge, release to fire · 1–6 weapon · ` +
-      'N new match · M map · K sound on/off · right drag to turn the view (the bug turns with it; A/D turn it too) · scroll to zoom';
+    drawn();
     list.replaceChildren(
       ...ACTIONS.flatMap(({ action, label }) => {
         const name = document.createElement('span');
@@ -45,11 +65,5 @@ export function setupKeysMenu(controls: Controls): void {
       }),
     );
   };
-
-  reset.addEventListener('click', () => {
-    controls.resetKeys();
-    render();
-    reset.blur();
-  });
-  render();
+  return render;
 }

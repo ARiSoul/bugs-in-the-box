@@ -637,6 +637,11 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     },
     epoch: () => epoch,
     resize,
+    setScale: (scale: number): void => {
+      if (options.scale === scale) return;
+      options.scale = scale;
+      resize();
+    },
     // (the turntable keeps its own craters, in its own frame: they turn with it)
     craters: {
       add(x: number, y: number, z: number, radius: number, rough = false) {

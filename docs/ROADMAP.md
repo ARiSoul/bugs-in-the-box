@@ -61,6 +61,7 @@ Goal now: a PC demo first, as a proof of concept. The phone items below are post
 - [x] Building and hiding: a wall, a bridge and a shelter of each species' own, limits per kind and in all, the hand in three parts; the other ideas one prototype at a time (IDEAS); boxes that give more
 - [ ] Abilities per species: spider done (Web Shot, the thread, Web Bow, Egg Sac; the Silk Swing put aside, in IDEAS), the ant's done (Ant Column and Titan Lift, its own Burrow; Acid Charge and Lightning Mandible for later, in IDEAS; a team takes one special, picked on its setup card; the second unlocked by playing, at level 3); the cockroach done (Hard Shell, Blackout Swarm, Wing Storm; the other ideas in IDEAS); the bee done (flight, Queen's Flight, Honey Fall; Honey Bomb and Dripping Comb, other ways of it, in IDEAS); each team's species is picked in the menu
 - [ ] Classes: several bugs of one species, of different classes, in a team, each with its own numbers, look and skills (skills by species + class). Step 1 done: `game/classes.ts` (three classes a species, the plain one first: no change), a unit's class (`Unit.cls`) puts its modifiers on its numbers, a class may bring its own special (`Match.specialOf`), the computer and the slots use it, records and replays carry each team's classes, `?classes=` for testing. Step 2 done: the setup card's squad row picks each bug's class, a computer takes a mix, a class's bug is sized and named for it. Step 3, ants done: each ant class has its own skill and perks (worker: Scaffold, builds without the works, one more item; soldier: Grip, guards its allies from blasts; scout: Scent Trail, one more Burst), the computer uses them, `CLASSES=` in the balance. Spiders done: weaver, Tripwire and wider webs; hunter, Pounce and venom; jumper, Dragline and clinging. Cockroaches done: scuttler, Play Dead and scavenger; shield, Bodyguard and heavy; flyer, Glide and soft landing. Bees done: forager, Nectar Share and gatherer; guard, Alarm and last stand; drone, Hum and quick wings.
+- [ ] A model of its own for every class of every creature (twelve: three classes for each of the four), not only a size; for now a class only changes the size (`look.scale` in `game/classes.ts`)
 - [x] Matches of 2, 3 or 4 teams, every one on its own (the last with bugs left wins): `game/sides.ts` (Red, Blue, Green, Gold: names and colours), a Teams stepper on the setup (three or four: compact cards, two on each side; the fighters spread across), the HUD's bars two on each side of the clock, the bugs dressed in four palettes, the end screen, the room online with a seat for each team, `FFA=1` in the balance (four species in one match), a four-team golden replay. Alliances (2 against 2) later
 
 ## Settings and admins (begun)
@@ -101,6 +102,7 @@ Decided: the species evolves, per player · levels give options, not strength ·
 - [x] Turn-based room server; map sharing by seed/link (`server/`, Node + ws: rooms by a code and a link, lockstep inputs, turn order and checkpoints checked by the server's own simulation, seats that come back; **Online** on the setup screen)
 - [x] Reading time and pauses over the network: the other is told why the match stands still and for how long; online, the pause holds the match only on one's own turn, from a reserve; the limits are settings (kept by each client for now)
 - [ ] Accounts, so a player's growth is the server's to check; the server keeping the time limits (playing for one who holds too long)
+- [ ] Profiles and accounts, and what is kept with them online: scores, rankings (pages for them), prizes, challenges, maybe quests, and progress per creature and per player; players make their team their own (a name for each creature, and more)
 - [ ] Host the room server (the owner's VPS, behind its proxy with TLS): one of the last steps, once the game's systems, engine and mechanics are done
 - [ ] Asynchronous mode (play when you can)
 
@@ -111,7 +113,7 @@ Decided: the species evolves, per player · levels give options, not strength ·
 - [x] Music: a theme per map, computed in code, in three layers that follow the match
 - [ ] Scenario elements that react to the beat (`MusicEngine.beat`)
 - [x] Setup screen (map, species, specials, players, rules, online), end screen, pause box
-- [ ] A settings page for players (sound, keys, camera) outside the debug menu
+- [x] A settings page for players outside the debug menu (`ui/settingsPage.ts`: the gear on the setup screen, Settings in the pause box): sound, keys (and the mouse aim turned round), the view (a wall in the way, its turning speed, shaking, gags up close), the picture (its resolution, full screen, frames a second); kept in the client's data (`ui/playerSettings.ts`)
 - [ ] Acceptance tests on real browsers and devices
 
 ## Open questions

@@ -26,6 +26,8 @@ export interface StageOptions {
   timestamps: boolean;
   /** Seed for render-only randomness (dust motes). */
   seed: number;
+  /** The share of the screen's resolution the picture is drawn at (the player's setting; 1: all of it). */
+  scale?: number;
 }
 
 /**
@@ -55,6 +57,8 @@ export interface Stage {
   /** Counts every `setScenario`: a job made for one map knows when it is for an old one. */
   epoch(): number;
   resize(): void;
+  /** Draw the picture at this share of the screen's resolution (1, 0.75, 0.5). */
+  setScale(scale: number): void;
   /** A new map: the scenario's look and the generator's render-only layout. */
   setScenario(sc: Scenario, layout: SceneLayout): void;
   /** The same, in steps to run in order (the menu's map change runs one a frame). */
@@ -92,7 +96,7 @@ export function startPose(terrain: Terrain, position: THREE.Vector3, target: THR
 /** Keep the canvas drawing buffer at the window size, or at a fixed size (scaled to fit by CSS). */
 export function sizeOf(options: StageOptions): [number, number, number] {
   if (options.fixedSize) return [options.fixedSize[0], options.fixedSize[1], 1];
-  return [window.innerWidth, window.innerHeight, Math.min(window.devicePixelRatio, 2)];
+  return [window.innerWidth, window.innerHeight, Math.min(window.devicePixelRatio, 2) * (options.scale ?? 1)];
 }
 
 /** The warm key light with soft shadows over the whole map. */

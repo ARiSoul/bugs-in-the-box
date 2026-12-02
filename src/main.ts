@@ -70,6 +70,8 @@ import { EndScreen, SetupScreen, type SetupChoice } from './ui/setup';
 import { canStartMatch } from './ui/menuGate';
 import { setupKeysMenu } from './ui/keys';
 import { SoundMenu } from './ui/sound';
+import { readPlayerSettings, type PlayerSettings } from './ui/playerSettings';
+import { SettingsPage } from './ui/settingsPage';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
@@ -601,7 +603,7 @@ const gagEye = new THREE.Vector3();
 const GAG_BACK = 9;
 /** The view goes to `unit` for `ms`, to see what a gag does to it. */
 function gagLook(unit: number, ms: number, cut = false, side = 0, rise = 0, steady = false): void {
-  if (debugCamera || menus.setup) return;
+  if (debugCamera || menus.setup || !player.closeUps) return;
   gagSteady = steady;
   gagYawSet = false;
   gagUnit = unit;
@@ -1697,6 +1699,34 @@ cameraButton.addEventListener('click', () => {
   cameraButton.blur();
 });
 setCamera(data.settings.get<string>(CAMERA) !== 'moves');
+/** A gear (the settings). */
+const GEAR = '<svg viewBox="0 0 48 48" aria-hidden="true"><path fill-rule="evenodd" d="M21 4h6l1.2 5.4a15 15 0 0 1 4 1.7l4.7-3 4.2 4.2-3 4.7a15 15 0 0 1 1.7 4L45 21v6l-5.4 1.2a15 15 0 0 1-1.7 4l3 4.7-4.2 4.2-4.7-3a15 15 0 0 1-4 1.7L27 45h-6l-1.2-5.4a15 15 0 0 1-4-1.7l-4.7 3-4.2-4.2 3-4.7a15 15 0 0 1-1.7-4L3 27v-6l5.4-1.2a15 15 0 0 1 1.7-4l-3-4.7 4.2-4.2 4.7 3a15 15 0 0 1 4-1.7zM24 17a7 7 0 1 0 0 14 7 7 0 0 0 0-14z"/></svg>';
+/** The player's own settings (the settings page): kept in the client's data, put to work at once. */
+let player: PlayerSettings = readPlayerSettings(data.settings.get('player'));
+function usePlayer(s: PlayerSettings): void {
+  player = s;
+  stage.setScale(s.renderScale);
+  document.body.classList.toggle('show-fps', s.showFps);
+}
+usePlayer(player);
+const settingsPage = new SettingsPage(player, soundMenu, controls, {
+  changed: (s) => {
+    data.settings.set('player', s);
+    usePlayer(s);
+  },
+  seesThrough: () => follow.stays,
+  setSeesThrough: (on) => setCamera(on),
+});
+/** The gear that opens the settings page (on the setup screen, beside the sound). */
+const gear = document.createElement('button');
+gear.className = 'settings-open';
+gear.title = 'settings';
+gear.setAttribute('aria-label', 'Settings');
+gear.innerHTML = GEAR;
+gear.addEventListener('click', () => {
+  settingsPage.open();
+  gear.blur();
+});
 /** A special fired from its slot is charged this much (a tap of the fire key is the least; holding it, more). */
 const SLOT_CHARGE = Math.round(CHARGE_TICKS * 0.7);
 const inventory = new Inventory(
@@ -1903,7 +1933,7 @@ function goToRoom(code: string): void {
   location.href = `?${p.toString()}`;
 }
 const speciesPage = new SpeciesPage(profile, (strong) => sound.play(strong ? 'select' : 'tick'), () => setup.refresh());
-setup.root.append(soundMenu.panel(), speciesPage.root);
+setup.root.append(soundMenu.panel(), gear, speciesPage.root);
 const ending = new EndScreen(
   () => {
     // (online, a match is one room's: another is made from the menu)
@@ -2271,6 +2301,7 @@ const pauseMenu = new PauseMenu(
 document.getElementById('hud')?.append(pauseMenu.button);
 // (online, a match is not played again from its start: it is the room's)
 if (online) pauseMenu.withRestart(false);
+pauseMenu.addButton('Settings', GEAR, () => settingsPage.open());
 window.addEventListener('keydown', (e) => {
   if (e.code !== 'Escape' || e.repeat || e.defaultPrevented) return;
   // (the Esc that gives the mouse back from a flight is that, not a pause)
@@ -2523,13 +2554,13 @@ canvas.addEventListener('pointermove', (e) => {
   if (!match.stance && aimHeld && (e.buttons & 2) !== 0) {
     chord = true;
     orbiting = true;
-    follow.turnWith(-e.movementX * 0.005);
+    follow.turnWith(-e.movementX * 0.005 * player.cameraSpeed);
     const tg = stage.controls.target;
     chordArm.copy(stage.camera.position).sub(tg);
     const far = chordArm.length();
     // (up and down: about the view's own side, kept off straight down and off the level)
     const polar = Math.acos(Math.max(-1, Math.min(1, chordArm.y / (far || 1))));
-    const to = Math.max(0.12, Math.min(1.5, polar - e.movementY * 0.004));
+    const to = Math.max(0.12, Math.min(1.5, polar - e.movementY * 0.004 * player.cameraSpeed));
     chordSide.set(chordArm.z, 0, -chordArm.x).normalize();
     chordArm.applyAxisAngle(chordSide, to - polar);
     stage.camera.position.copy(tg).add(chordArm);
@@ -2558,7 +2589,7 @@ canvas.addEventListener('pointermove', (e) => {
   stanceFace.z = stanceFace.z * c - stanceFace.x * s;
   stanceFace.x = x;
   controls.face(stanceFace.x, stanceFace.z);
-  controls.tilt(-e.movementY * slow);
+  controls.tilt(-e.movementY * slow * (player.invertAim ? -1 : 1));
 });
 /** Where the mouse points the swarm (radians), and the ticks left in which it still turns there. */
 const swarmAim = { yaw: 0, pitch: 0, hold: 0, quiet: 0, flying: false };
@@ -3632,6 +3663,8 @@ function frame(now: number): void {
     stage.camera.fov = bow.camera.fov + 7 * punch * punch;
     stage.camera.updateProjectionMatrix();
   }
+  // (the player may have the view keep still)
+  if (!player.shake) shake = 0;
   if (shake > 0) {
     const k = shake * shake * 1.6;
     stage.camera.position.x += (Math.random() - 0.5) * k;

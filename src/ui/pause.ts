@@ -158,6 +158,18 @@ export class PauseMenu {
     this.line.hidden = text === '';
   }
 
+  /** A button in the box's row, before the others, that opens something over it (the settings). */
+  addButton(label: string, icon: string, act: () => void): void {
+    const b = document.createElement('button');
+    b.className = 'pause-extra';
+    b.innerHTML = `${icon}<span>${label}</span><i></i>`;
+    b.addEventListener('click', () => {
+      act();
+      b.blur();
+    });
+    this.choices.get('restart')?.parentElement?.prepend(b);
+  }
+
   /** Offer Restart, or not (a match online is not played again from its start). */
   withRestart(on: boolean): void {
     const b = this.choices.get('restart');

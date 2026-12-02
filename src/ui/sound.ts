@@ -36,7 +36,6 @@ export class SoundMenu {
 
   /** A button that opens a panel with the settings (for the setup screen). */
   panel(): HTMLElement {
-    const { engine } = this;
     const root = document.createElement('div');
     root.className = 'audio';
     root.innerHTML =
@@ -44,6 +43,29 @@ export class SoundMenu {
       '<div class="audio-panel" hidden><h3>Sound</h3></div>';
     const open = root.firstElementChild as HTMLButtonElement;
     const box = root.lastElementChild as HTMLElement;
+    this.rows(box, root);
+    const set = (on: boolean): void => {
+      box.hidden = !on;
+      open.setAttribute('aria-expanded', String(on));
+    };
+    open.addEventListener('click', () => set(box.hidden !== false));
+    // (a click anywhere else, or Escape, puts it away)
+    window.addEventListener('pointerdown', (e) => {
+      if (!box.hidden && !root.contains(e.target as Node)) set(false);
+    });
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'Escape' && !box.hidden) {
+        e.preventDefault();
+        set(false);
+      }
+    });
+    this.show();
+    return root;
+  }
+
+  /** The sliders and the mute button, put in `box` (`marked` gets the class `muted` while it is). */
+  rows(box: HTMLElement, marked: HTMLElement = box): void {
+    const { engine } = this;
     for (const [level, name, what] of LEVELS) {
       const label = document.createElement('label');
       label.innerHTML = `<span><b>${name}</b><small>${what}</small></span><input type="range" min="0" max="100" aria-label="${name}" /><output></output>`;
@@ -62,25 +84,9 @@ export class SoundMenu {
     box.append(mute);
     this.shown.push(() => {
       mute.textContent = engine.settings.muted ? 'Turn the sound on' : 'Mute everything';
-      root.classList.toggle('muted', engine.settings.muted);
-    });
-    const set = (on: boolean): void => {
-      box.hidden = !on;
-      open.setAttribute('aria-expanded', String(on));
-    };
-    open.addEventListener('click', () => set(box.hidden !== false));
-    // (a click anywhere else, or Escape, puts it away)
-    window.addEventListener('pointerdown', (e) => {
-      if (!box.hidden && !root.contains(e.target as Node)) set(false);
-    });
-    window.addEventListener('keydown', (e) => {
-      if (e.code === 'Escape' && !box.hidden) {
-        e.preventDefault();
-        set(false);
-      }
+      marked.classList.toggle('muted', engine.settings.muted);
     });
     this.show();
-    return root;
   }
 
   private slider(input: HTMLInputElement, level: Level): void {
