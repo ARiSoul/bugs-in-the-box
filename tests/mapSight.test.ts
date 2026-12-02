@@ -154,6 +154,27 @@ describe('the mini-map perks', () => {
     expect(s.blip(1, q)).toBeNull();
   });
 
+  it('the false blip is only ever over ground: never in the air past an edge, whichever way it is drawn', () => {
+    // (ground only where x < 52: past it, a drop to nothing, as beside a desk)
+    const t = world(4, 2, 2, (i, j) => (i < 52 ? j - 10 : 99));
+    const m = new Match(t, [{ name: 'A', species: ANT, color: 0, size: 1 }, { name: 'B', species: COCKROACH, color: 0, size: 1, members: ['shield'] }], 1, { placeBugs: false, wind: 0 });
+    even(m);
+    m.units[0].bug.drop(t, 20, 32);
+    m.units[1].bug.drop(t, 48, 32);
+    const s = new MapSight(m);
+    const q = m.units[1];
+    // (every way it may be drawn: its turn numbers change the way)
+    const own = (s as unknown as { own: Map<number, number> }).own;
+    for (let turn = 0; turn < 16; turn++) {
+      own.set(q.id, turn);
+      const b = s.blip(0, q);
+      expect(b).not.toBeNull();
+      const [x, z] = b ?? [0, 0];
+      expect(x).toBeLessThan(52);
+      expect(t.raycast(x, q.bug.y + 3, z, 0, -1, 0, 14)).toBeGreaterThanOrEqual(0);
+    }
+  });
+
   it('the info perks are known by side: box contents, boxes on their way, webs', () => {
     const ant = setup(ANT, ['worker'], ['shield']);
     expect(ant.s.has(0, 'trail-map')).toBe(true);

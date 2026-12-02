@@ -13,6 +13,10 @@ const MOVED = 2;
 const PATH_EVERY = 15;
 /** A double blip's false one stands this far from the real one (units): far enough that their names on the big map do not cover each other. */
 const BLIP = 16;
+/** ...or nearer, where there is no ground so far; looked for from this much over the bug, down this far at most. */
+const BLIP_FAR: readonly number[] = [BLIP, 11, 7];
+const BLIP_UP = 3;
+const BLIP_DOWN = 14;
 /** How many turns of the hurt one's side an alarm marks the one who hurt an ally. */
 const ALARM_TURNS = 2;
 /** The eight ways a false blip may stand from the real one (no sin or cos in the game: the same on every device). */
@@ -133,14 +137,21 @@ export class MapSight {
     // (a way of its own, drawn anew each of its turns, the same for every client)
     const turn = this.own.get(q.id) ?? 0;
     const h = Math.imul(q.id * 73856093 + turn * 19349663, 2654435761) >>> 0;
-    // (the first way from there that stays inside the map)
+    // (the first way from there, as far or nearer, that comes to ground a bug could stand on: inside the map, in clear air
+    // with solid ground not far under it; never over a drop, in the air beside a desk, or in a wall)
     const f = this.match.field;
-    for (let k = 0; k < WAYS.length; k++) {
-      const [dx, dz] = WAYS[(h + k) % WAYS.length];
-      const x = q.bug.x + dx * BLIP;
-      const z = q.bug.z + dz * BLIP;
-      if (x > 4 && z > 4 && x < f.W - 4 && z < f.D - 4) return [x, z];
-    }
+    const b = q.bug;
+    for (const far of BLIP_FAR)
+      for (let k = 0; k < WAYS.length; k++) {
+        const [dx, dz] = WAYS[(h + k) % WAYS.length];
+        const x = b.x + dx * far;
+        const z = b.z + dz * far;
+        if (x < 4 || z < 4 || x > f.W - 4 || z > f.D - 4) continue;
+        const y = b.y + BLIP_UP;
+        if (f.sample(x, y, z) < 0.5) continue;
+        const t = f.raycast(x, y, z, 0, -1, 0, BLIP_DOWN);
+        if (t >= 0) return [x, z];
+      }
     return null;
   }
 
