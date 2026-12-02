@@ -45,7 +45,7 @@ import { Pulses, ScentMarks } from './render/scents';
 import { DizzyStars } from './render/dizzy';
 import { Balloons } from './render/balloons';
 import { PollenView } from './render/pollen';
-import { Gotcha } from './render/gotcha';
+import { BITE_AT, Gotcha } from './render/gotcha';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
 import { MeshWorkers, type MeshBatch } from './render/MeshWorkers';
@@ -1024,7 +1024,11 @@ function newTeams(s: number, turns = 0): void {
 const heldDamage: { unit: number; amount: number }[] = [];
 function showDamage(unit: number, amount: number, long: boolean, over = false, low = false): object | null {
   const u = match.units[unit];
-  // (the glove's bug: shown as it lands)
+  // (the glove's bug: shown as it lands; the bitten one, as it is bitten)
+  if (bitten.has(unit)) {
+    bitten.set(unit, (bitten.get(unit) ?? 0) + amount);
+    return null;
+  }
   if (gloved.has(unit)) {
     gloveHurt.set(unit, (gloveHurt.get(unit) ?? 0) + amount);
     return null;
@@ -1511,14 +1515,26 @@ function handleEvents(events: readonly MatchEvent[]): void {
         break;
       case 'gotcha': {
         // ("Gotcha!" over the box; the glove's bug flies, spinning)
-        gagWord(texts.spawn('Gotcha!', e.glove ? ITEM_LOOK_DECOY : 0xff5a4a, at.copy(decoyAt).setY(decoyAt.y + 3.4), 0.95, 1.7, false));
+        // (the bite says its own word, as its jaws close)
+        if (e.glove) gagWord(texts.spawn('Gotcha!', ITEM_LOOK_DECOY, at.copy(decoyAt).setY(decoyAt.y + 3.4), 0.95, 1.7, false));
         if (e.glove) {
           flung.set(e.unit, match.tick);
           gloved.add(e.unit);
           shake = Math.max(shake, 0.2);
         } else {
-          wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
-          shake = Math.max(shake, 0.12);
+          // (a cockroach leaps out at its face: its harm and "CHOMP!" as it bites)
+          bitten.set(e.unit, 0);
+          const who = e.unit;
+          soon(Math.round(BITE_AT * 1000 - DECOY_PEEK_MS), () => {
+            const hurt = bitten.get(who) ?? 0;
+            bitten.delete(who);
+            // (over the box, to the left: its harm is to the right of the bug)
+            at2.set(-1.8, 0, 0).applyQuaternion(stage.camera.quaternion);
+            gagWord(texts.spawn('CHOMP!', 0xff5a4a, at.copy(decoyAt).setY(decoyAt.y + 3).add(at2), 1, 1.5, false, true));
+            const said = hurt ? showDamage(who, hurt, false, true, true) : null;
+            if (said) gagWord(said);
+            shake = Math.max(shake, 0.16);
+          });
         }
         break;
       }
@@ -2305,6 +2321,8 @@ const flung = new Map<number, number>();
 /** Bugs a decoy's glove threw, till they land (their stars come then); where the last decoy was opened. */
 const gloved = new Set<number>();
 const gloveHurt = new Map<number, number>();
+/** Bugs a decoy's cockroach is about to bite: their harm, held till its jaws close. */
+const bitten = new Map<number, number>();
 const decoyAt = new THREE.Vector3();
 /** Who opened the last decoy, when (ms): it is drawn a little back from the box as it peeks in, leaning to the lid. */
 let decoyBy = -1;
