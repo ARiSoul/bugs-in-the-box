@@ -3230,7 +3230,15 @@ function frame(now: number): void {
       c.z = z;
       // (pushed in, or a floating bug's view carried into a side wall: in towards what it looks at, till it is in the air)
       const walled = !match.underground && !match.inTunnel && terrain.sample(c.x, c.y, c.z) < 0.5;
-      if (walled) for (let n = 0; n < 40 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.lerp(t, 0.06);
+      // (up first, as high as it takes; only then in towards what it looks at, and never nearer than 7)
+      if (walled) {
+        const y0 = c.y;
+        for (let n = 0; n < 16 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.y += 1;
+        if (terrain.sample(c.x, c.y, c.z) < 1.5) {
+          c.y = y0;
+          for (let n = 0; n < 40 && terrain.sample(c.x, c.y, c.z) < 1.5 && c.distanceTo(t) > 7; n++) c.lerp(t, 0.05);
+        }
+      }
       if (out || walled) stage.camera.lookAt(t);
     }
     // (an egg sac bowled: once it is away, the view goes behind it, low, the way it rolls; dropping off an edge, it
@@ -3384,7 +3392,7 @@ function frame(now: number): void {
     const sn = match.sneezy.get(i);
     if (sn && sn.length > 0 && i === match.active && broodLings.spinning === 0) {
       const left = sn[0] - match.tick;
-      v.rear = left <= 34 && left >= 0 ? 0.8 * (1 - left / 34) : v.rear * Math.exp(-scaled * 6);
+      v.rear = left <= 34 && left >= 0 ? 1.1 * (1 - left / 34) : v.rear * Math.exp(-scaled * 6);
     }
     const want = match.dizzy.has(i) ? (match.dizzyLeft(i) > 0 ? 1 : 0.5) : 0;
     v.wobble += (want - v.wobble) * (1 - Math.exp(-scaled * 4));

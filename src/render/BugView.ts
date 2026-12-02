@@ -425,7 +425,7 @@ export class BugView {
     if (this.wobble <= 0.001 && this.wobbled) this.head.rotation.z = 0;
     this.wobbled = this.wobble > 0.001;
     if (this.paddle > 0.001) this.root.rotateY(t * 0.8 * this.paddle);
-    if (this.nod > 0.001) this.root.rotateX(0.7 * this.nod);
+    if (this.nod > 0.001) this.root.rotateX(0.9 * this.nod);
     if (this.wobble > 0.001) {
       this.root.rotateZ(0.36 * this.wobble * Math.sin(t * 3.1));
       this.root.rotateX(0.2 * this.wobble * Math.cos(t * 3.1));
