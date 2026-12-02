@@ -30,3 +30,6 @@ captures/
 
 # performance script outputs
 scripts/perf/out/
+
+# the room server's accounts (SQLite)
+server/data/

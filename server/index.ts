@@ -2,9 +2,13 @@
  * The room server: WebSockets on PORT (default 8787), one lobby of rooms in memory. Run it with `npm run server`; behind
  * a reverse proxy (nginx, Caddy) that ends TLS, the game connects with wss://. See docs/ARCHITECTURE.md, "Multiplayer".
  */
+import { mkdirSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { createServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
+import { Api } from './api';
 import { Lobby, type Peer } from './room';
+import { SqliteStore } from './store';
 
 const port = Number(process.env.PORT ?? 8787);
 /** Rooms nobody is in are cleared after this long. */
@@ -13,8 +17,15 @@ const IDLE_MS = 30 * 60 * 1000;
 const MAX_BYTES = 256 * 1024;
 
 const lobby = new Lobby();
+/** The accounts, in one SQLite file (`DB`, by default server/data/bugs.db); Discord sign-in if it is set up. */
+const dbPath = process.env.DB ?? 'server/data/bugs.db';
+if (dbPath !== ':memory:') mkdirSync(dirname(dbPath), { recursive: true });
+const store = new SqliteStore(dbPath);
+const discord = process.env.DISCORD_ID && process.env.DISCORD_SECRET && process.env.DISCORD_CALLBACK ? { id: process.env.DISCORD_ID, secret: process.env.DISCORD_SECRET, callback: process.env.DISCORD_CALLBACK } : null;
+const api = new Api(store, discord);
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */
 const http = createServer((req, res) => {
+  if (api.handles(req, res)) return;
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(JSON.stringify({ ok: true, rooms: lobby.rooms.size }));
