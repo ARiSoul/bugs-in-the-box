@@ -202,7 +202,11 @@ export class Hud {
 
   /** Number key `n` (from 0): the weapon of the hand it picks, or -1 (a slot's, or none). */
   pick(n: number): number {
-    if (n < HAND) return this.slots[n] ?? -1;
+    if (n < HAND) {
+      // (picked while the inventory stood open, time still for reading: it closes, so the match goes on with it in hand)
+      if (this.inventory?.locked) this.inventory.toggle(false);
+      return this.slots[n] ?? -1;
+    }
     this.inventory?.key(n);
     return -1;
   }

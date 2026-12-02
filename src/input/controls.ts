@@ -236,10 +236,13 @@ export class Controls {
   }
 
   press(code: string): void {
-    if (this.frozen) return;
-    this.held.add(code);
-    if (this.keys.jump.includes(code)) this.jumpQueued = true;
     const w = WEAPON_KEYS.indexOf(code);
+    // (time standing still for reading: only a slot's key, which ends the reading; what it picks comes once time runs)
+    if (this.frozen && w < 0) return;
+    if (!this.frozen) {
+      this.held.add(code);
+      if (this.keys.jump.includes(code)) this.jumpQueued = true;
+    }
     const n = w >= 0 ? this.pickSlot(w) : -1;
     if (n >= 0) this.weaponQueued = n;
   }

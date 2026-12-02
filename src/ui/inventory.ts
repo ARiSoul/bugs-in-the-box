@@ -130,7 +130,10 @@ export class Inventory {
 
   private pick(i: number): void {
     const a = byId(this.slots[i] ?? '');
-    if (a) this.act(a);
+    if (!a) return;
+    // (picked while it stands open, time still for reading: as from the inventory, which closes)
+    if (this.locked) this.fromPanel(a);
+    else this.act(a);
   }
 
   /** Time stands still: one may look, and arrange the slots, but not use anything. */
