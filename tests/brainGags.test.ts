@@ -70,6 +70,22 @@ describe('the computer and the gags', () => {
     expect(scores(new Brain(SKILLS[1], 1)).decoyWay(far, far.units[0], DECOY_BOX)).toBeNull();
   });
 
+  it('after it puts a decoy down, its turn goes on: it still shoots', () => {
+    const m = setup([40, 32], [56, 32]);
+    // (both sides the computer, with a taste for a joke that always takes the decoy when it is thought of)
+    const brains = [new Brain({ ...SKILLS[1], gag: 10 }, 4), new Brain({ ...SKILLS[1], gag: 10 }, 5)];
+    const turns = new Map<number, MatchEvent[]>();
+    for (let n = 0; n < 60 * 60 * 6 && m.turnNumber < 12 && m.phase !== 'over'; n++) {
+      m.step(brains[m.activeUnit.team].next(m));
+      const list = turns.get(m.turnNumber) ?? [];
+      list.push(...m.events);
+      turns.set(m.turnNumber, list);
+    }
+    const decoyed = [...turns.values()].filter((e) => of(e, 'decoyPut').length > 0);
+    expect(decoyed.length).toBeGreaterThan(0);
+    for (const e of decoyed) expect(of(e, 'fire').length).toBe(1);
+  });
+
   it('plays a balloon on an enemy the wind would carry off the map, rather than a blob', () => {
     const m = setup([100, 32], [116, 32]);
     m.windX = 10;

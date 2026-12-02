@@ -1641,12 +1641,12 @@ export class Brain {
     if (!this.tuned) {
       this.tuned = true;
       this.timer = 8;
-      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'swing' && w.kind !== 'melee' && w.kind !== 'pounce' && w.kind !== 'dead') this.tune(match, u, w, p);
+      if (w.kind !== 'tunnel' && w.kind !== 'column' && w.kind !== 'flock' && w.kind !== 'shelter' && w.kind !== 'gale' && w.kind !== 'swing' && w.kind !== 'melee' && w.kind !== 'pounce' && w.kind !== 'dead' && w.kind !== 'decoy') this.tune(match, u, w, p);
       return;
     }
     o.fire = true;
     // (what goes on with the turn: from where it is, then)
-    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum') this.state = 'flown';
+    if (w.kind === 'burst' || w.kind === 'mend' || w.kind === 'scent' || w.kind === 'wire' || w.kind === 'dragline' || w.kind === 'ward' || w.kind === 'glide' || w.kind === 'heal' || w.kind === 'alarm' || w.kind === 'hum' || w.kind === 'decoy') this.state = 'flown';
     else if (w.kind === 'dead') this.state = 'done';
     else if (w.kind === 'flock') this.state = 'done';
     else if (w.kind === 'shelter') {

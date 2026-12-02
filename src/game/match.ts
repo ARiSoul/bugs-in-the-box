@@ -643,6 +643,8 @@ export function galeDirection(b: Bug, aimH: number, aimV: number, out: Float64Ar
 }
 /** How long a special attack's hit is looked at before the turn goes on. */
 export const LINGER_TICKS = Math.round(4.5 * TICK_RATE);
+/** ...and a gag's (a balloon tied, a cloud of pollen): what it did is seen in the time its view takes. */
+const GAG_LINGER = Math.round(3 * TICK_RATE);
 /** In a stance, turning and aiming are this much slower (the view is close, the aim fine)... */
 const STANCE_RATE = 0.4;
 /** ...and the view turns the aim at most this much in a tick. */
@@ -952,6 +954,8 @@ export class Match {
   turnTicks = AIM_TICKS;
   /** Ticks left for the shooter to walk away after firing. */
   retreatTicks = 0;
+  /** The shot had no time to get away as it went (a special's): it has it once what it did has been looked at. */
+  private retreatAfter = false;
   windX = 0;
   windZ = 0;
   weapon = 0;
@@ -1169,8 +1173,9 @@ export class Match {
       else if (this.swing) this.swingTick(this.swing, input, fireDown);
       else if (this.hatch) this.hatchTick(this.hatch);
       else if (this.lingerTicks > 0) {
-        // (a special attack's hit is looked at first; then the shooter may walk away)
-        if (--this.lingerTicks === 0) this.retreatTicks = this.ticks(RULE.retreat);
+        // (a special attack's hit is looked at first; then the shooter may walk away. A shot that had its time to get
+        // away as it went, a gag's, does not get it again)
+        if (--this.lingerTicks === 0 && this.retreatAfter) this.retreatTicks = this.ticks(RULE.retreat);
       } else if (this.projectiles.length === 0 && this.retreatTicks === 0) this.startSettle();
     } else if (this.phase === 'special') {
       if (!unit.bug.alive) this.endAim();
@@ -1734,7 +1739,7 @@ export class Match {
       this.sneezy.set(u.id, []);
       units.push(u.id);
     }
-    this.lingerTicks = LINGER_TICKS;
+    this.lingerTicks = GAG_LINGER;
     this.events.push({ type: 'pollen', x, y, z, units });
   }
 
@@ -1763,7 +1768,7 @@ export class Match {
   private tieBalloon(p: Projectile): void {
     const b = p.touched(this.bugs);
     const u = b ? this.units[this.bugs.indexOf(b)] : null;
-    this.lingerTicks = LINGER_TICKS;
+    this.lingerTicks = GAG_LINGER;
     if (!u || this.balloons.has(u.id) || u.cover) {
       this.events.push({ type: 'balloon', unit: -1, on: true, x: p.x, y: p.y, z: p.z });
       return;
@@ -2432,6 +2437,7 @@ export class Match {
     else this.projectiles.push(this.makeProjectile(unit, w, this.power));
     this.phase = 'flight';
     this.retreatTicks = w.sceneTicks > 0 ? 0 : this.ticks(RULE.retreat);
+    this.retreatAfter = this.retreatTicks === 0;
     this.stance = false;
   }
 

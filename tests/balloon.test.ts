@@ -127,6 +127,25 @@ describe('Balloon', () => {
     expect(m.phase).toBe('flight');
   });
 
+  it('its shot gives the time to get away once, as it goes: not again after the balloon is seen', () => {
+    const m = setup();
+    run(m, 1, { weapon: WEAPONS.indexOf(BALLOON) });
+    run(m, 20, { fire: true });
+    run(m, 1);
+    expect(m.phase).toBe('flight');
+    let again = 0;
+    let last = m.retreatTicks;
+    let ticks = 0;
+    for (; ticks < 60 * 20 && m.phase === 'flight'; ticks++) {
+      m.step(NO_INPUT);
+      if (m.retreatTicks > last) again++;
+      last = m.retreatTicks;
+    }
+    expect(again).toBe(0);
+    // (the balloon seen, 3 s at most, and the bugs settled: the next turn not long after)
+    expect(ticks).toBeLessThan(60 * 5);
+  });
+
   it('the wind carries it; a shot that hits no bug ties nothing', () => {
     const calm = setup(0);
     const windy = setup(1);
