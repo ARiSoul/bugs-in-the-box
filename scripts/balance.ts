@@ -6,6 +6,7 @@ import { classesOf } from '../src/game/classes';
 import { computerGrowth } from '../src/game/progress';
 import { Brain, SKILLS } from '../src/game/brain';
 import { Match } from '../src/game/match';
+import { TUNING } from '../src/game/tuning';
 import { SPECIES } from '../src/game/species';
 import { WEAPONS } from '../src/game/weapons';
 import { SCENARIOS } from '../src/terrain/scenarios';
@@ -35,6 +36,8 @@ const lineups = (): (typeof SPECIES)[number][][] =>
   FFA ? [0, 1, 2, 3].map((k) => SPECIES.map((_, i) => SPECIES[(i + k) % SPECIES.length])) : SPECIES.flatMap((a) => SPECIES.filter((b) => b !== a).map((b) => [a, b]));
 /** Levels of the two sides: `LEVELS=10,1 npm run balance`. */
 const LEVELS = (process.env.LEVELS ?? '1,1').split(',').map(Number);
+/** Settings to try, as `TUNE=species.spider.toughness=120,weapon.web-bow.damage=40`. */
+const TUNE = Object.fromEntries((process.env.TUNE ?? '').split(',').filter(Boolean).map((kv) => { const i = kv.lastIndexOf('='); return [kv.slice(0, i), Number(kv.slice(i + 1))]; }));
 
 const seeds = Number(process.argv[2] ?? 2);
 const skill = { ...(SKILLS.find((s) => s.id === (process.argv[4] ?? 'normal')) ?? SKILLS[1]) };
@@ -71,7 +74,7 @@ for (const sc of SCENARIOS) {
           terrain,
           lineup.map((s, i) => ({ name: 'abcd'[i], species: s, special: specialOf(s.id), members: membersOf(s.id), color: 0, size: 3, growth: computerGrowth(s.id, LEVELS[Math.min(i, LEVELS.length - 1)]) })),
           seed * 31,
-          { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },
+          { tuning: TUNING.make(TUNE), strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) },
         );
         const brains = lineup.map((_, i) => new Brain(skill, seed * 2 + i));
         let shot = '';

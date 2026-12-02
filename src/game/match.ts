@@ -1840,7 +1840,8 @@ export class Match {
     if (!on) return;
     const id = this.nextWebId++;
     const team = this.units[this.active].team;
-    const wide = paste < 0 && hasPerk(this.units[this.active].cls, 'wide-webs') ? this.tuning.get(RULE.wideWebs) : 1;
+    const silk = paste < 0 && this.passive(team, 'strong-silk') ? this.tuning.get(RULE.strongSilkWide) : 1;
+    const wide = (paste < 0 && hasPerk(this.units[this.active].cls, 'wide-webs') ? this.tuning.get(RULE.wideWebs) : 1) * silk;
     this.webs.push({ id, ...on, radius: w.webRadius * wide, turns: w.webTurns + (paste < 0 ? this.passive(team, 'strong-silk') : 0), strength: this.ticks(RULE.webTear), grand, paste, team });
     this.events.push({ type: 'web', id });
   }

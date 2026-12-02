@@ -475,7 +475,7 @@ export const EGG_SAC: Weapon = {
   bounce: 0.3,
   thread: 44,
   rub: 5.5,
-  damage: 14,
+  damage: 17,
   coverRadius: 20,
   brood: 6,
   sceneTicks: 150,

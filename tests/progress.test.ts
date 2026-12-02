@@ -144,12 +144,18 @@ describe('passives', () => {
       return m.webs[0].turns;
     };
     expect(turns(['strong-silk'])).toBe(turns([]) + 3);
+    const radius = (p: string[]): number => {
+      const m = setup(SPIDER, p);
+      inside(m).openWeb(44, 10.5, 32, WEB_SHOT, false);
+      return m.webs[0].radius;
+    };
+    expect(radius(['strong-silk'])).toBeCloseTo(radius([]) * 1.2, 6);
     const b = setup(SPIDER, ['barbs']);
     inside(b).openWeb(44, 10.5, 32, WEB_SHOT, false);
     pass(b);
     const was = b.units[1].bug.health;
     run(b, 400, { move: 1 });
-    expect(was - b.units[1].bug.health).toBe(10);
+    expect(was - b.units[1].bug.health).toBe(15);
     const c = setup(SPIDER, ['double-weave']);
     use(c, SILK_CURTAIN);
     expect(c.curtains[0].left).toBe(3);

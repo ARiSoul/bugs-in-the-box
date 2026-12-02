@@ -73,7 +73,7 @@ export const SPIDER: BugSpecies = {
   turnRate: 3.4,
   jumpSpeed: 10,
   jumpForward: 5,
-  toughness: 110,
+  toughness: 120,
   silk: true,
   legs: 8,
   legLength: 1.7,

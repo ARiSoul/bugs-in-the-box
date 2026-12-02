@@ -14,7 +14,7 @@ export const TUNING = new Settings();
 const title = (id: string): string => id.charAt(0).toUpperCase() + id.slice(1);
 
 /** Setting ids, by what they tune. */
-export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push' | 'cover' | 'honey' | 'rounds'): string => `weapon.${w.id}.${what}`;
+export const weaponSetting = (w: Weapon, what: 'damage' | 'blast' | 'arc' | 'reach' | 'push' | 'cover' | 'honey' | 'rounds' | 'web' | 'turns'): string => `weapon.${w.id}.${what}`;
 export const speciesSetting = (s: BugSpecies, what: 'toughness' | 'walk' | 'jump'): string => `species.${s.id}.${what}`;
 
 for (const w of WEAPONS) {
@@ -28,6 +28,10 @@ for (const w of WEAPONS) {
     TUNING.define({ id: weaponSetting(w, 'cover'), group: w.name, label: 'Reach', unit: 'units', min: 1, max: 20, step: 0.5, value: w.coverRadius, help: 'How far round where it lands it hurts (less at the edge).' });
     TUNING.define({ id: weaponSetting(w, 'honey'), group: w.name, label: 'Honey: radius', unit: 'units', min: 1, max: 20, step: 0.5, value: w.webRadius, help: 'How wide the puddle of honey it leaves is.' });
     TUNING.define({ id: weaponSetting(w, 'rounds'), group: w.name, label: 'Honey: rounds', unit: 'rounds', min: 1, max: 10, step: 1, value: w.webTurns, help: 'How many rounds its honey holds.' });
+  }
+  if (w.kind === 'web') {
+    TUNING.define({ id: weaponSetting(w, 'web'), group: w.name, label: 'Web: radius', unit: 'units', min: 1, max: 12, step: 0.5, value: w.webRadius, help: 'How wide the web it opens is.' });
+    TUNING.define({ id: weaponSetting(w, 'turns'), group: w.name, label: 'Web: turns', unit: 'turns', min: 1, max: 10, step: 1, value: w.webTurns, help: 'How many turns its web holds.' });
   }
   if (w.arcs > 0) TUNING.define({ id: weaponSetting(w, 'arc'), group: w.name, label: 'Arc damage', unit: 'health', min: 0, max: 200, step: 1, value: w.arcDamage, help: 'What each arc takes.' });
 }
@@ -67,6 +71,7 @@ export const RULE = {
   scentBonus: TUNING.define({ id: 'classes.scent', group: 'Classes', label: 'Scent Trail: blow', unit: '× damage', min: 1, max: 2, step: 0.05, value: 1.25, help: 'What the next blow of its team on a marked enemy takes, times.' }),
   scentTurns: TUNING.define({ id: 'classes.scentTurns', group: 'Classes', label: 'Scent Trail: turns', unit: 'turns of its team', min: 1, max: 5, step: 1, value: 2, help: 'How many of its own turns a team sees the enemy it marked.' }),
 
+  strongSilkWide: TUNING.define({ id: 'passive.strong-silk.wide', group: 'Passives: Spider', label: 'Strong Silk: webs', unit: '× radius', min: 1, max: 2, step: 0.05, value: 1.2, help: 'How much wider the webs of a team with Strong Silk are.' }),
   wideWebs: TUNING.define({ id: 'classes.wideWebs', group: 'Classes', label: 'Weaver: webs', unit: '× radius', min: 1, max: 2, step: 0.05, value: 1.25, help: 'How much wider the webs of a weaver spider are.' }),
   venom: TUNING.define({ id: 'classes.venom', group: 'Classes', label: 'Hunter: venom', unit: 'health', min: 0, max: 20, step: 1, value: 4, help: 'What an enemy a hunter spider hurt loses as each of its next turns starts (never its last point).' }),
   venomTurns: TUNING.define({ id: 'classes.venomTurns', group: 'Classes', label: 'Hunter: venom turns', unit: 'turns', min: 1, max: 5, step: 1, value: 2, help: 'For how many of its turns.' }),
@@ -149,8 +154,8 @@ export function tunedWeapons(set: SettingsSet): readonly Weapon[] {
     const reach = w.kind === 'gale' ? set.get(weaponSetting(w, 'reach')) : w.reach;
     const push = w.kind === 'gale' ? set.get(weaponSetting(w, 'push')) : w.push;
     const coverRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'cover')) : w.coverRadius;
-    const webRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'honey')) : w.webRadius;
-    const webTurns = w.kind === 'comb' ? set.get(weaponSetting(w, 'rounds')) : w.webTurns;
+    const webRadius = w.kind === 'comb' ? set.get(weaponSetting(w, 'honey')) : w.kind === 'web' ? set.get(weaponSetting(w, 'web')) : w.webRadius;
+    const webTurns = w.kind === 'comb' ? set.get(weaponSetting(w, 'rounds')) : w.kind === 'web' ? set.get(weaponSetting(w, 'turns')) : w.webTurns;
     const same = damage === w.damage && blastRadius === w.blastRadius && arcDamage === w.arcDamage && reach === w.reach && push === w.push && coverRadius === w.coverRadius && webRadius === w.webRadius && webTurns === w.webTurns;
     return same ? w : { ...w, damage, blastRadius, arcDamage, reach, push, coverRadius, webRadius, webTurns };
   });

@@ -75,7 +75,7 @@ describe('Egg Sac', () => {
     const bites = of(e, 'lingBite');
     expect(bites.length).toBeGreaterThanOrEqual(4);
     expect(bites.every((q) => q.target === ant.id && q.amount === EGG_SAC.damage)).toBe(true);
-    expect(ant.bug.health).toBeLessThanOrEqual(100 - bites.length * EGG_SAC.damage + 1);
+    expect(ant.bug.health).toBeLessThanOrEqual(Math.max(0, 100 - bites.length * EGG_SAC.damage + 1));
     expect(m.venoms.some((v) => v.unit === ant.id) || of(e, 'venom').some((q) => q.unit === ant.id)).toBe(true);
     expect(m.hatch).toBeNull();
   });
