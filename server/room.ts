@@ -31,6 +31,8 @@ interface Seat {
   name: string;
   peer: Peer | null;
   growths?: Readonly<Record<string, Growth>>;
+  /** The names its player gives its bugs, by species. */
+  names?: Readonly<Record<string, readonly string[]>>;
 }
 
 /**
@@ -85,13 +87,13 @@ export class Room {
   }
 
   /** Take a seat (the first free), or come back to one's own with its token. Null: the room is full. */
-  sit(peer: Peer, name: string, token?: string, growths?: Readonly<Record<string, Growth>>): number | null {
+  sit(peer: Peer, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>): number | null {
     this.seen = Date.now();
     let seat = token ? this.seats.findIndex((s) => s?.token === token) : -1;
     if (seat < 0) {
       seat = this.seats.findIndex((s) => s === null);
       if (seat < 0) return null;
-      this.seats[seat] = { token: randomUUID(), name: name || `Player ${seat + 1}`, peer: null, growths };
+      this.seats[seat] = { token: randomUUID(), name: name || `Player ${seat + 1}`, peer: null, growths, names };
     }
     const s = this.seats[seat] as Seat;
     s.peer = peer;
@@ -140,7 +142,12 @@ export class Room {
 
   private start(): void {
     // (every team but the first plays with the growth its player brought with its species, unless the match has no levels)
-    const teams = this.setup.teams.map((t, i) => (i >= 1 && t.growth !== undefined ? { ...t, growth: this.seats[i]?.growths?.[t.species] ?? { level: 1, passives: [], items: {} } } : t));
+    // (and every team's bugs take the names their player gave that species, if it brought any)
+    const teams = this.setup.teams.map((t, i) => {
+      const grown = i >= 1 && t.growth !== undefined ? { ...t, growth: this.seats[i]?.growths?.[t.species] ?? { level: 1, passives: [], items: {} } } : t;
+      const names = this.seats[i]?.names?.[t.species];
+      return names && names.some((n) => n !== '') ? { ...grown, names } : grown;
+    });
     this.setup = { ...this.setup, teams };
     const { match } = setUp(this.setup);
     this.lock = new Lockstep(match, -1);
@@ -300,7 +307,7 @@ export class Lobby {
       if (where) return peer.send({ t: 'error', message: 'already in a room' });
       const room = this.rooms.get(m.code);
       if (!room) return peer.send({ t: 'error', message: `no room ${m.code}` });
-      this.seat(peer, room, m.name, m.token, m.growths);
+      this.seat(peer, room, m.name, m.token, m.growths, m.names);
     } else if (where) where.room.hear(where.seat, m);
     else peer.send({ t: 'error', message: 'not in a room' });
   }
@@ -322,8 +329,8 @@ export class Lobby {
     for (const [code, r] of this.rooms) if (r.empty && now - r.seen > ms) this.rooms.delete(code);
   }
 
-  private seat(peer: Peer, room: Room, name: string, token?: string, growths?: Readonly<Record<string, Growth>>): void {
-    const seat = room.sit(peer, name, token, growths);
+  private seat(peer: Peer, room: Room, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>): void {
+    const seat = room.sit(peer, name, token, growths, names);
     if (seat === null) return peer.send({ t: 'error', message: `room ${room.code} is full` });
     this.at.set(peer, { room, seat });
   }

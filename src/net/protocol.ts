@@ -1,6 +1,11 @@
 import type { Growth } from '../game/progress';
+import { readTeams } from './accounts';
 import type { InputChange, MatchSetup } from '../sim/record';
 import { MAX_TEAMS } from '../game/sides';
+import { SPECIES } from '../game/species';
+
+/** The species a player may name bugs of. */
+const SPECIES_IDS = SPECIES.map((s) => s.id);
 
 /**
  * What clients and the room server say to each other (JSON over a WebSocket). A match goes over the wire as its setup
@@ -19,7 +24,7 @@ export interface Inputs {
 export type ToServer =
   | { readonly t: 'create'; readonly protocol: number; readonly name: string; readonly setup: MatchSetup }
   /** `growths`: what its player has grown with each species (the room's creator chose which it plays). */
-  | { readonly t: 'join'; readonly protocol: number; readonly code: string; readonly name: string; readonly token?: string; readonly growths?: Readonly<Record<string, Growth>> }
+  | { readonly t: 'join'; readonly protocol: number; readonly code: string; readonly name: string; readonly token?: string; readonly growths?: Readonly<Record<string, Growth>>; readonly names?: Readonly<Record<string, readonly string[]>> }
   | Inputs
   /** A checkpoint of the match as this client has it (see `sim/record.ts`). */
   | { readonly t: 'check'; readonly tick: number; readonly digest: string }
@@ -90,7 +95,7 @@ export function readToServer(raw: string): ToServer | null {
         : null;
     case 'join':
       return isCode(m.code) && m.protocol === PROTOCOL
-        ? { t: 'join', protocol: PROTOCOL, code: m.code, name, token: typeof m.token === 'string' ? m.token : undefined, growths: isObj(m.growths) ? (m.growths as unknown as Record<string, Growth>) : undefined }
+        ? { t: 'join', protocol: PROTOCOL, code: m.code, name, token: typeof m.token === 'string' ? m.token : undefined, growths: isObj(m.growths) ? (m.growths as unknown as Record<string, Growth>) : undefined, names: readTeams(m.names, SPECIES_IDS) ?? undefined }
         : null;
     case 'inputs':
       return readInputs(m);

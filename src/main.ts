@@ -73,6 +73,8 @@ import { SoundMenu } from './ui/sound';
 import { readPlayerSettings, type PlayerSettings } from './ui/playerSettings';
 import { SettingsPage } from './ui/settingsPage';
 import { MapSight } from './game/mapSight';
+import { AccountClient, httpOf } from './net/account';
+import { AccountPane } from './ui/accountPane';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
@@ -109,6 +111,16 @@ const rules = { size: 3, seconds: 30, wind: 1, teams: 2 };
 let equal = false;
 /** The player's data: on this device first (IndexedDB), ready to sync with a server later (see `src/data`). */
 const data = await openData();
+/** The names the player gives their bugs, by species (the settings page's Account tab): kept here, and on their account. */
+let teamNames: Record<string, string[]> = data.settings.get<Record<string, string[]>>('teamNames') ?? {};
+// (back from signing in with Discord: the session is in the address's end; kept, and taken out of the address)
+{
+  const m = location.hash.match(/^#session=([A-Za-z0-9_-]+)$/);
+  if (m) {
+    data.settings.set('session', m[1]);
+    history.replaceState(null, '', location.pathname + location.search);
+  }
+}
 keepKeysIn(data.settings);
 const profile = new Profile(data.cache);
 /** A side's level: the player's own with its species; the computer's is as high as the highest player's in the match. */
@@ -135,8 +147,9 @@ function membersFor(side: number): string[] | undefined {
 const teams = (): TeamSpec[] =>
   online
     ? // (online: the teams as the room has them, the same on both sides)
-      online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, members: t.members, color: t.color, size: t.size, growth: t.growth }))
-    : Array.from({ length: rules.teams }, (_, i) => ({ growth: growthFor(i), name: `${SIDES[i].name} ${PLURAL[picked[i].id]}`, species: picked[i], special: specials[i] || undefined, members: membersFor(i), color: SIDES[i].color, size: rules.size }));
+      online.setup.teams.map((t) => ({ name: t.name, species: SPECIES.find((q) => q.id === t.species) ?? ANT, special: t.special, members: t.members, names: t.names, color: t.color, size: t.size, growth: t.growth }))
+    : // (a player's team: its bugs with the names they gave them)
+      Array.from({ length: rules.teams }, (_, i) => ({ growth: growthFor(i), name: `${SIDES[i].name} ${PLURAL[picked[i].id]}`, species: picked[i], special: specials[i] || undefined, members: membersFor(i), names: players[i] === 'human' ? teamNames[picked[i].id] : undefined, color: SIDES[i].color, size: rules.size }));
 
 const canvas = document.getElementById('c') as HTMLCanvasElement;
 const params = new URLSearchParams(location.search);
@@ -211,7 +224,7 @@ async function enterRoom(code: string): Promise<Online> {
       if (m.t === 'presence') [seen.names, seen.here] = [m.names, m.here];
     });
     const started = client.next((m) => (m.t === 'start' ? m : null));
-    const { seat, token } = await client.join(code, data.settings.get<string>('name') ?? '', sessionStorage.getItem(tokenKey(code)) ?? undefined, growths);
+    const { seat, token } = await client.join(code, data.settings.get<string>('name') ?? '', sessionStorage.getItem(tokenKey(code)) ?? undefined, growths, teamNames);
     sessionStorage.setItem(tokenKey(code), token);
     const link = `${location.origin}${location.pathname}?room=${code}${params.get('server') ? `&server=${encodeURIComponent(params.get('server') as string)}` : ''}`;
     const wait = waitingBox(code, link, leaveRoom);
@@ -1721,7 +1734,21 @@ function usePlayer(s: PlayerSettings): void {
   document.body.classList.toggle('show-fps', s.showFps);
 }
 usePlayer(player);
+/** The player's account on the room server (its session kept in the client's data). */
+const account = new AccountClient(httpOf(serverUrl(params, location)), data.settings.get<string>('session') ?? null, (t) => data.settings.set('session', t));
+const accountPane = new AccountPane(
+  account,
+  {
+    get: () => teamNames,
+    set: (t) => {
+      teamNames = t;
+      data.settings.set('teamNames', t);
+    },
+  },
+  () => location.href,
+);
 const settingsPage = new SettingsPage(player, soundMenu, controls, {
+  account: (pane) => accountPane.fill(pane),
   changed: (s) => {
     data.settings.set('player', s);
     usePlayer(s);
@@ -1920,7 +1947,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
       scenario: sc.id,
       size: mapSize(sc),
       seed: choice.seed,
-      teams: Array.from({ length: choice.teams }, (_, i) => ({ name: `${SIDES[i].name} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, color: SIDES[i].color, size: choice.size, growth: grown(i) })),
+      teams: Array.from({ length: choice.teams }, (_, i) => ({ name: `${SIDES[i].name} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, names: i === 0 ? teamNames[choice.species[0].id] : undefined, color: SIDES[i].color, size: choice.size, growth: grown(i) })),
       rules: { turnSeconds: choice.seconds, wind: choice.wind },
       tuning: { version: tuning.version, changed: { ...tuning.changed }, hash: tuning.hash },
       fresh: true,
@@ -1945,7 +1972,16 @@ function goToRoom(code: string): void {
   location.href = `?${p.toString()}`;
 }
 const speciesPage = new SpeciesPage(profile, (strong) => sound.play(strong ? 'select' : 'tick'), () => setup.refresh());
-setup.root.append(soundMenu.panel(), gear, speciesPage.root);
+/** The account, beside the gear: its name when signed in. */
+const accountButton = document.createElement('button');
+accountButton.className = 'account-open';
+accountButton.textContent = account.signedIn ? 'Account' : 'Sign in';
+accountButton.addEventListener('click', () => {
+  settingsPage.open('account');
+  accountButton.blur();
+});
+void account.me().then((r) => (accountButton.textContent = r.ok ? r.value.user.name : 'Sign in'));
+setup.root.append(soundMenu.panel(), gear, accountButton, speciesPage.root);
 const ending = new EndScreen(
   () => {
     // (online, a match is one room's: another is made from the menu)

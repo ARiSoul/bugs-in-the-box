@@ -98,9 +98,9 @@ export class NetClient {
   }
 
   /** Take a seat in room `code` (with a token: one's own again). */
-  join(code: string, name: string, token: string | undefined, growths: Record<string, Growth>): Promise<{ seat: number; token: string }> {
+  join(code: string, name: string, token: string | undefined, growths: Record<string, Growth>, names?: Readonly<Record<string, readonly string[]>>): Promise<{ seat: number; token: string }> {
     const seat = this.next((m) => (m.t === 'seat' ? m : null), 8000);
-    this.send({ t: 'join', protocol: PROTOCOL, code, name, token, growths });
+    this.send({ t: 'join', protocol: PROTOCOL, code, name, token, growths, names });
     return seat;
   }
 }

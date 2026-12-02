@@ -27,6 +27,8 @@ export interface MatchSetup {
     readonly special?: string;
     /** Its bugs' classes, in order (none: the plain ones). */
     readonly members?: readonly string[];
+    /** Its bugs' names, as its player gave them (none: the species and a number). */
+    readonly names?: readonly string[];
     readonly color: number;
     readonly size: number;
     readonly growth?: Growth;

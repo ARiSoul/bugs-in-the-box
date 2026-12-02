@@ -4,8 +4,9 @@ import { letters } from './lettering';
 import { CAMERA_SPEED, RENDER_SCALES, withSetting, type PlayerSettings } from './playerSettings';
 import type { SoundMenu } from './sound';
 
-type Tab = 'sound' | 'keys' | 'camera' | 'display';
+export type Tab = 'account' | 'sound' | 'keys' | 'camera' | 'display';
 const TABS: readonly (readonly [Tab, string])[] = [
+  ['account', 'Account'],
   ['sound', 'Sound'],
   ['keys', 'Keys'],
   ['camera', 'Camera'],
@@ -18,6 +19,8 @@ export interface SettingsHooks {
   /** Whether the view sees through what is in its way (else it moves out of the way); set it. */
   seesThrough(): boolean;
   setSeesThrough(on: boolean): void;
+  /** Fills the Account tab (signing in, the bugs' names); called each time the page opens on it. */
+  account(pane: HTMLElement): void;
 }
 
 /**
@@ -123,13 +126,17 @@ export class SettingsPage {
       if (e.target === this.root) this.close();
     });
     this.show('sound');
+    hooks.account(this.pane('account'));
   }
 
   get isOpen(): boolean {
     return !this.root.hidden;
   }
 
-  open(): void {
+  /** Open it (on a tab of its own choosing, or the one it was on). */
+  open(tab?: Tab): void {
+    if (tab) this.show(tab);
+    if (tab === 'account' || this.panes.get('account')?.hidden === false) this.hooks.account(this.pane('account'));
     this.root.hidden = false;
     this.drawKeys();
     this.draw();

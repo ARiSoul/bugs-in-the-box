@@ -38,7 +38,8 @@ export interface DiscordApp {
  * The accounts' API, over plain HTTP (JSON; the session's token in `Authorization: Bearer`):
  * - `POST /api/signup` `{ name, password }`, `POST /api/login` the same: `{ token, user }`;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
- * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`.
+ * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
+ *   `GET /api/info`: `{ discord }`, whether this server signs in with Discord.
  * Any origin may call it (the game may be served from elsewhere): no cookies, only the token.
  */
 export class Api {
@@ -83,6 +84,7 @@ export class Api {
       const { pass: _, ...plain } = u;
       return send(res, 200, this.signedIn(plain));
     }
+    if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
     if (route === 'GET /api/auth/discord') return this.toDiscord(res, url);
     if (route === 'GET /api/auth/discord/callback') return this.fromDiscord(res, url);
     // (the rest is a signed-in player's)

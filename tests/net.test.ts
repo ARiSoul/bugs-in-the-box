@@ -379,3 +379,22 @@ describe('the server keeps the clock', () => {
   });
 });
 
+
+describe('the names players give their bugs', () => {
+  it("a player who joins brings them, by species; their team's bugs take them, on every side; a bad one is not taken", () => {
+    const lobby = new Lobby();
+    const a = new Client(lobby, 'Ana');
+    const b = new Client(lobby, 'Rui');
+    a.say({ t: 'create', protocol: PROTOCOL, name: a.name, setup: { ...SETUP, teams: [{ ...SETUP.teams[0], names: ['Zé', ''] }, SETUP.teams[1]] } });
+    a.read();
+    b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: b.name, names: { bee: ['Abelhuda', 'Mel'], ant: ['Not', 'Mine'] } });
+    a.read();
+    b.read();
+    const names = (l: Lockstep | null | undefined) => l?.match.units.map((u) => u.name);
+    const server = lobby.rooms.get(a.code)?.lock;
+    expect(names(server)).toEqual(['Zé', 'Abelhuda', 'ant 2', 'Mel']);
+    expect(names(a.lock)).toEqual(names(server));
+    expect(names(b.lock)).toEqual(names(server));
+    expect(readToServer(JSON.stringify({ t: 'join', protocol: PROTOCOL, code: 'K7QF', name: 'x', names: { bee: ['<b>'] } }))).toMatchObject({ t: 'join', names: undefined });
+  });
+});

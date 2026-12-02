@@ -18,7 +18,7 @@ export function setUp(setup: MatchSetup): { terrain: Terrain; match: Match } {
   const teams = setup.teams.map((t) => {
     const species = SPECIES.find((s) => s.id === t.species);
     if (!species) throw new Error(`no species '${t.species}'`);
-    return { name: t.name, species, special: t.special, members: t.members, color: t.color, size: t.size, growth: t.growth };
+    return { name: t.name, species, special: t.special, members: t.members, names: t.names, color: t.color, size: t.size, growth: t.growth };
   });
   const r = setup.rules;
   const match = new Match(terrain, teams, setup.seed, {

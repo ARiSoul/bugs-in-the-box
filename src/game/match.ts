@@ -162,6 +162,8 @@ export interface TeamSpec {
   readonly special?: string;
   /** The class of each of its bugs, in order (class ids of its species; none, or one missing: its plain class). */
   readonly members?: readonly string[];
+  /** Its bugs' names, in order, as its player gave them (none, or an empty one: the species and its number). Shown only. */
+  readonly names?: readonly string[];
   /** Render only. */
   readonly color: number;
   readonly size: number;
@@ -1058,7 +1060,7 @@ export class Match {
           bug.health = bug.maxHealth;
           bug.breath = Math.round(bug.stats.get('breath') * TICK_RATE);
         }
-        const u = new Unit(unit, t, `${teams[t].species.id} ${i + 1}`, bug, effects, COS45, cls);
+        const u = new Unit(unit, t, teams[t].names?.[i] || `${teams[t].species.id} ${i + 1}`, bug, effects, COS45, cls);
         if (hasPerk(cls, 'quick-wings')) bug.flyMul = this.tuning.get(RULE.quickWings);
         u.shell = teams[t].species.shell === true;
         this.units.push(u);
