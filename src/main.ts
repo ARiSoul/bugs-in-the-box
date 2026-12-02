@@ -583,12 +583,15 @@ let gagUntil = 0;
 const gagEye = new THREE.Vector3();
 const GAG_BACK = 9;
 /** The view goes to `unit` for `ms`, to see what a gag does to it. */
-function gagLook(unit: number, ms: number, cut = false): void {
+function gagLook(unit: number, ms: number, cut = false, side = 0): void {
   if (debugCamera || menus.setup) return;
   gagUnit = unit;
   gagUntil = lastFrame + ms;
   gagCut = cut;
+  gagSide = side;
 }
+/** How far round from behind the bug the gag view stands (radians): from its side, for a sneeze. */
+let gagSide = 0;
 /** The next gag view starts at once, not by a glide (the moment would be gone before it got there). */
 let gagCut = false;
 /** Whether a gag has the view now. */
@@ -3197,7 +3200,9 @@ function frame(now: number): void {
       const l = Math.hypot(c.x - p.x, c.z - p.z) || 1;
       const ux = (c.x - p.x) / l;
       const uz = (c.z - p.z) / l;
-      const ya = Math.atan2(ux, uz);
+      // (from its side, for a sneeze: from the way it faces, a quarter round)
+      const b0 = match.units[gagUnit].bug;
+      const ya = gagSide !== 0 ? Math.atan2(-b0.fx, -b0.fz) + gagSide : Math.atan2(ux, uz);
       search: for (const up of [4.5, 7, 10])
         for (const turn of [0, 0.7, -0.7, 1.4, -1.4]) {
           gagEye.set(p.x + Math.sin(ya + turn) * GAG_BACK, p.y + up, p.z + Math.cos(ya + turn) * GAG_BACK);
@@ -3212,6 +3217,21 @@ function frame(now: number): void {
       for (let n = 0; n < 10 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.y += 1;
       stage.controls.target.lerp(at2.copy(p).setY(p.y + 0.6), 1 - Math.exp(-dt * 7));
       stage.camera.lookAt(stage.controls.target);
+    }
+    // (never out past the map's sides: outside a device there is nothing to see, only black)
+    {
+      const c = stage.camera.position;
+      const m = 1.5;
+      const x = Math.max(m, Math.min(match.field.W - m, c.x));
+      const z = Math.max(m, Math.min(match.field.D - m, c.z));
+      const t = stage.controls.target;
+      const out = x !== c.x || z !== c.z;
+      c.x = x;
+      c.z = z;
+      // (pushed in, or a floating bug's view carried into a side wall: in towards what it looks at, till it is in the air)
+      const walled = !match.underground && !match.inTunnel && terrain.sample(c.x, c.y, c.z) < 0.5;
+      if (walled) for (let n = 0; n < 40 && terrain.sample(c.x, c.y, c.z) < 1.5; n++) c.lerp(t, 0.06);
+      if (out || walled) stage.camera.lookAt(t);
     }
     // (an egg sac bowled: once it is away, the view goes behind it, low, the way it rolls; dropping off an edge, it
     // stays where it is and looks down after it)
@@ -3342,6 +3362,8 @@ function frame(now: number): void {
     if (step > 0 && said !== ticks[0] * 10 + step) {
       sneezeSaid.set(unit, ticks[0] * 10 + step);
       const b = match.units[unit].bug;
+      // (the view to its side as it comes, for the wind-up and the sneeze)
+      if (step === 1) gagLook(unit, 1700, false, 1.5);
       texts.drop(sneezeWord.get(unit));
       sneezeWord.set(unit, texts.spawn(step === 1 ? 'ah...' : 'ah- ah-', 0xffd23a, at.set(b.x, b.y + bugViews[unit].height + 1.8, b.z), 0.9, step === 1 ? 1.2 : 1.6, false));
     }
