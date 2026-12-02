@@ -70,6 +70,8 @@ export const ARMS: Record<string, string> = {
   hum: '<circle fill="currentColor" cx="24" cy="24" r="6"/><circle fill="none" stroke="currentColor" stroke-width="2.6" cx="24" cy="24" r="12"/><circle fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 4" cx="24" cy="24" r="19"/>',
   burst: '<path fill="currentColor" d="M30 14a9 9 0 1 1 0 18 9 9 0 1 1 0-18zM41 9l5-4-1 7zM42 34l5 4-7 1z"/><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M3 17h14M6 23h11M2 29h15M9 35h9"/>',
   // a web
+  // a box with a question mark on it
+  'decoy-box': '<path d="M7 16 24 8l17 8v20l-17 8-17-8z" fill="none" stroke="currentColor" stroke-width="2.6"/><path d="M7 16l17 8 17-8M24 24v20" fill="none" stroke="currentColor" stroke-width="2"/><path d="M28 27c0-3 5-3 5 0 0 2-3 3-3 5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="30" cy="37" r="1.6" fill="currentColor"/>',
   // a puff of pollen: a cloud of dots, bursting
   'pollen-puff': '<circle cx="24" cy="24" r="7" fill="currentColor"/><g fill="currentColor"><circle cx="10" cy="14" r="3.4"/><circle cx="37" cy="11" r="3"/><circle cx="40" cy="30" r="3.6"/><circle cx="12" cy="35" r="3"/><circle cx="26" cy="41" r="2.6"/><circle cx="24" cy="7" r="2.4"/></g><path d="M16 18l-3-2m19 2 3-2m-1 13 3 1M17 30l-3 2" fill="none" stroke="currentColor" stroke-width="2"/>',
   // a balloon on its string, a knot under it

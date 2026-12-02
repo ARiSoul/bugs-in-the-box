@@ -31,7 +31,7 @@ const hex = (c: number): string => `#${c.toString(16).padStart(6, '0')}`;
 /** The teams' colours in the lettering. */
 const TEAM = SIDES.map((s) => s.css);
 /** What each box does, in a few words. */
-const WHAT: Record<ItemKind, string> = { battery: 'the special loads', patch: 'patched up', fuse: 'the next blow hurts half', overclock: 'the next shot hits harder', spring: 'jumps high for a while', paste: 'a trap to lay', crystal: '15 seconds more', magnet: 'come here!', scrap: 'a found weapon, twice', dud: 'that one was a dud' };
+const WHAT: Record<ItemKind, string> = { battery: 'the special loads', patch: 'patched up', fuse: 'the next blow hurts half', overclock: 'the next shot hits harder', spring: 'jumps high for a while', paste: 'a trap to lay', crystal: '15 seconds more', magnet: 'come here!', scrap: 'a found weapon, twice', dud: 'that one was a dud', gag: 'a joke to play on them', decoy: 'it was a trap!' };
 /** Seconds from which the clock is urgent. */
 const URGENT = 5;
 /** Degrees between two cards of the hand. */

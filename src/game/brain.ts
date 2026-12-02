@@ -66,6 +66,8 @@ const FLIGHT = 260;
 const BALLOON_WORTH = 14;
 /** What sneezes in an enemy's next turn are worth, each enemy. */
 const POLLEN_WORTH = 9;
+/** How often, with an enemy not far off, it puts a decoy box down. */
+const DECOY_CHANCE = 0.35;
 /** An egg sac bowled: the turns either way it tries (radians), and how much harder than just enough. */
 const ROLLS: readonly (readonly [number, number])[] = [[0, 1.15], [0, 1.5], [0.06, 1.3], [-0.06, 1.3], [0.12, 1.4], [-0.12, 1.4], [0, 2]];
 /** ...and a rolled egg sac (it rolls a while). */
@@ -907,7 +909,19 @@ export class Brain {
     const b = u.bug;
     const p: Plan = { weapon: -1, fx: b.fx, fz: b.fz, aimH: u.aimH, aimV: u.aimV, charge: 0, score: 0, target: -1, mark: null };
     WEAPONS.forEach((w, index) => {
-      if (p.weapon >= 0 || !w.cls || !match.canUse(u, index)) return;
+      if (p.weapon >= 0 || (!w.cls && w.kind !== 'decoy') || !match.canUse(u, index)) return;
+      // (a decoy box the way an enemy not far off would come: now and then, a joke on it)
+      if (w.kind === 'decoy' && b.grounded && match.turnNumber > 2 && this.rng() < DECOY_CHANCE) {
+        const e = this.enemies(match, u)[0];
+        const dx = e ? e.bug.x - b.x : 0;
+        const dz = e ? e.bug.z - b.z : 0;
+        const l = Math.sqrt(dx * dx + dz * dz);
+        if (e && l > 8 && l < 30) {
+          p.weapon = index;
+          p.fx = dx / l;
+          p.fz = dz / l;
+        }
+      }
       if (w.kind === 'mend' && match.mendTarget(u, w)) p.weapon = index;
       // (a tripwire the way the nearest enemy would come, if it is near)
       if (w.kind === 'wire' && b.grounded) {
@@ -1392,7 +1406,8 @@ export class Brain {
     let best = 1e9;
     this.box = null;
     for (const it of match.items.list) {
-      if (it.due > 0 || !it.resting) continue;
+      // (not its own side's decoys: it knows those)
+      if (it.due > 0 || !it.resting || it.owner === u.team) continue;
       const d = Math.sqrt((it.x - u.bug.x) * (it.x - u.bug.x) + (it.z - u.bug.z) * (it.z - u.bug.z));
       if (d > 38 || d >= best || !this.reaches(match, u, it)) continue;
       best = d;

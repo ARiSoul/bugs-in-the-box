@@ -356,6 +356,9 @@ export class GameSounds {
       case 'glide':
         if (e.on) engine.play('wings', { at: match.units[e.unit].bug, rate: 0.8, level: 0.8 });
         break;
+      case 'decoyPut':
+        engine.play('cloth', { at: { x: e.x, y: e.y, z: e.z }, rate: 0.8, level: 0.5 });
+        break;
       case 'pollen':
         engine.play('cloth', { at: { x: e.x, y: e.y, z: e.z }, rate: 1.3, level: 0.6 });
         break;
@@ -440,6 +443,12 @@ export class GameSounds {
         break;
       }
       case 'open':
+        // (a decoy: a spring's twang and a punch)
+        if (e.kind === 'decoy') {
+          engine.play('thread', { at: e, rate: 0.55, level: 0.9 });
+          engine.play('impact', { at: e, rate: 1.5, level: 0.8 });
+          break;
+        }
         engine.play(e.kind === 'dud' ? 'fuse' : 'skillReady', { at: e, level: 0.9 });
         break;
       case 'box':

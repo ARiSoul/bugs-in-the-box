@@ -12,4 +12,8 @@ export const ITEM_LOOKS: Readonly<Record<ItemKind, { color: string; name: string
   magnet: { color: '#ff5a5a', name: 'Magnet', path: 'M8 6h10v18a6 6 0 0 0 12 0V6h10v18a16 16 0 0 1-32 0z' },
   scrap: { color: '#d8d0c0', name: 'Scrap', path: 'M8 12h20v28H8zM18 6h20v28h-6V10H18z' },
   dud: { color: '#ffb547', name: 'Dud!', path: 'M22 16a14 14 0 1 0 8 0l6-9-4-3z' },
+  // (a joke for the team: a laughing mouth)
+  gag: { color: '#ff7ad9', name: 'A gag!', path: 'M24 4a20 20 0 1 0 0 40 20 20 0 0 0 0-40zM15 15h5v6h-5zM28 15h5v6h-5zM12 26h24c-2 8-7 12-12 12s-10-4-12-12z' },
+  // (a boxing glove, when it is opened: as a box, it looks as any other)
+  decoy: { color: '#ff5a4a', name: 'Gotcha!', path: 'M14 10c0-4 4-6 8-6h6c6 0 10 4 10 10v10c0 6-4 10-10 10H20v8h-8V30c-2-2-2-6 0-8 0-4 2-8 2-12z' },
 };

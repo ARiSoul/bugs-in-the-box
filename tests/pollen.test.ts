@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHARGE_TICKS, Match, NO_INPUT, type MatchEvent, type MatchInput } from '../src/game/match';
+import { Match, NO_INPUT, type MatchEvent, type MatchInput } from '../src/game/match';
 import { Projectile } from '../src/game/projectile';
 import { ANT, SPIDER } from '../src/game/species';
 import { TUNING, RULE } from '../src/game/tuning';

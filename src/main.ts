@@ -45,6 +45,7 @@ import { Pulses, ScentMarks } from './render/scents';
 import { DizzyStars } from './render/dizzy';
 import { Balloons } from './render/balloons';
 import { PollenView } from './render/pollen';
+import { Gotcha } from './render/gotcha';
 import { GaleView } from './render/gale';
 import { CHASE_ELEVATION, FollowCamera } from './render/followCamera';
 import { MeshWorkers, type MeshBatch } from './render/MeshWorkers';
@@ -274,6 +275,8 @@ const dizzyStars = new DizzyStars(stage.scene);
 const balloons = new Balloons(stage.scene);
 /** Pollen: its clouds, the itch of those that will sneeze, the spray of a sneeze. */
 const pollen = new PollenView(stage.scene);
+/** A decoy box opened: the glove on its spring. */
+const gotcha = new Gotcha(stage.scene);
 /** Bugs a shield guards: a small blue gem over each. */
 const warded = new ScentMarks(stage.scene, 0x7fc8ff, 0.7, false);
 /** Bees an alarm reached: a small orange gem over each. Rings: a hum, an alarm, nectar. */
@@ -609,7 +612,7 @@ const buildViews = new BuildViews(stage.scene);
 const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map)
-stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables()]);
+stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...itemViews.warmables(), ...aim.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
 const antColumn = new ColumnScene(stage.scene, stage.fx, bow.light, bow.targetLight);
@@ -1050,6 +1053,13 @@ function handleEvents(events: readonly MatchEvent[]): void {
         texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + 2.2, e.z), 1.5);
         hud.found(match, e.unit, e.kind, look, e.kept);
         if (e.kind === 'dud') break;
+        // (a decoy: the glove at whoever opened it, or a cockroach's bite)
+        if (e.kind === 'decoy') {
+          if (e.gain === 1) gotcha.open(at.set(e.x, e.y, e.z), bugViews[e.unit].view.root.position, lastFrame);
+          else wordOver(e.unit, 'a cockroach in the box!', 0xff5a4a);
+          shake = Math.max(shake, 0.15);
+          break;
+        }
         flashes.spawn(at.set(e.x, e.y, e.z), 0.9);
         break;
       }
@@ -3248,6 +3258,7 @@ function frame(now: number): void {
   // (venom shows as a blot on its back, see BroodLings; the old marks over it go)
   for (const i of venomed.units()) if (!match.venoms.some((v) => v.unit === i)) venomed.remove(i);
   venomed.update(now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null), stage.camera.position);
+  gotcha.update(now);
   pollen.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height);
   balloons.update(match, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
   dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);

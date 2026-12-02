@@ -16,7 +16,7 @@ import { classOf, classSpecial, hasPerk } from './classes';
 import { BURN_HURTS, HONEY_TURNS, HONEY_WIDE, reaction, SMOTHERED, tagsOf } from './reactions';
 import { LEVELS, levelAt, passive, type Growth, type Tally } from './progress';
 import { BOX, ITEM_KINDS, Items, type Item, type ItemKind } from './items';
-import { CATCHES, DUD, GLIDE, hasWeapon, POUNCE, TRIPWIRE, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
+import { BALLOON, CATCHES, DECOY_BOX, DUD, GLIDE, POLLEN_PUFF, hasWeapon, POUNCE, TRIPWIRE, SILK_CURTAIN, specialsAt, WORKS, RING_DAMAGE, WEAPONS, weaponIndex, type Weapon } from './weapons';
 
 /**
  * One match: teams of bugs taking turns on a destructible map. Pure and deterministic like Bug:
@@ -287,6 +287,8 @@ export type MatchEvent =
   /** A puff of pollen burst at (x, y, z): the bugs in its cloud. A bug sneezes (and lost the charge it had: `lost`). */
   | { type: 'pollen'; x: number; y: number; z: number; units: number[] }
   | { type: 'sneeze'; unit: number; lost: boolean }
+  /** A decoy box put down. */
+  | { type: 'decoyPut'; unit: number; id: number; x: number; y: number; z: number }
   /** A balloon tied to a bug (`on`; `unit` -1: it missed), or popped (not `on`), where it was. */
   | { type: 'balloon'; unit: number; on: boolean; x: number; y: number; z: number }
   /** A bug left dizzy by a hard blow (`on`), and when it has its head back (not `on`). */
@@ -646,6 +648,8 @@ const STANCE_RATE = 0.4;
 const PITCH_MAX = 0.06;
 /** (What boxes give is in the settings: `RULE.battery`, `patch`, `patchOver`, `crystal`, `overclock`, `spring`, `magnet`.) */
 const PASTE = WEAPONS.findIndex((w) => w.kind === 'trap');
+/** What a gag box may hold: a use of one of these. */
+const GAGS = [BALLOON, POLLEN_PUFF, DECOY_BOX].map((w) => WEAPONS.indexOf(w));
 /** What hits a bug, in tags: a shock, or nothing in particular. */
 const SHOCK: readonly Tag[] = ['electric'];
 const NONE: readonly Tag[] = [];
@@ -659,6 +663,10 @@ const LING_SPEED = 12;
 const LING_STUCK = 30;
 /** Ticks a spiderling with nobody to run to scatters before it is gone. */
 const LING_SCATTER = 48;
+/** A decoy: how often it is the glove (else a bite), how hard the glove throws, what the bite takes. */
+const GLOVE_ODDS = 0.7;
+const GLOVE_THROW = 15;
+const DECOY_BITE = 16;
 /** Pollen: the first sneeze comes this many ticks into its turn at least, then one every so many at least, give or take. */
 const SNEEZE_FIRST = 90;
 const SNEEZE_GAP = 150;
@@ -1384,6 +1392,10 @@ export class Match {
     }
     if (fireDown && w.kind === 'heal') {
       this.share(unit, w);
+      return IDLE;
+    }
+    if (fireDown && w.kind === 'decoy') {
+      this.putDecoy(unit, w);
       return IDLE;
     }
     if (fireDown && w.kind === 'alarm') {
@@ -3236,6 +3248,44 @@ export class Match {
   }
 
   /** A forager shares nectar with the hurt ally nearest it. The turn goes on. */
+  /** A decoy box put down before the bug; the turn goes on. */
+  private putDecoy(u: Unit, w: Weapon): void {
+    const b = u.bug;
+    const x = b.x + b.fx * w.reach;
+    const z = b.z + b.fz * w.reach;
+    const y = b.y + b.species.radius + 0.6;
+    if (!b.grounded || this.field.sample(x, y, z) < BOX + 0.1) {
+      this.events.push({ type: 'noRoom', unit: u.id, why: 'no room for a box before it' });
+      return;
+    }
+    this.use(u, abilityAt(weaponIndex(w)));
+    const it = this.items.put(x, y, z, u.team);
+    this.events.push({ type: 'decoyPut', unit: u.id, id: it.id, x, y, z });
+    if (this.phase === 'aim') this.weapon = this.keptBy(u);
+  }
+
+  /** An enemy opened a decoy: a boxing glove on a spring (thrown, hurt a little, dizzy), or a cockroach that bites. */
+  private gotcha(u: Unit, it: Item): number {
+    const b = u.bug;
+    let dx = b.x - it.x;
+    let dz = b.z - it.z;
+    const l = Math.sqrt(dx * dx + dz * dz);
+    dx = l > 1e-6 ? dx / l : -b.fx;
+    dz = l > 1e-6 ? dz / l : -b.fz;
+    if (this.luck() < GLOVE_ODDS) {
+      this.struck(u, Math.round(DECOY_BOX.damage * this.hard), ['blast']);
+      b.push(dx * GLOVE_THROW, GLOVE_THROW * 0.7, dz * GLOVE_THROW);
+      if (b.alive && !this.dizzy.has(u.id)) {
+        this.dizzy.set(u.id, 0);
+        this.events.push({ type: 'dizzy', unit: u.id, on: true });
+      }
+      return 1;
+    }
+    this.struck(u, Math.round(DECOY_BITE * this.hard), ['alive']);
+    b.push(dx * 4, 3, dz * 4);
+    return 2;
+  }
+
   private share(u: Unit, w: Weapon): void {
     const a = abilityAt(weaponIndex(w));
     const q = this.spentThisTurn(a) || !u.bug.alive ? null : this.shareWith(u, w);
@@ -4488,7 +4538,7 @@ export class Match {
     if (this.items.list.length === 0) return;
     for (const u of this.units) {
       if (!u.bug.alive || u.bug.health <= 0) continue;
-      const it = this.items.touchedBy(u.bug);
+      const it = this.items.touchedBy(u.bug, u.team);
       if (it) this.open(u, it);
     }
   }
@@ -4503,7 +4553,8 @@ export class Match {
     this.triggers.emit('boxOpen', { unit: u.id, kind: it.kind });
     if (hasPerk(u.cls, 'scavenger')) this.heal(u, this.tuning.get(RULE.scavenger));
     if (hasPerk(u.cls, 'gatherer')) this.load(u.team, this.tuning.get(RULE.gatherer));
-    if (kept) this.bag[u.team][it.kind] = (this.bag[u.team][it.kind] ?? 0) + 1;
+    if (it.kind === 'decoy') e.gain = this.gotcha(u, it);
+    else if (kept) this.bag[u.team][it.kind] = (this.bag[u.team][it.kind] ?? 0) + 1;
     else e.gain = this.effect(u, it.kind, it.x, it.y, it.z);
   }
 
@@ -4589,6 +4640,13 @@ export class Match {
       case 'dud':
         this.explode(x, y, z, DUD);
         break;
+      case 'gag': {
+        // (a use of a joke: a balloon, a puff of pollen or a decoy box)
+        const k = GAGS[Math.floor(this.luck() * GAGS.length) % GAGS.length];
+        this.pools[u.team].give(usesPool(WEAPONS[k].id), 1);
+        gain = k;
+        break;
+      }
     }
     return gain;
   }

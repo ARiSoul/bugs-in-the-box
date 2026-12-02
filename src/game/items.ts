@@ -4,11 +4,12 @@ import { dropNear } from './spawn';
 import { ANT } from './species';
 
 /** What a box may hold (see `Match.take`). */
-export const ITEM_KINDS = ['battery', 'patch', 'fuse', 'overclock', 'spring', 'paste', 'crystal', 'magnet', 'scrap', 'dud'] as const;
+export const ITEM_KINDS = ['battery', 'patch', 'fuse', 'overclock', 'spring', 'paste', 'crystal', 'magnet', 'scrap', 'dud', 'gag', 'decoy'] as const;
 export type ItemKind = (typeof ITEM_KINDS)[number];
 
 /** How often each turns up, against the others. */
-const ODDS: Readonly<Record<ItemKind, number>> = { battery: 5, patch: 5, fuse: 3, overclock: 4, spring: 3, paste: 3, crystal: 2, magnet: 2, scrap: 2, dud: 1.2 };
+// (a gag: a use of a joke for the team; a decoy is never in a box, only put down by a team: see `put`)
+const ODDS: Readonly<Record<ItemKind, number>> = { battery: 5, patch: 5, fuse: 3, overclock: 4, spring: 3, paste: 3, crystal: 2, magnet: 2, scrap: 2, dud: 1.2, gag: 2.5, decoy: 0 };
 
 /** A box on the map, or on its way to it. What is in it shows when it is opened. */
 export interface Item {
@@ -28,6 +29,8 @@ export interface Item {
   readonly path: readonly number[];
   /** It lies on something. */
   resting: boolean;
+  /** A decoy: the team that put it down (its own bugs pass it by). */
+  readonly owner?: number;
 }
 
 /** Half the size of a box. */
@@ -101,6 +104,13 @@ export class Items {
     return null;
   }
 
+  /** A decoy box put down by `owner`'s team at (x, y, z): it falls to what is under it, as a box does. */
+  put(x: number, y: number, z: number, owner: number): Item {
+    const item: Item = { id: this.nextId++, kind: 'decoy', by: 'ants', x, y, z, vy: 0, due: 0, trip: 0, path: [], resting: false, owner };
+    this.list.push(item);
+    return item;
+  }
+
   /** One tick: those on their way come nearer; those in the air fall; what lost its ground falls. */
   step(tick: number): void {
     for (let i = this.list.length - 1; i >= 0; i--) {
@@ -125,10 +135,10 @@ export class Items {
     }
   }
 
-  /** The box a bug touches, if any. */
-  touchedBy(b: Bug): Item | null {
+  /** The box a bug touches, if any (a decoy of its own team's: never). */
+  touchedBy(b: Bug, team = -1): Item | null {
     for (const it of this.list) {
-      if (it.due > 0) continue;
+      if (it.due > 0 || (it.owner !== undefined && it.owner === team)) continue;
       const r = b.species.radius + BOX + 0.35;
       const dx = b.x - it.x;
       const dy = b.y - it.y;

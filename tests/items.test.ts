@@ -180,9 +180,10 @@ describe('boxes', () => {
     expect(it.y).toBeLessThan(9);
   });
 
-  it('every kind is drawn sooner or later', () => {
+  it('every kind is drawn sooner or later (but a decoy, which is only put down)', () => {
+    const kinds = ITEM_KINDS.filter((k) => k !== 'decoy');
     const seen = new Set<string>();
-    for (let seed = 0; seed < 12 && seen.size < ITEM_KINDS.length; seed++) {
+    for (let seed = 0; seed < 12 && seen.size < kinds.length; seed++) {
       const m = new Match(flat(10), [{ name: 'a', species: ANT, color: 0, size: 1 }, { name: 'b', species: ANT, color: 0, size: 1 }], seed, { placeBugs: false });
       even(m);
       for (let t = 2; t < 60; t++) {
@@ -193,7 +194,7 @@ describe('boxes', () => {
         }
       }
     }
-    expect([...seen].sort()).toEqual([...ITEM_KINDS].sort());
+    expect([...seen].sort()).toEqual([...kinds].sort());
   });
 });
 

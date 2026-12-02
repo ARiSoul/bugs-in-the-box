@@ -57,6 +57,8 @@ export type WeaponKind =
   | 'balloon'
   /** A puff of pollen: every bug in its cloud sneezes in its next turn, when it cannot help it. */
   | 'pollen'
+  /** A decoy box put down before the bug: an enemy that opens it gets a boxing glove on a spring, or a bite. */
+  | 'decoy'
   /** The bug lies on its back till its next turn, instead of a shot: nobody aims at it, and the first blow hurts half. */
   | 'dead'
   /** The ally nearest it (within `reach`): the first blow on it till the bug's next turn is taken by the bug instead. The turn goes on. */
@@ -494,7 +496,14 @@ export const BALLOON: Weapon = { ...BASE, id: 'balloon', name: 'Balloon', kind: 
  */
 export const POLLEN_PUFF: Weapon = { ...BASE, id: 'pollen-puff', name: 'Pollen Puff', kind: 'pollen', found: true, start: 1, alone: true, maxSpeed: 26, windFactor: 1.2, coverRadius: 5, color: 0xffd23a };
 
-export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM, SILK_SWING, EGG_SAC, BALLOON, POLLEN_PUFF];
+/**
+ * For every species, a use a match (and more from boxes): a box put down before the bug, just like those that come with
+ * something in them. The enemy that opens it gets a boxing glove on a spring in the face (thrown, hurt a little, dizzy)
+ * or, now and then, a cockroach that bites. The turn goes on.
+ */
+export const DECOY_BOX: Weapon = { ...BASE, id: 'decoy-box', name: 'Decoy Box', kind: 'decoy', found: true, start: 1, alone: true, reach: 2.6, damage: 8, color: 0xc9a46a };
+
+export const WEAPONS: readonly Weapon[] = [SOLDER_BLOB, CAPACITOR, SHORT_CIRCUIT, SOLDERING_IRON, WEB_SHOT, WEB_BOW, ANT_COLUMN, BLACKOUT_SWARM, THERMAL_PASTE, QUEENS_FLIGHT, RAMPART, LIVING_BRIDGE, ANTHILL, SILK_CURTAIN, SILK_SPAN, SILK_FUNNEL, SHIELD_WALL, SCALE_WALK, HUSK, COMB_WALL, COMB_SPAN, WAX_NEST, BURST, BURROW, TITAN_LIFT, WING_STORM, HONEY_FALL, GRIP, SCAFFOLD, SCENT_TRAIL, TRIPWIRE, POUNCE, DRAGLINE, PLAY_DEAD, BODYGUARD, GLIDE, NECTAR_SHARE, ALARM, HUM, SILK_SWING, EGG_SAC, BALLOON, POLLEN_PUFF, DECOY_BOX];
 
 /** The special attacks a species may take into a match (a team takes one). */
 export function specialsOf(species: string): Weapon[] {
