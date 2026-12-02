@@ -10,10 +10,11 @@ const TABS: readonly (readonly [Category, string, string, string])[] = [
   ['special', 'Special', '#d9b7ff', 'M24 4l6 14 15 1-11.500 10 4 15L24 36 10.500 44l4-15L3 19l15-1z'],
   ['skill', 'Skills', '#ff9a3c', 'M5 38 3 14l11 9L24 7l10 16 11-9-2 24zM6 41h36v4H6z'],
   ['defence', 'Defence', '#5cc8ff', 'M24 3 42 9v14c0 11-8 18-18 22C14 41 6 34 6 23V9z'],
+  ['gag', 'Gags', '#ff7ad9', 'M24 4a20 20 0 1 0 0 40 20 20 0 0 0 0-40zM15 15h5v6h-5zM28 15h5v6h-5zM12 26h24c-2 8-7 12-12 12s-10-4-12-12z'],
   ['item', 'Items', '#8bd450', 'M16 13v-2a8 8 0 0 1 16 0v2h7l4 31H5l4-31zm4 0h8v-2a4 4 0 0 0-8 0z'],
 ];
 const COLORS: Record<string, string> = Object.fromEntries(TABS.map(([c, , k]) => [c, k]));
-const BAG = `<svg viewBox="0 0 48 48"><path fill="currentColor" d="${TABS[3][3]}"/><path fill="var(--b)" d="M15 21h18v4H15z"/></svg>`;
+const BAG = `<svg viewBox="0 0 48 48"><path fill="currentColor" d="${TABS[TABS.length - 1][3]}"/><path fill="var(--b)" d="M15 21h18v4H15z"/></svg>`;
 /** A press that moves this far is a drag. */
 const DRAG = 7;
 
@@ -204,6 +205,8 @@ export class Inventory {
     const m = this.match as Match;
     const u = this.unit as Unit;
     if (a.category === 'defence') return a.species === u.bug.species.id;
+    // (a gag: while its team has a use of it)
+    if (a.category === 'gag') return (this.left(a) ?? 0) > 0;
     return a.item ? (this.left(a) ?? 0) > 0 : m.has(u, a.weapon);
   }
 
@@ -287,7 +290,7 @@ export class Inventory {
     const tabOf = (c: Category): Action[] => ACTIONS.filter((a) => a.category === c && this.has(a));
     const list = tabOf(this.tab);
     const about = list.find((a) => a.id === this.chosen);
-    const note = { special: 'only this creature has them', skill: 'they load, then play their scene', defence: `${m.works[u.team]} of ${WORKS} uses left in this match`, item: `${this.kept()} of ${m.spaces(u.team)} spaces · one a turn`, common: '' }[this.tab];
+    const note = { special: 'only this creature has them', skill: 'they load, then play their scene', defence: `${m.works[u.team]} of ${WORKS} uses left in this match`, gag: 'jokes to play on them · more from gag boxes', item: `${this.kept()} of ${m.spaces(u.team)} spaces · one a turn`, common: '' }[this.tab];
     const cells = list.map((a) => {
       const k = this.slots.indexOf(a.id);
       const n = this.left(a);

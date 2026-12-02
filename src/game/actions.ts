@@ -7,8 +7,8 @@ import { WEAPONS, type Weapon } from './weapons';
  * shows up by itself.
  */
 
-/** Every bug's; only its creature's; its scenes, which load; what it builds and where it hides; what it keeps from boxes. */
-export const CATEGORIES = ['common', 'special', 'skill', 'defence', 'item'] as const;
+/** Every bug's; only its creature's; its scenes, which load; what it builds and where it hides; jokes; what it keeps from boxes. */
+export const CATEGORIES = ['common', 'special', 'skill', 'defence', 'gag', 'item'] as const;
 export type Category = (typeof CATEGORIES)[number];
 
 /** What it is of, or works by: rules will look at these, not at names. */
@@ -74,6 +74,9 @@ const ABOUT: Readonly<Record<string, readonly [string, ...Tag[]]>> = {
   hum: ['Drones only: a loud hum pushes every bug near it (up to 7) away, unhurt. Twice a match for each drone, once a turn; the turn goes on.', 'air'],
   burrow: ['It digs along its aim and runs out through it. Three a match, once a turn; the turn goes on.', 'earth'],
   burst: ['It throws itself along its aim, far and fast, and lands softly. Twice a match; also while it gets away.', 'alive'],
+  balloon: ['Shot like a blob: the bug it hits floats up under a balloon, the wind carrying it. A blast near it, or the end of its next turn, pops it: it falls from where it is. One a match, more from gag boxes.'],
+  'pollen-puff': ['Shot like a blob: a cloud of pollen where it lands (no harm). Every bug in it sneezes in its next turn: thrown backwards, and a shot it was charging goes off as a dribble. One a match, more from gag boxes.'],
+  'decoy-box': ['Put down before the bug: a box like any other. The enemy that opens it gets a boxing glove in the face (thrown, dizzy) or a bite. Your own bugs pass it by; the turn goes on. One a match, more from gag boxes.'],
   'thermal-paste': ['Smeared where you stand: others stick in it. It conducts shocks to all in it.', 'metal', 'sticky'],
   patch: ['Heals 35% of its health.', 'heal'],
   fuse: ['The next blow hurts half; a shock not at all.', 'electric'],
@@ -86,6 +89,7 @@ const ITEM_NAMES: Partial<Record<ItemKind, string>> = { patch: 'Flux Patch', fus
 
 function categoryOf(w: Weapon): Category {
   if (w.kind === 'trap') return 'item';
+  if (w.kind === 'balloon' || w.kind === 'pollen' || w.kind === 'decoy') return 'gag';
   if (w.cls) return 'skill';
   if (w.kind === 'burst' || w.kind === 'burrow') return 'skill';
   if (w.start !== undefined) return 'defence';

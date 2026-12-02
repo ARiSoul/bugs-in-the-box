@@ -236,8 +236,8 @@ export class Hud {
   }
 
   /** A bug opened a box. */
-  found(match: Match, unit: number, kind: ItemKind, look: { color: string; name: string; path: string }, kept: boolean): void {
-    this.tell(`<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="${look.path}"/></svg><b>${look.name}</b><span>${match.units[unit].name}: ${kept ? 'kept for later' : WHAT[kind]}</span>`, look.color);
+  found(match: Match, unit: number, kind: ItemKind, look: { color: string; name: string; path: string }, kept: boolean, what?: string): void {
+    this.tell(`<svg viewBox="0 0 48 48" aria-hidden="true"><path fill="currentColor" fill-rule="evenodd" d="${look.path}"/></svg><b>${look.name}</b><span>${match.units[unit].name}: ${kept ? 'kept for later' : what ?? WHAT[kind]}</span>`, look.color);
   }
 
   /** `windAngle`: screen angle of the wind in radians (0 = right, positive = clockwise). */

@@ -626,6 +626,8 @@ const GAG_UP = [4.5, 7, 10];
 const GAG_STEADY = [6.5, 8.5, 11];
 /** The next gag view starts at once, not by a glide (the moment would be gone before it got there). */
 let gagCut = false;
+/** Whether a gag had the view in the last frame. */
+let gagWas = false;
 /** Whether a gag has the view now. */
 function gagViewed(): boolean {
   return gagUnit >= 0 && lastFrame < gagUntil && match.units[gagUnit]?.bug.alive === true && !inScene() && !rollViewed() && match.phase !== 'over';
@@ -1127,10 +1129,12 @@ function handleEvents(events: readonly MatchEvent[]): void {
     switch (e.type) {
       case 'open': {
         const look = ITEM_LOOKS[e.kind];
-        const what = e.kept ? `${look.name} kept` : e.kind === 'patch' ? `+${e.gain}` : look.name;
+        // (a gag box: which joke it gave, and where to find it)
+        const gag = e.kind === 'gag' ? WEAPONS[e.gain] : undefined;
+        const what = e.kept ? `${look.name} kept` : e.kind === 'patch' ? `+${e.gain}` : gag ? `${gag.name}!` : look.name;
         // (a decoy's word comes when what is in it comes out)
         if (e.kind !== 'decoy') texts.spawn(what, parseInt(look.color.slice(1), 16), at.set(e.x, e.y + 2.2, e.z), 1.5, 1);
-        hud.found(match, e.unit, e.kind, look, e.kept);
+        hud.found(match, e.unit, e.kind, look, e.kept, gag ? `a ${gag.name} · inventory (I), Gags` : undefined);
         if (e.kind === 'dud') break;
         // (a decoy: the glove at whoever opened it, or a cockroach's bite)
         if (e.kind === 'decoy') {
@@ -3238,7 +3242,15 @@ function frame(now: number): void {
       stage.controls.target.copy(bugViews[match.active].view.root.position);
       follow.chase(terrain, bugViews[match.active].view.root.position, b.fx, b.fz, 0.7);
     }
-    if (tracking && !swinging && !brooding && !held && !knitting && !rollViewed() && !gagViewed()) follow.update(target, dt);
+    // (a gag's view over while the turn's glide was on: the glide starts again from where the view is now, not from the
+    // last bug, which it would go back to first)
+    const gagNow = gagViewed();
+    if (gagWas && !gagNow && tracking && follow.gliding && match.activeUnit.bug.alive) {
+      const b = match.activeUnit.bug;
+      follow.chase(terrain, target, b.fx, b.fz, 0.7);
+    }
+    gagWas = gagNow;
+    if (tracking && !swinging && !brooding && !held && !knitting && !rollViewed() && !gagNow) follow.update(target, dt);
     else if (tracking && held && !swinging && !brooding) {
       const c = stage.camera.position;
       // (and lifts as it holds, as high as what lies between it and the bug the view goes to next (4 to 8), so the way on starts from above it)

@@ -1,11 +1,13 @@
 import type { Match } from '../game/match';
+import { SIDES } from '../game/sides';
 import { BUILT, COLLIDER, MATERIAL_RGB } from '../terrain/materials';
 import type { Terrain } from '../terrain/Terrain';
 
 /** Cells of the grid to a pixel of the map; seconds between two redraws of the ground after it changed. */
 const STEP = 2;
 const AGAIN = 0.5;
-const TEAMS = ['#ff5a45', '#5fb4ff', '#ffb547', '#8bd450'];
+/** Each team's dot: its side's own colour (the order of `SIDES`). */
+const TEAMS = SIDES.map((s) => s.css);
 
 /**
  * A small map from above, turned with the view: the ground by its height, the bugs by team, the boxes, where the camera
