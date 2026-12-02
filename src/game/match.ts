@@ -1,5 +1,5 @@
 import { createRng } from '../terrain/noise';
-import { Bug, DT, IDLE, KILL_Y, TICK_RATE, type BugInput, type Physics } from './bug';
+import { Bug, BUOY_HEIGHT, DT, IDLE, KILL_Y, TICK_RATE, type BugInput, type Physics } from './bug';
 import { abilityAt, AGAIN_POOL, CHARGE_POOL, costFor, SKILL_FULL, usesPool, WORKS_POOL } from './abilities';
 import { Effects, pay, Resources, Triggers, type AbilityDef, type MatchTriggers, type SettingsSet } from './engine';
 import { passiveSetting, physicsOf, RULE, speciesSetting, TUNING, tunedWeapons } from './tuning';
@@ -284,6 +284,8 @@ export type MatchEvent =
   | { type: 'hum'; unit: number; x: number; y: number; z: number; reach: number; hit: number[] }
   /** Venom took this much from a unit as its turn started. */
   | { type: 'venom'; unit: number; amount: number }
+  /** A balloon tied to a bug (`on`; `unit` -1: it missed), or popped (not `on`), where it was. */
+  | { type: 'balloon'; unit: number; on: boolean; x: number; y: number; z: number }
   /** A bug left dizzy by a hard blow (`on`), and when it has its head back (not `on`). */
   | { type: 'dizzy'; unit: number; on: boolean }
   /** A scent is gone: its blow was struck, or its time ran out. */
@@ -654,6 +656,11 @@ const LING_SPEED = 12;
 const LING_STUCK = 30;
 /** Ticks a spiderling with nobody to run to scatters before it is gone. */
 const LING_SCATTER = 48;
+/** A balloon over a bug's head: how high over it, how big (what pops it reaches it from this much further). */
+export const BALLOON_UP = 2.4;
+const BALLOON_SIZE = 1;
+/** How much of the wind carries a bug under a balloon. */
+const BALLOON_WIND = 0.35;
 const crawlN = new Float64Array(3);
 /** A Silk Swing's thread holds only this much above the spider, at least. */
 export const SWING_RISE = 4;
@@ -781,6 +788,8 @@ export class Match {
   private nextWireId = 0;
   /** Units a hunter's venom is in: for how many more of their turns, and whose. */
   readonly venoms: { unit: number; team: number; turns: number }[] = [];
+  /** Bugs tied to a balloon (the value: unused, 1). */
+  readonly balloons = new Map<number, number>();
   /** Bugs a hard blow left dizzy: 0, for their next turn; more, the ticks of their turn they still turn left for right. */
   readonly dizzy = new Map<number, number>();
   /** A hunter in its leap (null: none). */
@@ -1167,11 +1176,17 @@ export class Match {
       if (this.burrowing?.unit === u && this.carryThrough(this.burrowing)) continue;
       // (down in a tunnel or its mouth, a bug is drawn gently to its middle: the bore is narrow)
       this.guide(b);
+      // (under a balloon, the wind carries it; it pops if its bug is gone)
+      if (b.buoyant) {
+        b.vx += this.windX * BALLOON_WIND * DT;
+        b.vz += this.windZ * BALLOON_WIND * DT;
+      }
       b.step(this.field, u === unit ? move : IDLE);
+      if (!b.alive && this.balloons.has(u.id)) this.pop(u);
       if (b.justLanded && this.soft.delete(u.id)) {
         // (it meant to)
         b.floating = 0;
-      } else if (b.justLanded && b.lastImpact > this.tuning.get(RULE.fallSafe) && !this.passive(u.team, 'light-feet')) this.damage(u, Math.round((b.lastImpact - this.tuning.get(RULE.fallSafe)) * this.tuning.get(RULE.fallDamage) * (hasPerk(u.cls, 'soft-landing') ? this.tuning.get(RULE.softLanding) : 1)));
+      } else if (b.justLanded && !b.buoyant && b.lastImpact > this.tuning.get(RULE.fallSafe) && !this.passive(u.team, 'light-feet')) this.damage(u, Math.round((b.lastImpact - this.tuning.get(RULE.fallSafe)) * this.tuning.get(RULE.fallDamage) * (hasPerk(u.cls, 'soft-landing') ? this.tuning.get(RULE.softLanding) : 1)));
       if (!b.alive && !u.dead) this.announceDeath(u);
       // (its hold is gone: so is its shelter)
       else if (u.cover && !b.grounded && b.airTicks > 6) this.bare(u, true);
@@ -1194,6 +1209,7 @@ export class Match {
       if (r === 'fly') continue;
       if (r === 'explode') {
         if (p.weapon.kind === 'arrow') this.arrowHit(p);
+        else if (p.weapon.kind === 'balloon') this.tieBalloon(p);
         else if (p.weapon.kind === 'web') this.castWeb(p.x, p.y, p.z, p.weapon, p.owner);
         else if (p.weapon.kind === 'sac') this.burstSac(p.x, p.y, p.z, p.weapon);
         else this.explode(p.x, p.y, p.z, p.weapon);
@@ -1642,6 +1658,34 @@ export class Match {
   }
 
   /** A dart ends: a bug it hits is hurt, the faster the more, and held by the web it bursts into. */
+  /** A balloon shot lands: on a bug, a balloon is tied to it, and up it goes. */
+  private tieBalloon(p: Projectile): void {
+    const b = p.touched(this.bugs);
+    const u = b ? this.units[this.bugs.indexOf(b)] : null;
+    this.lingerTicks = LINGER_TICKS;
+    if (!u || this.balloons.has(u.id) || u.cover) {
+      this.events.push({ type: 'balloon', unit: -1, on: true, x: p.x, y: p.y, z: p.z });
+      return;
+    }
+    this.balloons.set(u.id, 1);
+    u.bug.buoyant = true;
+    u.bug.buoyTop = u.bug.y + BUOY_HEIGHT;
+    this.events.push({ type: 'balloon', unit: u.id, on: true, x: u.bug.x, y: u.bug.y, z: u.bug.z });
+  }
+
+  /** Where a bug's balloon is: over its head. */
+  balloonAt(b: Bug): [number, number, number] {
+    return [b.x, b.y + b.species.radius + BALLOON_UP, b.z];
+  }
+
+  /** Its balloon pops: it falls from where it is. */
+  private pop(u: Unit): void {
+    if (!this.balloons.delete(u.id)) return;
+    u.bug.buoyant = false;
+    const [x, y, z] = this.balloonAt(u.bug);
+    this.events.push({ type: 'balloon', unit: u.id, on: false, x, y, z });
+  }
+
   private arrowHit(p: Projectile): void {
     const speed = Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz);
     const l = speed > 1e-6 ? speed : 1;
@@ -3409,6 +3453,8 @@ export class Match {
   }
 
   private startSettle(): void {
+    // (a bug under a balloon, its own turn over: the balloon pops now, so its fall is seen before the next turn)
+    if (this.balloons.has(this.units[this.active].id)) this.pop(this.units[this.active]);
     this.phase = 'settle';
     this.settleTicks = 0;
     this.stillTicks = 0;
@@ -3446,6 +3492,8 @@ export class Match {
   }
 
   private endTurn(): void {
+    // (a bug under a balloon, its own turn over: the balloon pops)
+    if (this.balloons.has(this.units[this.active].id)) this.pop(this.units[this.active]);
     // (what is left of a dizzy turn goes with it)
     const was = this.units[this.active];
     if ((this.dizzy.get(was.id) ?? 0) > 0) {
@@ -4288,6 +4336,13 @@ export class Match {
     for (const it of this.items.near(x, y, z, w.blastRadius + BOX)) {
       this.items.remove(it);
       this.events.push({ type: 'boxGone', id: it.id, x: it.x, y: it.y, z: it.z });
+    }
+    // (a balloon near the blast pops)
+    for (const u of this.units) {
+      if (!this.balloons.has(u.id)) continue;
+      const [bx, by, bz] = this.balloonAt(u.bug);
+      const near = w.blastRadius + BALLOON_SIZE;
+      if ((bx - x) * (bx - x) + (by - y) * (by - y) + (bz - z) * (bz - z) <= near * near) this.pop(u);
     }
     for (const u of this.units) {
       const b = u.bug;

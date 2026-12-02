@@ -70,5 +70,7 @@ export const ARMS: Record<string, string> = {
   hum: '<circle fill="currentColor" cx="24" cy="24" r="6"/><circle fill="none" stroke="currentColor" stroke-width="2.6" cx="24" cy="24" r="12"/><circle fill="none" stroke="currentColor" stroke-width="2" stroke-dasharray="4 4" cx="24" cy="24" r="19"/>',
   burst: '<path fill="currentColor" d="M30 14a9 9 0 1 1 0 18 9 9 0 1 1 0-18zM41 9l5-4-1 7zM42 34l5 4-7 1z"/><path fill="none" stroke="currentColor" stroke-width="3.2" stroke-linecap="round" d="M3 17h14M6 23h11M2 29h15M9 35h9"/>',
   // a web
+  // a balloon on its string, a knot under it
+  balloon: '<path d="M24 4c8 0 13 6 13 13 0 8-7 14-13 16-6-2-13-8-13-16 0-7 5-13 13-13z" fill="currentColor"/><path d="m22 33 2 3 2-3z" fill="currentColor"/><path d="M24 36c-3 3 3 5 0 8" fill="none" stroke="currentColor" stroke-width="2"/><path d="M18 11c1-2 3-3 5-3" fill="none" stroke="#fff" stroke-width="2" opacity=".6"/>',
   'web-shot': '<path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 4v40M4 24h40M10 10l28 28M38 10 10 38"/><path fill="none" stroke="currentColor" stroke-width="2.600" d="M24 12 33 15 36 24 33 33 24 36 15 33 12 24 15 15z"/><circle cx="24" cy="24" r="4.500" fill="currentColor"/>',
 };

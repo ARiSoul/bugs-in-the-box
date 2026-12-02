@@ -62,6 +62,8 @@ const normal = new Float64Array(3);
 const WALKS = 4;
 /** How long a tried shot flies at most; how long it walks at most (ticks, in three steps). */
 const FLIGHT = 260;
+/** What a balloon on an enemy is worth (it hurts only as it falls). */
+const BALLOON_WORTH = 14;
 /** An egg sac bowled: the turns either way it tries (radians), and how much harder than just enough. */
 const ROLLS: readonly (readonly [number, number])[] = [[0, 1.15], [0, 1.5], [0.06, 1.3], [-0.06, 1.3], [0.12, 1.4], [-0.12, 1.4], [0, 2]];
 /** ...and a rolled egg sac (it rolls a while). */
@@ -328,6 +330,11 @@ export class Brain {
         for (const e of enemies) for (let k = 0; k < ROLLS.length; k++) this.queue.push(() => this.tryRoll(match, u, bugs, w, index, e, k));
       } else if (w.kind === 'swing') {
         for (const e of enemies) for (const yaw of SWING_YAWS) this.queue.push(() => this.trySwing(match, u, w, index, e, yaw));
+      } else if (w.kind === 'balloon') {
+        // (a balloon: the nearest enemy only, a few ways: it is a joke, not worth long thought)
+        const e = enemies[0];
+        const n = Math.max(1, this.skill.arcs >> 1);
+        if (e) for (let k = 0; k < n; k++) this.queue.push(() => this.tryArc(match, u, u.bug, bugs, w, index, e, k / n, this.plans));
       } else {
         for (const e of enemies) for (let k = 0; k < this.skill.arcs; k++) this.queue.push(() => this.tryArc(match, u, u.bug, bugs, w, index, e, k / this.skill.arcs, this.plans));
       }
@@ -452,6 +459,13 @@ export class Brain {
         return this.harmScore(u, v, Math.round(w.damage * Math.min(1, Math.sqrt(p.vx * p.vx + p.vy * p.vy + p.vz * p.vz) / w.maxSpeed)));
       }
       if (w.kind === 'sac') return this.broodScore(match, u, w, p.x, p.y, p.z);
+      // (a balloon on an enemy: up it goes, and falls when it pops; worth less than a good blow)
+      if (w.kind === 'balloon') {
+        const hit = p.touched(bugs);
+        const v = hit ? match.units.find((q) => q.bug === hit) : undefined;
+        if (!v || v.team === u.team || match.balloons.has(v.id) || v.cover) return -1;
+        return BALLOON_WORTH;
+      }
       if (w.kind === 'web') {
         // (held for some turns: worth a little)
         let s = 0;

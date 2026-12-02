@@ -52,6 +52,13 @@ export const PHYSICS: Readonly<Physics> = Object.freeze({
 export const GRAVITY = PHYSICS.gravity;
 /** How much of the gravity a bursting bug feels. */
 const FLOAT_GRAVITY = 0.15;
+/** Tied to a balloon: how fast it rises (units/s), how quickly it gets to that speed, how far it rises, how it drags. */
+export const BUOY_RISE = 1.6;
+const BUOY_GRIP = 0.06;
+export const BUOY_HEIGHT = 9;
+const BUOY_DRAG = 0.97;
+/** Under a balloon, slower than this (units/s) it hangs there: the turn may go on. */
+const BUOY_STILL = 2.5;
 export const MAX_FALL_SPEED = PHYSICS.maxFall;
 /** A contact whose normal has at least this Y component is ground; below it is wall (~50°). */
 export const WALKABLE_NY = 0.64;
@@ -173,6 +180,9 @@ export class Bug {
   flying = false;
   /** Ticks left of a burst: it hardly falls. */
   floating = 0;
+  /** Tied to a balloon: it floats up, to `buoyTop` at most (see Match.balloons). */
+  buoyant = false;
+  buoyTop = 0;
   breath = 0;
   /** It has stood somewhere (there is a place for a thread to hang from). */
   private stood = false;
@@ -268,6 +278,8 @@ export class Bug {
     this.leap = o.leap;
     this.flying = o.flying;
     this.floating = o.floating;
+    this.buoyant = o.buoyant;
+    this.buoyTop = o.buoyTop;
     this.breath = o.breath;
     this.hung = o.hung;
     this.airTicks = o.airTicks;
@@ -305,6 +317,12 @@ export class Bug {
     const n0x = this.nx;
     const n0y = this.ny;
     const n0z = this.nz;
+    // (a balloon lifts it off what it stands on)
+    if (this.buoyant && this.grounded) {
+      this.grounded = false;
+      this.vx = this.vz = 0;
+      this.vy = Math.max(this.vy, BUOY_RISE * 0.6);
+    }
     if (this.grounded && input.jump) {
       if (this.ny >= WALKABLE_NY) {
         this.vx = this.fx * this.stats.get('jumpForward');
@@ -325,6 +343,14 @@ export class Bug {
       this.vy = this.hy * v;
       this.vz = this.hz * v;
       stick = true;
+    } else if (this.buoyant) {
+      // (under its balloon: up to its height, then it hangs there, the air holding it back)
+      const rise = this.y < this.buoyTop && this.y < field.H - 3 ? BUOY_RISE : 0;
+      this.vy += (rise - this.vy) * BUOY_GRIP;
+      this.vx *= BUOY_DRAG;
+      this.vz *= BUOY_DRAG;
+      this.flying = false;
+      this.thread = false;
     } else {
       if (input.jump && this.breath > 0) this.flying = !this.flying;
       if (input.jump && sp.silk && this.stood) this.thread = !this.thread;
@@ -643,6 +669,8 @@ export class Bug {
 
   /** True when standing still on the ground (or dead): nothing left to simulate for this bug. */
   get settled(): boolean {
+    // (under a balloon: once it hangs there, drifting slowly at most)
+    if (this.buoyant) return !this.alive || this.vx * this.vx + this.vy * this.vy + this.vz * this.vz < BUOY_STILL * BUOY_STILL;
     return !this.alive || (this.grounded && this.vx === 0 && this.vy === 0 && this.vz === 0);
   }
 

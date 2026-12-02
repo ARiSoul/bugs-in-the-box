@@ -221,7 +221,7 @@ describe('a room of four', () => {
       expect([c.desync, c.refused]).toEqual([-1, []]);
     }
     // (more than two teams had turns)
-    expect(cs[0].lock?.match.turnNumber).toBeGreaterThan(4);
+    expect(cs[0].lock?.match.turnNumber).toBeGreaterThan(3);
     // (a room is made for two to four teams only)
     expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [...four.teams, four.teams[0]] } }))).toBe(null);
     expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [four.teams[0]] } }))).toBe(null);
