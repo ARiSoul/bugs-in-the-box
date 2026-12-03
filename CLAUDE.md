@@ -82,7 +82,7 @@ src/
   sim/                a whole match: MatchRecord (setup + inputs where they change + checkpoints), Recorder, replay without a screen, digests; pure (game + terrain, no DOM), the same in a browser, Node or a server
   bench/              benchmark shared between the in-browser button and scripts/bench.ts
   main.ts             glue: wires terrain, render, input and UI
-server/               the room server (Node + ws): Lobby and Room (two seats, the match simulated here too, turn order and checkpoints checked, seats come back with a token); `npm run server`
+server/               the room server (Node + ws): Rooms, Room and MatchRun (a seat a team, the match simulated here too, turn order and checkpoints checked, seats come back with a token); `npm run server`
 tests/                Vitest + helpers (meshIntegrity, worlds, replay); golden/replays.json (whole matches, tick for tick); architecture.test.ts (layer borders)
 scripts/bench.ts      Node benchmark; scripts/balance.ts: the computer plays itself, species and weapons compared (`npm run balance`); scripts/crosscheck.ts: matches recorded in Node played in a headless Chrome and back, bit for bit (`npm run crosscheck -- [port]`, dev server running)
 docs/                 ARCHITECTURE.md, ROADMAP.md, IDEAS.md
