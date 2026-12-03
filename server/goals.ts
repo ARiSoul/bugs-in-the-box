@@ -189,6 +189,12 @@ export interface GoalView {
   readonly slot?: number;
 }
 
+/** An open goal, and how far a player already is with it. */
+export interface Ahead {
+  readonly goal: Goal;
+  readonly value: number;
+}
+
 /** A seat's part of a match, as goals read it. */
 export interface Played {
   readonly species: string;
@@ -316,6 +322,23 @@ export class Goals {
       return next ? [next] : [];
     });
     return [...this.slots(user, 'daily', now), ...this.slots(user, 'weekly', now), ...quests, ...ACHIEVEMENTS].filter((q) => this.store.goalProgress(user, keyOf(q, now)).done === null);
+  }
+
+  /**
+   * A player's open goals a match may finish while it is played, each with how far it already is (not those that count
+   * matches or wins: a match gives those at its end). Read once, as the match starts.
+   */
+  ahead(user: number, now: number): Ahead[] {
+    return this.open(user, now)
+      .filter((q) => q.count !== 'matches' && q.count !== 'wins')
+      .map((q) => ({ goal: q, value: this.store.goalProgress(user, keyOf(q, now)).value }));
+  }
+
+  /** Which of those the match so far finishes (kept only when the player plays it to the end), as the player sees them. */
+  reached(ahead: readonly Ahead[], p: Played): GoalView[] {
+    const out: GoalView[] = [];
+    for (const a of ahead) if (a.value + countOf(a.goal, p) >= a.goal.need) out.push(this.view(a.goal, a.goal.need, true));
+    return out;
   }
 
   /**

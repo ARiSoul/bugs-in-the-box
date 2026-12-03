@@ -67,6 +67,8 @@ export type ToClient =
   | { readonly t: 'desync'; readonly tick: number; readonly seat: number }
   /** The match ended and the server kept it (`id`): where each seat finished, and its ratings before and after (a ranked one). */
   | { readonly t: 'result'; readonly id: number; readonly ranked: boolean; readonly players: readonly { readonly seat: number; readonly place: number; readonly xp: number; readonly ratings: Readonly<Record<string, { before: number; after: number }>> }[]; readonly goals?: readonly GoalMoved[] }
+  /** One of this seat's goals the match has just finished (it is kept if the match is played to the end). */
+  | { readonly t: 'goal'; readonly goal: GoalMoved }
   /** The server plays `seat` itself (`on`), its player gone or holding the match too long; or no longer. */
   | { readonly t: 'standIn'; readonly seat: number; readonly on: boolean }
   /** What was sent was not taken (not its turn, a tick out of order...). */

@@ -6,6 +6,7 @@ import { Lockstep } from '../src/net/lockstep';
 import type { InputChange } from '../src/sim/record';
 import type { MatchEvent } from '../src/game/match';
 import type { Results } from './results';
+import type { Ahead } from './goals';
 import { WEAPONS } from '../src/game/weapons';
 import type { User } from './store';
 import { CODE_CHARS, PROTOCOL, readToServer, type Inputs, type ToClient, type ToServer } from '../src/net/protocol';
@@ -85,6 +86,9 @@ export class Room {
   private readonly decoyOf = new Map<number, number>();
   /** The team whose turn the last tick was (a blow in a tick is its). */
   private lastActive = 0;
+  /** Each seat's open goals as the match started (an account's), and the ones it was told the match finished. */
+  private ahead: (Ahead[] | null)[] = [];
+  private readonly goalsTold = new Map<number, Set<string>>();
   private startedAt = 0;
   private ended = false;
   /** Why the room could not start (a setup that makes no match); '': it could. The lobby closes such a room. */
@@ -221,6 +225,8 @@ export class Room {
       if (q?.computer) this.stand.set(i, new Brain(SKILLS.find((k) => k.id === q.computer) ?? SKILLS[1], 7919 + i));
     });
     this.startedAt = this.clock();
+    const goals = this.results?.goals;
+    this.ahead = this.seats.map((q) => (goals && q?.user ? goals.ahead(q.user.id, this.startedAt) : null));
     for (const s of this.seats) s?.peer?.send(this.startMessage());
   }
 
@@ -267,10 +273,35 @@ export class Room {
     }
     for (let t = 0; t < this.outAt.length; t++) if (this.outAt[t] < 0 && m.teamAlive(t) === 0) this.outAt[t] = l.tick;
     this.lastActive = m.activeUnit.team;
+    if (events.length > 0) this.tellGoals();
     if (m.phase === 'over' && !this.ended) {
       this.ended = true;
       this.finish();
     }
+  }
+
+  /** A seat's part of the match so far, as it is kept and as goals read it. */
+  private statsOf(i: number): Record<string, number> {
+    const m = (this.lock as Lockstep).match;
+    return { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i], ...this.counts[i] };
+  }
+
+  /** Each seat told, once, of a goal of theirs the match has just finished (none for a seat whose player is not there). */
+  private tellGoals(): void {
+    const goals = this.results?.goals;
+    if (!goals) return;
+    this.ahead.forEach((ahead, i) => {
+      const peer = this.seats[i]?.peer;
+      if (!ahead || ahead.length === 0 || !peer) return;
+      const played = { species: this.setup.teams[i].species, scenario: this.setup.scenario, ranked: this.ranked, won: false, stats: this.statsOf(i) };
+      let told = this.goalsTold.get(i);
+      for (const q of goals.reached(ahead, played)) {
+        if (told?.has(q.id)) continue;
+        if (!told) this.goalsTold.set(i, (told = new Set()));
+        told.add(q.id);
+        peer.send({ t: 'goal', goal: q });
+      }
+    });
   }
 
   /**
@@ -288,7 +319,6 @@ export class Room {
     const r = this.results;
     if (!r) return;
     const l = this.lock as Lockstep;
-    const m = l.match;
     const places = this.places();
     const { id, players, xp, goals } = r.finish({
       code: this.code,
@@ -306,7 +336,7 @@ export class Room {
         place: places[i],
         left: this.left(i),
         boons: (this.setup.teams[i].growth?.boons?.length ?? 0) > 0,
-        stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i], ...this.counts[i] },
+        stats: this.statsOf(i),
       })),
     });
     const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p, i) => ({ seat: p.seat, place: p.place, xp: xp[i], ratings: p.ratings })) };

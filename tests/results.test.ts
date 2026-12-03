@@ -276,6 +276,28 @@ describe('what a room counts for the goals', () => {
     expect(room.counts[0]).toMatchObject({ balloons: 1, sneezes: 1, gotchas: 1, builds: 1, specials: 1 });
     expect(room.counts[1]).toMatchObject({ balloons: 0, sneezes: 0, gotchas: 0 });
   });
+
+  it('a goal the match finishes is told to its player at once, once; it is kept only at the end', () => {
+    const { store, users, sessions, results } = accounts('Ana');
+    store.setGoalProgress(users[0].id, 'a-balloonist', 24, null);
+    const lobby = new Lobby(results);
+    const a = new Client(lobby);
+    const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
+    a.read();
+    const room = lobby.rooms.get(a.code) as unknown as { watch(e: unknown[]): void; lastActive: number; lock: Lockstep };
+    const theirs = room.lock.match.units.find((u) => u.team === 1)?.id ?? 1;
+    const goals = (): string[] => a.read().flatMap((m) => (m.t === 'goal' ? [m.goal.id] : []));
+    room.lastActive = 0;
+    room.watch([{ type: 'fire', unit: 0, weapon: 'solder-blob' }]);
+    expect(goals()).toEqual([]);
+    room.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
+    expect(goals()).toEqual(['a-balloonist']);
+    room.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
+    expect(goals()).toEqual([]);
+    // (not kept yet: the match is not over)
+    expect(store.goalProgress(users[0].id, 'a-balloonist')).toMatchObject({ value: 24, done: null });
+  });
 });
 
 describe('the rankings API', () => {

@@ -80,6 +80,7 @@ import { GoalsPage } from './ui/goalsPage';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
+import { GoalToasts } from './ui/goalToast';
 import { Lockstep } from './net/lockstep';
 import { isCode, type HoldWhy, type Inputs } from './net/protocol';
 import { OnlineBox, OnlineStatus, waitingBox } from './ui/online';
@@ -2873,8 +2874,9 @@ let prevTurns = 0;
 
 // ---- online, while a match is played: what comes in, what goes out, and the line that says how it stands ----
 const onlineStatus = new OnlineStatus();
+const goalToasts = new GoalToasts();
 if (online) {
-  document.getElementById('hud')?.append(onlineStatus.root);
+  document.getElementById('hud')?.append(onlineStatus.root, goalToasts.root);
   online.client.on((m) => {
     const o = online;
     if (!o) return;
@@ -2903,6 +2905,8 @@ Goals: ${goals.map((q) => (q.done ? `✓ ${q.text}${q.reward ? ` (${q.reward.tex
         ending.rated(resultLine);
       }
     }
+    // (a goal of this player's the match has just finished: said at once)
+    else if (m.t === 'goal') goalToasts.show(m.goal);
     else if (m.t === 'refused') console.warn(`the room refused: ${m.why}`);
   });
   online.client.onLost = () => {
@@ -3973,6 +3977,8 @@ const debugApi = {
   match: () => match,
   /** Online: the room, the seat, the lockstep (its checkpoints). */
   online: () => online,
+  /** The player's account on the room server (to sign in from a script). */
+  account,
   newMatch,
   views: () => views,
   /** The bugs as they are drawn (their views). */
