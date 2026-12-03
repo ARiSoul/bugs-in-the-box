@@ -19,6 +19,8 @@ import type { Growth } from '../src/game/progress';
  */
 export const GONE_MS = 10_000;
 export const STALL_MS = 12_000;
+/** A seat whose map is still loading is not counted silent, for this long at most from when it sat or the match began. */
+export const LOAD_MS = 90_000;
 /** The server plays at most this many ticks at a go, and sends them in batches of this many. */
 const SERVE_MOST = 30;
 /** One that holds too long is told so once. */
@@ -77,6 +79,9 @@ export class Room {
   private lastActive = 0;
   private startedAt = 0;
   private ended = false;
+  /** Seats whose match is made (they said so), and since when each has been loading. */
+  private readonly ready = new Set<number>();
+  private readonly loading = new Map<number, number>();
 
   constructor(
     readonly code: string,
@@ -119,6 +124,9 @@ export class Room {
     const s = this.seats[seat] as Seat;
     s.peer = peer;
     if (name && !s.user) s.name = name;
+    // (it loads its match again: not counted silent till it is made, or too long)
+    this.ready.delete(seat);
+    this.loading.set(seat, this.clock());
     // (back: what the server played for it is sent first, and it plays on from there)
     if (this.stand.has(seat)) {
       this.flush();
@@ -159,6 +167,10 @@ export class Room {
       this.others(seat, { t: 'held', seat, why: m.why, left: m.left });
     }
     else if (m.t === 'leave') this.gone(peer as Peer);
+    else if (m.t === 'ready') {
+      this.ready.add(seat);
+      if (this.lock?.source === seat) this.lastTick = this.clock();
+    }
   }
 
   private start(): void {
@@ -298,6 +310,8 @@ export class Room {
     if (this.stand.has(s)) return this.serve(now);
     // (holding the match, within what it may: the clock waits; spent, it runs)
     if (this.spend(now)) this.lastTick = now;
+    // (its map still loading, not too long: the clock waits too; also before its page is back, as its maker's is while it goes to the room)
+    if (!this.ready.has(s) && now - (this.loading.get(s) ?? now) < LOAD_MS) this.lastTick = now;
     const seat = this.seats[s];
     const quiet = now - this.lastTick;
     if (quiet > (seat?.peer ? STALL_MS : GONE_MS)) {

@@ -50,11 +50,11 @@ for (const sig of ['SIGINT', 'SIGTERM'] as const)
 await sleep(2500);
 const url = `ws://localhost:${SERVER_PORT}`;
 
-type State = { tick: number; turn: number; phase: string; desync: number; here: boolean[]; error: string };
+type State = { tick: number; turn: number; phase: string; desync: number; here: boolean[]; error: string; stood: string };
 const look = async (p: Page | null): Promise<State | null> => {
   if (!p) return null;
   // (a page that does not answer in 5 s: none)
-  const r = await Promise.race([sleep(5000).then(() => null), p.run(`JSON.stringify((()=>{try{const o=__debug.online(),m=__debug.match();return {tick:o&&o.lock?o.lock.tick:-1,turn:m.turnNumber,phase:m.phase,desync:o?o.desync:-1,here:o?o.here:[],error:''}}catch(e){return {tick:-1,turn:-1,phase:'',desync:-1,here:[],error:String(e)}}})())`)]);
+  const r = await Promise.race([sleep(5000).then(() => null), p.run(`JSON.stringify((()=>{try{const o=__debug.online(),m=__debug.match();return {tick:o&&o.lock?o.lock.tick:-1,turn:m.turnNumber,phase:m.phase,desync:o?o.desync:-1,here:o?o.here:[],error:'',stood:o?o.standIn.map((x,i)=>x?i:-1).filter(i=>i>=0).join(','):''}}catch(e){return {tick:-1,turn:-1,phase:'',desync:-1,here:[],error:String(e)}}})())`)]);
   return typeof r === 'string' ? (JSON.parse(r) as State) : null;
 };
 
@@ -115,7 +115,7 @@ for (const sc of SCENARIOS) {
     }
     states = await Promise.all(pages.map((p) => look(p).catch(() => null)));
     const now = Date.now();
-    if (process.env.VERBOSE) console.log(`  ${Math.round((now - t0) / 1000)} s · ${states.map((st) => (st ? `${st.turn}/${st.tick}/${st.phase}` : '-')).join(' · ')}`);
+    if (process.env.VERBOSE) console.log(`  ${Math.round((now - t0) / 1000)} s · ${states.map((st) => (st ? `${st.turn}/${st.tick}/${st.phase}${st.stood ? ` stood:${st.stood}` : ''}` : '-')).join(' · ')}`);
     states.forEach((st, i) => {
       if (st && st.tick > last[i].tick) last[i] = { tick: st.tick, at: now };
     });

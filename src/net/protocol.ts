@@ -30,7 +30,9 @@ export type ToServer =
   | { readonly t: 'check'; readonly tick: number; readonly digest: string }
   /** On its own turn, this client holds the match (reading, or paused), with so many seconds of it left; null: no more. */
   | Hold
-  | { readonly t: 'leave' };
+  | { readonly t: 'leave' }
+  /** This seat's match is made (its map loaded): the clock may count it now. */
+  | { readonly t: 'ready' };
 
 /** Why a player holds the match on its own turn. */
 export type HoldWhy = 'reading' | 'paused';
@@ -107,6 +109,8 @@ export function readToServer(raw: string): ToServer | null {
       return m.why === null || m.why === 'reading' || m.why === 'paused' ? { t: 'hold', why: m.why, left: typeof m.left === 'number' && Number.isFinite(m.left) ? Math.max(0, Math.min(3600, m.left)) : 0 } : null;
     case 'leave':
       return { t: 'leave' };
+    case 'ready':
+      return { t: 'ready' };
     default:
       return null;
   }

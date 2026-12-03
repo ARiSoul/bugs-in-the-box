@@ -988,6 +988,8 @@ function newTeams(s: number, turns = 0): void {
     online.start = { inputs: [], known: 0 };
     online.lock = l;
     for (const b of online.early.splice(0)) if (!l.take(b)) location.reload();
+    // (this side's match is made: the room's clock may count it now)
+    online.client.send({ t: 'ready' });
   }
 
   brains = players.map((id, i) => {
@@ -2872,7 +2874,11 @@ if (online) {
       else if (!o.lock.take(m)) location.reload();
     } else if (m.t === 'held') o.held = m.why ? { why: m.why, until: performance.now() + m.left * 1000 } : null;
     else if (m.t === 'desync') o.desync = m.tick;
-    else if (m.t === 'standIn') o.standIn[m.seat] = m.on;
+    else if (m.t === 'standIn') {
+      o.standIn[m.seat] = m.on;
+      // (the server plays this side's own seat: it was taken for gone; it comes back, and plays on from where the server is)
+      if (m.on && m.seat === o.seat) location.reload();
+    }
     // (the server kept the match: where this side finished, its ratings, its experience; said on the end screen)
     else if (m.t === 'result') {
       const p = m.players.find((q) => q.seat === o.seat);

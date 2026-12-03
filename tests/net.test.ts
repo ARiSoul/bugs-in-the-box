@@ -7,7 +7,7 @@ import { PauseReserve } from '../src/ui/pause';
 import { Lockstep } from '../src/net/lockstep';
 import { isCode, PROTOCOL, readToServer, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, setUp, type MatchSetup } from '../src/sim';
-import { GONE_MS, Lobby, STALL_MS, type Peer, type Room } from '../server/room';
+import { GONE_MS, LOAD_MS, Lobby, STALL_MS, type Peer, type Room } from '../server/room';
 
 const SETUP: MatchSetup = {
   scenario: 'pc-case',
@@ -301,7 +301,8 @@ describe('the server keeps the clock', () => {
     const t0 = Date.now();
     r.clock = () => t0;
     r.pulse(t0);
-    // (the first turn is the first seat's: its player goes)
+    // (the first turn is the first seat's: its match made, its player goes)
+    a.say({ t: 'ready' });
     lobby.gone(a.peer);
     let t = clock(r, t0, GONE_MS - 500, () => b.read());
     expect(r.standsIn(0)).toBe(false);
@@ -326,6 +327,7 @@ describe('the server keeps the clock', () => {
     const t0 = Date.now();
     r.clock = () => t0;
     r.pulse(t0);
+    a.say({ t: 'ready' });
     lobby.gone(a.peer);
     let t = clock(r, t0, GONE_MS + 2000, () => {
       b.read();
@@ -357,6 +359,7 @@ describe('the server keeps the clock', () => {
     const t0 = Date.now();
     r.clock = () => t0;
     r.pulse(t0);
+    a.say({ t: 'ready' });
     // (reading: 20 s a turn, so the clock waits for it as long)
     a.say({ t: 'hold', why: 'reading', left: 20 });
     let t = clock(r, t0, 18_000);
@@ -371,6 +374,28 @@ describe('the server keeps the clock', () => {
     a.read();
     expect(a.refused.at(-1)).toBe('the computer plays this seat: come back first');
     expect(t).toBeGreaterThan(t0);
+  });
+
+  it('a seat still loading its map is not taken for silent, till it says it is ready or it takes too long', () => {
+    const { lobby, a } = room();
+    const r = lobby.rooms.get(a.code) as Room;
+    const t0 = Date.now();
+    r.clock = () => t0;
+    r.pulse(t0);
+    let t = clock(r, t0, STALL_MS * 3);
+    expect(r.standsIn(0)).toBe(false);
+    a.say({ t: 'ready' });
+    t = clock(r, t, STALL_MS + 500);
+    expect(r.standsIn(0)).toBe(true);
+    // (one that never says it is ready: after the loading's limit)
+    const other = room();
+    const r2 = other.lobby.rooms.get(other.a.code) as Room;
+    r2.clock = () => t0;
+    r2.pulse(t0);
+    clock(r2, t0, LOAD_MS - 1000);
+    expect(r2.standsIn(0)).toBe(false);
+    clock(r2, t0 + LOAD_MS - 1000, STALL_MS + 2000);
+    expect(r2.standsIn(0)).toBe(true);
   });
 
   it("the readings are the match's own settings, kept by the server too", () => {
