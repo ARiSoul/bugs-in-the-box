@@ -22,7 +22,7 @@ import { BroodLings } from './render/broodLings';
 import { BugView } from './render/BugView';
 import { BowScene } from './render/gpu/bowScene';
 import { BroodScene } from './render/gpu/broodScene';
-import { classesOf, plainClass } from './game/classes';
+import { mixedSquad, plainClass } from './game/classes';
 import { HoneyScene } from './render/gpu/honeyScene';
 import { FlockScene } from './render/gpu/flockScene';
 import { ColumnScene } from './render/gpu/columnScene';
@@ -143,12 +143,10 @@ function growthFor(side: number): Growth | undefined {
 }
 /** Each team's bugs' classes (none: the plain ones). */
 const members: (string[] | undefined)[] = [undefined, undefined, undefined, undefined];
-/** A side's classes: as picked; a computer whose squad nobody changed takes a mix of its species' classes. */
-function membersFor(side: number): string[] | undefined {
+/** A side's classes: as picked; a squad nobody changed takes a mix of its species' classes. */
+function membersFor(side: number): string[] {
   const m = members[side];
-  if (players[side] === 'human' || (m && m.length > 0)) return m;
-  const list = classesOf(picked[side].id).map((q) => q.id);
-  return Array.from({ length: rules.size }, (_, k) => list[(k + 1) % list.length]);
+  return m && m.length > 0 ? m : mixedSquad(picked[side].id, rules.size);
 }
 const teams = (): TeamSpec[] =>
   online
@@ -1961,7 +1959,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
       scenario: sc.id,
       size: mapSize(sc),
       seed: choice.seed,
-      teams: Array.from({ length: choice.teams }, (_, i) => ({ name: `${SIDES[i].name} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : undefined, names: i === 0 ? teamNames[choice.species[0].id] : undefined, color: SIDES[i].color, size: choice.size, growth: grown(i) })),
+      teams: Array.from({ length: choice.teams }, (_, i) => ({ name: `${SIDES[i].name} ${PLURAL[choice.species[i].id]}`, species: choice.species[i].id, special: choice.specials[i] || undefined, members: choice.members[i].length > 0 ? choice.members[i] : mixedSquad(choice.species[i].id, choice.size), names: i === 0 ? teamNames[choice.species[0].id] : undefined, color: SIDES[i].color, size: choice.size, growth: grown(i) })),
       rules: { turnSeconds: choice.seconds, wind: choice.wind },
       tuning: { version: tuning.version, changed: { ...tuning.changed }, hash: tuning.hash },
       fresh: true,
@@ -3758,8 +3756,6 @@ function frame(now: number): void {
     bugViews[match.active].view.nod = 0.7;
   }
   pollen.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root.position : null), (i) => bugViews[i].height);
-  balloons.update(match, now, (i) => (match.units[i]?.bug.alive ? bugViews[i].view.root.position : null));
-  dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible && !gloved.has(i) ? bugViews[i].view.root.position : null), (i) => bugViews[i].height, stage.camera.quaternion);
   // (guarded by a shield: a blue gem over it while it is)
   const wards = [...match.wards.values()];
   for (const i of wards) if (!warded.has(i)) warded.add(i, bugViews[i].view.root.position, bugViews[i].view.root.position, now);
@@ -3775,6 +3771,10 @@ function frame(now: number): void {
   if (match.gliding) buildViews.trail(bugViews[match.gliding.unit].view.root.position);
   texts.update(now);
   placeLabels();
+  // (after the labels: each bug as it is drawn now, its size far from the view and whether it is drawn at all)
+  balloons.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible ? bugViews[i].view.root : null));
+  dizzyStars.dim = brood.dark;
+  dizzyStars.update(match, now, (i) => (match.units[i]?.bug.alive && bugViews[i].view.root.visible && !gloved.has(i) ? bugViews[i].view.root : null), (i) => bugViews[i].height, stage.camera.quaternion);
   burrows.update(match, scaled);
   // (a gale's release: the lens kicks wide and eases back)
   // (the Silk Swing's wider lens where its view stands close, eased in and out)

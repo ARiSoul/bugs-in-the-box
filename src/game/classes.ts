@@ -110,6 +110,12 @@ export const plainClass = (species: string): ClassDef => {
   return q;
 };
 
+/** A squad nobody picked: its species' classes in turn, the other ones first (each bug of three a different class). */
+export function mixedSquad(species: string, size: number): string[] {
+  const list = classesOf(species).map((q) => q.id);
+  return Array.from({ length: size }, (_, k) => list[(k + 1) % list.length]);
+}
+
 /** The class `id` of `species`, or its plain one where there is none such. */
 export const classOf = (species: string, id?: string): ClassDef => CLASSES.find((q) => q.species === species && q.id === id) ?? plainClass(species);
 

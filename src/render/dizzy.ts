@@ -46,17 +46,26 @@ export class DizzyStars {
     return [this.stars, this.rims];
   }
 
-  /** `at`: where a unit is drawn (null: not drawn); `height`: how tall it is; `face`: the view's turn, so the stars face it. */
-  update(match: Match, now: number, at: (unit: number) => THREE.Vector3 | null, height: (unit: number) => number, face: THREE.Quaternion): void {
+  /** How dark a scene has made it (0..1): the stars go as it does (they would shine on their own in the dark). */
+  dim = 0;
+
+  /**
+   * `view`: a unit's view as it is drawn now (null: not drawn): the stars go with its place and its size (a bug far from
+   * the view is drawn bigger); `height`: how tall it is; `face`: the view's turn, so the stars face it.
+   */
+  update(match: Match, now: number, view: (unit: number) => THREE.Object3D | null, height: (unit: number) => number, face: THREE.Quaternion): void {
     let n = 0;
     const t = now / 1000;
+    const shown = 1 - Math.min(1, Math.max(0, this.dim * 1.5));
     // (away from the view: the outlines behind the stars)
     this.back.set(0, 0, -0.04).applyQuaternion(face);
     for (const [unit, left] of match.dizzy) {
-      const p = at(unit);
-      if (!p || n >= STARS * BUGS) continue;
+      const v = view(unit);
+      if (!v || shown <= 0.01 || n >= STARS * BUGS) continue;
+      const p = v.position;
+      const g = v.scale.y;
       const bug = match.units[unit].bug;
-      const r = bug.species.radius;
+      const r = bug.species.radius * g;
       // (its head is ahead of its middle)
       const hx = p.x + bug.fx * r * 0.7;
       const hz = p.z + bug.fz * r * 0.7;
@@ -64,9 +73,9 @@ export class DizzyStars {
       const spin = left > 0 ? Math.PI * 4 : Math.PI * 2;
       for (let i = 0; i < STARS; i++) {
         const a = t * spin + (i / STARS) * Math.PI * 2;
-        // (round its head, on a tilted ring, so they go in front of it and behind)
-        this.p.set(hx + Math.cos(a) * r * 1.1, p.y + height(unit) * 0.8 + 0.25 + 0.22 * Math.sin(a), hz + Math.sin(a) * r * 1.1);
-        const k = r * (0.88 + 0.12 * Math.sin(t * 9 + i));
+        // (a small ring over its head, tilted, so they go in front of it and behind; over it, not on it)
+        this.p.set(hx + Math.cos(a) * r * 0.8, p.y + height(unit) * 0.55 * g + 0.15 * r * Math.sin(a), hz + Math.sin(a) * r * 0.8);
+        const k = r * 0.42 * shown * (0.88 + 0.12 * Math.sin(t * 9 + i));
         this.m.compose(this.p, face, this.s.set(k, k, k));
         this.stars.setMatrixAt(n, this.m);
         this.m.compose(this.p.add(this.back), face, this.s.set(k * 1.35, k * 1.35, k * 1.35));

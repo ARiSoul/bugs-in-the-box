@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CLASSES, classesOf, classOf, plainClass } from '../src/game/classes';
+import { CLASSES, classesOf, classOf, mixedSquad, plainClass } from '../src/game/classes';
 import { Match, type TeamSpec } from '../src/game/match';
 import { computerGrowth } from '../src/game/progress';
 import { ANT, BEE, SPECIES } from '../src/game/species';
@@ -55,5 +55,17 @@ describe('Classes', () => {
     // (level 1: the Titan Lift is not played to yet: the soldier has its team's)
     const low = match({ members: ['soldier'], growth: computerGrowth('ant', 1) });
     expect(low.specialOf(low.units[0])).toBe(at(ANT_COLUMN));
+  });
+});
+
+describe('a squad nobody picked', () => {
+  it('gives each bug of three a different class, the plain one last, and goes round for more', () => {
+    for (const s of SPECIES) {
+      const list = classesOf(s.id).map((q) => q.id);
+      const three = mixedSquad(s.id, 3);
+      expect(new Set(three).size).toBe(3);
+      expect(three[2]).toBe(list[0]);
+      expect(mixedSquad(s.id, 5)).toEqual([list[1], list[2], list[0], list[1], list[2]]);
+    }
   });
 });

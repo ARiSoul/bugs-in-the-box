@@ -1,6 +1,6 @@
 import type { BugSpecies } from '../game/species';
 import { SPECIES } from '../game/species';
-import { classesOf, classSpecial, PERK_TEXT, plainClass, type ClassDef } from '../game/classes';
+import { classesOf, classSpecial, mixedSquad, PERK_TEXT, plainClass, type ClassDef } from '../game/classes';
 import { brings, type Gain, type Level } from '../game/progress';
 import { SPECIAL_AT, specialsAt, specialsOf, WEAPONS } from '../game/weapons';
 import { SCENARIOS } from '../terrain/scenarios';
@@ -394,10 +394,11 @@ export class SetupScreen {
   private squad(i: number): string[] {
     const c = this.choice;
     const own = classesOf(c.species[i].id).map((q) => q.id);
+    // (a squad nobody changed: a mix of its species' classes, as the match gives it)
+    const mix = mixedSquad(c.species[i].id, c.size);
+    if (c.members[i].length === 0) return mix;
     const out: string[] = [];
-    // (a computer's squad nobody changed: a mix of its species' classes, as the match gives it)
-    const mix = c.members[i].length === 0 && c.players[i] !== 'human';
-    for (let k = 0; k < c.size; k++) out.push(mix ? own[(k + 1) % own.length] : own.includes(c.members[i][k]) ? c.members[i][k] : own[0]);
+    for (let k = 0; k < c.size; k++) out.push(own.includes(c.members[i][k]) ? c.members[i][k] : (mix[k] ?? own[0]));
     return out;
   }
 
