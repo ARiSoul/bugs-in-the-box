@@ -1757,7 +1757,7 @@ const accountPane = new AccountPane(
   () => location.origin + location.pathname + location.search,
   (me) => {
     myName = me?.user.name ?? null;
-    accountButton.textContent = myName ?? 'Sign in';
+    onlineBox.refresh();
   },
 );
 const settingsPage = new SettingsPage(player, soundMenu, controls, {
@@ -1952,7 +1952,7 @@ const setup = new SetupScreen(choice, {
 /** Make a room with the setup as it is, or join one by its code: either way, the page goes to the room's address. */
 const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
   name: (n) => data.settings.set('name', n),
-  create: async (name, ranked) => {
+  create: async (name, ranked, listed) => {
     data.settings.set('name', name);
     const sc = scenarioById(choice.scenario);
     const grown = (i: number): MatchSetup['teams'][number]['growth'] => (choice.equal ? undefined : i === 0 ? profile.growth(choice.species[0].id) : { level: 1, passives: [], items: {} });
@@ -1969,7 +1969,7 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
     await client.open();
     // (the setup's computer teams: the server plays them, from the start; the others are seats for players)
     const computers = Array.from({ length: choice.teams }, (_, i) => (i > 0 && choice.players[i] !== 'human' ? choice.players[i] : null));
-    const { code, token } = await client.create(name, setup, data.settings.get<string>('session') ?? undefined, ranked, computers.some((c) => c !== null) ? computers : undefined);
+    const { code, token } = await client.create(name, setup, data.settings.get<string>('session') ?? undefined, ranked, computers.some((c) => c !== null) ? computers : undefined, listed);
     sessionStorage.setItem(tokenKey(code), token);
     goToRoom(code);
   },
@@ -1977,6 +1977,16 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
     data.settings.set('name', name);
     goToRoom(code);
   },
+  rooms: () => account.rooms().then((r) => (r.ok ? r.value.rooms : `The room server does not answer (${r.why}). Start it with: npm run server`)),
+  who: () =>
+    account.me().then((r) => {
+      myName = r.ok ? r.value.user.name : null;
+      return myName;
+    }),
+  words: (r) => ({ map: scenarioById(r.scenario).name, teams: r.species.map((id) => PLURAL[id] ?? id).join(' vs ') }),
+  goals: () => goalsPage.open(),
+  rankings: () => rankingsPage.open(),
+  account: () => settingsPage.open('account'),
 });
 /** The page of room `code` (the room server kept in the address, if it is not the default). */
 function goToRoom(code: string): void {
@@ -1987,41 +1997,15 @@ function goToRoom(code: string): void {
   location.href = `?${p.toString()}`;
 }
 const speciesPage = new SpeciesPage(profile, (strong) => sound.play(strong ? 'select' : 'tick'), () => setup.refresh());
-/** The account, beside the gear: its name when signed in. */
-const accountButton = document.createElement('button');
-accountButton.className = 'account-open';
-accountButton.textContent = account.signedIn ? 'Account' : 'Sign in';
-accountButton.addEventListener('click', () => {
-  settingsPage.open('account');
-  accountButton.blur();
-});
+/** Who is signed in, as the server last said (null: nobody, or not asked yet). */
 let myName: string | null = null;
 void account.me().then((r) => {
-  accountButton.textContent = r.ok ? r.value.user.name : 'Sign in';
   myName = r.ok ? r.value.user.name : null;
 });
-/** The rankings, beside the account. */
+/** The rankings and the goals (the server's): opened from the online menu. */
 const rankingsPage = new RankingsPage(account, () => accountPane.who?.user.name ?? myName);
-const rankingsButton = document.createElement('button');
-rankingsButton.className = 'account-open';
-rankingsButton.textContent = 'Rankings';
-rankingsButton.addEventListener('click', () => {
-  rankingsPage.open();
-  rankingsButton.blur();
-});
-/** The goals (the server's, for a player signed in), beside the rankings. */
 const goalsPage = new GoalsPage(account);
-const goalsButton = document.createElement('button');
-goalsButton.className = 'account-open';
-goalsButton.textContent = 'Goals';
-goalsButton.addEventListener('click', () => {
-  goalsPage.open();
-  goalsButton.blur();
-});
-const topRight = document.createElement('div');
-topRight.className = 'menu-top';
-topRight.append(goalsButton, rankingsButton, accountButton);
-setup.root.append(soundMenu.panel(), gear, topRight, speciesPage.root);
+setup.root.append(soundMenu.panel(), gear, speciesPage.root);
 // (an email's link: the Account tab, to confirm, or to set a new password; also when it comes to a page already open)
 function openByLink(): void {
   if (!cameByLink) return;

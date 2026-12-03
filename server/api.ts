@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
+import type { RoomListed } from '../src/net/protocol';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
 import { LogMailer, mailOf, type Mailer } from './mail';
@@ -90,6 +91,8 @@ export class Api {
   private readonly fetcher: typeof fetch;
   /** The server's settings (the rankings' numbers), changed by an admin. */
   readonly config: Config;
+  /** The rooms that wait for players, as the lobby lists them (set by the server; none: no list). */
+  rooms: () => readonly RoomListed[] = () => [];
   /** A player's goals (daily, weekly, quests, achievements). */
   readonly goals: Goals;
 
@@ -132,6 +135,8 @@ export class Api {
     const route = `${req.method} ${url.pathname}`;
     const who = req.socket.remoteAddress ?? '';
     if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
+    // (the rooms that wait for players and are listed: for anyone)
+    if (route === 'GET /api/rooms') return send(res, 200, { rooms: this.rooms() });
     // (what anyone may see: the rankings, a player's public page, a match)
     if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
     if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {

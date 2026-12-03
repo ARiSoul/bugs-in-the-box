@@ -211,6 +211,45 @@ describe('a ranked room', () => {
   });
 });
 
+describe('the list of rooms', () => {
+  it('a room made to be listed is in it while it waits for players; not one made without, a solo one, a full one, or one nobody is in', () => {
+    const lobby = new Lobby();
+    const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
+    const [a, b, c, d] = [new Client(lobby), new Client(lobby), new Client(lobby), new Client(lobby)];
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: ok, listed: true });
+    a.read();
+    b.say({ t: 'create', protocol: PROTOCOL, name: 'Rui', setup: ok });
+    c.say({ t: 'create', protocol: PROTOCOL, name: 'Eva', setup: ok, listed: true, computers: [null, 'normal'] });
+    expect(lobby.open()).toEqual([{ code: a.code, by: 'Ana', scenario: ok.scenario, species: ok.teams.map((t) => t.species), taken: 1, seats: 2, ranked: false, size: ok.teams[0].size, turnSeconds: ok.rules.turnSeconds ?? 0 }]);
+    // (its maker gone: not listed; back, listed again)
+    lobby.gone(a.peer);
+    expect(lobby.open()).toEqual([]);
+    const token = lobby.rooms.get(a.code)?.seats[0]?.token;
+    const a2 = new Client(lobby);
+    a2.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token });
+    expect(lobby.open().map((r) => r.code)).toEqual([a.code]);
+    // (full: the match starts, and it is listed no more)
+    d.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Zé' });
+    expect(lobby.open()).toEqual([]);
+  });
+
+  it('anyone may ask the server for it', async () => {
+    const { store } = accounts('Ana');
+    const api = new Api(store);
+    const lobby = new Lobby();
+    api.rooms = () => lobby.open();
+    const server = createServer((req, res) => void api.handles(req, res));
+    await new Promise<void>((r) => server.listen(0, r));
+    const port = (server.address() as { port: number }).port;
+    const a = new Client(lobby);
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } }, listed: true });
+    a.read();
+    const got = (await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json()) as { rooms: { code: string; by: string }[] };
+    expect(got.rooms.map((r) => [r.code, r.by])).toEqual([[a.code, 'Ana']]);
+    server.close();
+  });
+});
+
 describe('a solo room', () => {
   it('its computer seats are the server’s from the start: it plays with one player, to the end; kept, not ranked; the player’s experience given', () => {
     const { store, users, sessions, results } = accounts('Ana');

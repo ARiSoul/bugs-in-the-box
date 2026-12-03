@@ -31,6 +31,7 @@ const origins = (process.env.GAME_ORIGINS ?? '').split(',').map((o) => o.trim())
 const api = new Api(store, { discord, mailer, origins });
 /** The rooms: matches that end are kept, and the ranked ones rated. */
 const lobby = new Lobby(new Results(store, api.config));
+api.rooms = () => lobby.open();
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */
 const http = createServer((req, res) => {
   if (api.handles(req, res)) return;

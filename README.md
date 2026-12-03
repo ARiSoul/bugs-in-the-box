@@ -49,8 +49,8 @@ Set a team to **Easy**, **Normal** or **Hard**.
    ```
 
    It listens on `ws://localhost:8787` (`PORT=9000 npm run server` for another port).
-2. On the setup screen, press **Online**, type your name and press **Make a room**. The page waits for the other player and shows a four-letter code and a link.
-3. The other player opens the link, or presses **Online** and types the code.
+2. On the setup screen, press **Go Online**: the online menu. Type your name and press **Make a room**. The page waits for the other player and shows a four-letter code and a link. A room made **Open to anyone** is in the menu's list of rooms till it is full.
+3. The other player opens the link, or presses **Go Online** and types the code, or joins the room from the list. The goals, the rankings and the account are in the online menu too.
 4. To play from another computer on your network, start the game with `npm run dev:lan` and open its "Network" address there. The game looks for the room server on the same host, port 8787; another server is given in the address: `?server=ws://host:port`.
 
 The match starts when both players are in. On your turn you play; on the other's turn you watch (their hand, exact aim and previews are hidden). A player who loses the connection comes back to the same seat by reloading the page.

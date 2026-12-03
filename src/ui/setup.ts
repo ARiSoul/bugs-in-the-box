@@ -162,7 +162,7 @@ export class SetupScreen {
         this.marchers.hurry = on;
         hooks.onReady(on);
       });
-    const online = make('button', 'online', '<b>Online</b><span>a room for every team</span>');
+    const online = make('button', 'online', '<b>Go Online</b><span>rooms, goals, rankings</span>');
     online.title = 'make a room with a seat for each team (as many as the setup has), or join one with its code';
     online.addEventListener('click', () => hooks.onOnline?.());
     bar.append(this.marchers.canvas, shelf, this.place, this.rules, online, this.play);

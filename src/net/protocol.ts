@@ -22,7 +22,7 @@ export interface Inputs {
 }
 
 export type ToServer =
-  | { readonly t: 'create'; readonly protocol: number; readonly name: string; readonly setup: MatchSetup; readonly session?: string; readonly ranked?: boolean; readonly computers?: readonly (string | null)[] }
+  | { readonly t: 'create'; readonly protocol: number; readonly name: string; readonly setup: MatchSetup; readonly session?: string; readonly ranked?: boolean; readonly computers?: readonly (string | null)[]; readonly listed?: boolean }
   /** `growths`: what its player has grown with each species (the room's creator chose which it plays). */
   | { readonly t: 'join'; readonly protocol: number; readonly code: string; readonly name: string; readonly token?: string; readonly growths?: Readonly<Record<string, Growth>>; readonly names?: Readonly<Record<string, readonly string[]>>; readonly session?: string }
   | Inputs
@@ -40,6 +40,22 @@ export interface Hold {
   readonly t: 'hold';
   readonly why: HoldWhy | null;
   readonly left: number;
+}
+
+/** A room that waits for players, as the list of rooms shows it (only rooms made to be listed). */
+export interface RoomListed {
+  readonly code: string;
+  /** Who made it. */
+  readonly by: string;
+  readonly scenario: string;
+  /** Each team's creature, in seat order. */
+  readonly species: readonly string[];
+  /** Seats for players: how many are taken, how many there are (the computer's seats are not counted). */
+  readonly taken: number;
+  readonly seats: number;
+  readonly ranked: boolean;
+  readonly size: number;
+  readonly turnSeconds: number;
 }
 
 /** A goal a match moved, as its player is told at the end: how far it is, whether done, what it gives. */
@@ -115,7 +131,7 @@ export function readToServer(raw: string): ToServer | null {
     case 'create':
       // (two to MAX_TEAMS teams: a seat each)
       return isObj(m.setup) && m.protocol === PROTOCOL && Array.isArray(m.setup.teams) && m.setup.teams.length >= 2 && m.setup.teams.length <= MAX_TEAMS
-        ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup, session: typeof m.session === 'string' ? m.session.slice(0, 64) : undefined, ranked: m.ranked === true, computers: readComputers(m.computers, m.setup.teams.length) }
+        ? { t: 'create', protocol: PROTOCOL, name, setup: m.setup as unknown as MatchSetup, session: typeof m.session === 'string' ? m.session.slice(0, 64) : undefined, ranked: m.ranked === true, computers: readComputers(m.computers, m.setup.teams.length), listed: m.listed === true }
         : null;
     case 'join':
       return isCode(m.code) && m.protocol === PROTOCOL

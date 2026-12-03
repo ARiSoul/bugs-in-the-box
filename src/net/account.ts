@@ -1,4 +1,5 @@
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
+import type { RoomListed } from './protocol';
 
 /** Who is signed in, as the server says. */
 export interface Me {
@@ -170,6 +171,11 @@ export class AccountClient {
   /** A page of the rankings of a scope ('all', or a species), and where this player stands, if signed in. */
   rankings(scope: string): Promise<Answer<Rankings>> {
     return this.call('GET', `/api/rankings?scope=${encodeURIComponent(scope)}`);
+  }
+
+  /** The rooms that wait for players (those made to be listed). */
+  rooms(): Promise<Answer<{ rooms: RoomListed[] }>> {
+    return this.call('GET', '/api/rooms');
   }
 
   /** The signed-in player's goals, what they own, their boons and level. */

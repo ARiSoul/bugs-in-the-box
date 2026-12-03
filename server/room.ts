@@ -9,7 +9,7 @@ import type { Results } from './results';
 import type { Ahead } from './goals';
 import { WEAPONS } from '../src/game/weapons';
 import type { User } from './store';
-import { CODE_CHARS, PROTOCOL, readToServer, type Inputs, type ToClient, type ToServer } from '../src/net/protocol';
+import { CODE_CHARS, PROTOCOL, readToServer, type Inputs, type RoomListed, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, type MatchSetup } from '../src/sim/record';
 import { setUp } from '../src/sim/replay';
 import type { Growth } from '../src/game/progress';
@@ -106,6 +106,8 @@ export class Room {
     private readonly results: Results | null = null,
     /** The seats the computer plays, by its skill (null: a player's). */
     computers: readonly (string | null)[] = [],
+    /** In the list of rooms anyone may join, while it waits for players. */
+    readonly listed = false,
   ) {
     this.shots = setup.teams.map(() => 0);
     this.best = setup.teams.map(() => 0);
@@ -132,6 +134,15 @@ export class Room {
 
   get started(): boolean {
     return this.lock !== null;
+  }
+
+  /** As the list of rooms shows it (null: not listed, started, full, or nobody in it). */
+  listing(): RoomListed | null {
+    if (!this.listed || this.started || this.broken || this.empty) return null;
+    const players = this.seats.filter((s) => !s?.computer);
+    const taken = players.filter((s) => s !== null).length;
+    if (taken >= players.length) return null;
+    return { code: this.code, by: this.seats[0]?.name ?? '', scenario: this.setup.scenario, species: this.setup.teams.map((t) => t.species), taken, seats: players.length, ranked: this.ranked, size: this.setup.teams[0]?.size ?? 0, turnSeconds: this.setup.rules.turnSeconds ?? 0 };
   }
 
   /** Take a seat (the first free), or come back to one's own with its token. Null: the room is full. */
@@ -514,7 +525,7 @@ export class Lobby {
       }
       const shipped = TUNING.defaults();
       const setup = m.ranked ? { ...m.setup, tuning: { version: m.setup.tuning.version, changed: {}, hash: shipped.hash } } : m.setup;
-      const room = new Room(this.newCode(), setup, m.ranked === true, this.results, m.computers ?? []);
+      const room = new Room(this.newCode(), setup, m.ranked === true, this.results, m.computers ?? [], m.listed === true);
       this.rooms.set(room.code, room);
       this.seat(peer, room, m.name, undefined, undefined, undefined, user);
     } else if (m.t === 'join') {
@@ -531,6 +542,17 @@ export class Lobby {
       this.seat(peer, room, m.name, m.token, m.growths, m.names, user);
     } else if (where) where.room.hear(where.seat, m);
     else peer.send({ t: 'error', message: 'not in a room' });
+  }
+
+  /** The rooms that wait for players and were made to be listed, the newest first (at most `max`). */
+  open(max = 50): RoomListed[] {
+    const out: RoomListed[] = [];
+    for (const r of [...this.rooms.values()].reverse()) {
+      const l = r.listing();
+      if (l) out.push(l);
+      if (out.length >= max) break;
+    }
+    return out;
   }
 
   /** The rooms' clock (every tenth of a second or so). */
