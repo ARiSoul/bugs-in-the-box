@@ -76,13 +76,14 @@ import { MapSight } from './game/mapSight';
 import { AccountClient, httpOf } from './net/account';
 import { AccountPane, namesBox } from './ui/accountPane';
 import { PauseMenu, PauseReserve } from './ui/pause';
-import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
+import { groundDigest, Recorder, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient } from './net/client';
 import { beginSignIn, endSignIn, failureText, markReturn, onlineServer, seatKey, Sessions, takeReturn } from './net/session';
 import { GoalToasts } from './ui/goalToast';
-import { Lockstep } from './net/lockstep';
-import { isCode, type HoldWhy, type Inputs } from './net/protocol';
-import { OnlineStatus, waitingBox } from './ui/online';
+import { isCode, type HoldWhy } from './net/protocol';
+import { waitingBox } from './ui/online';
+import { OnlineMatch, sit } from './online/onlineMatch';
+import { OnlineStatus } from './online/status';
 import { GateScreen } from './ui/screens/gate';
 import { HomeScreen, homeFocus } from './ui/screens/home';
 import { Hub, type HubPage } from './ui/screens/hub';
@@ -207,29 +208,9 @@ rules.size = Math.round(ruleOf('size', 1, 5, 3));
 rules.seconds = ruleOf('turn', 10, 120, 30);
 rules.wind = ruleOf('wind', 0, 2, 1);
 // ---- online: a room in the address (`?room=CODE`) waits for both players; its setup is the match ----
-/** A match played online: the room, this client's seat (its team), the connection, the setup, the lockstep. */
-interface Online {
-  readonly code: string;
-  readonly seat: number;
-  readonly client: NetClient;
-  readonly setup: MatchSetup;
-  lock: Lockstep | null;
-  /** Every input so far, when it came (one coming back plays them first). */
-  start: { inputs: readonly InputChange[]; known: number };
-  here: readonly boolean[];
-  names: readonly string[];
-  desync: number;
-  sentChecks: number;
-  /** The other's batches that came before this side's match was made (they wait for it). */
-  early: Inputs[];
-  /** The other holds the match on its turn: why, and until when (ms, this clock); null: it does not. */
-  held: { why: HoldWhy; until: number } | null;
-  /** The seats the server plays (their players gone, or holding too long). */
-  standIn: boolean[];
-}
 /** Back to the menu from a room (the room is left). */
 function leaveRoom(): void {
-  online?.client.close();
+  online?.close();
   outOfRoom();
 }
 /** The room's page gives way to the menus' (`note`: why the room could not be entered). */
@@ -240,7 +221,7 @@ function outOfRoom(note = ''): void {
   for (const k of ['room', 'play', 'bot']) p.delete(k);
   location.replace(`?${p.toString()}`);
 }
-async function enterRoom(code: string, address: string): Promise<Online> {
+async function enterRoom(code: string, address: string): Promise<OnlineMatch> {
   const sign = document.querySelector<HTMLElement>('#loading span');
   const say = (text: string): void => {
     if (sign) sign.textContent = text;
@@ -248,18 +229,8 @@ async function enterRoom(code: string, address: string): Promise<Online> {
   const client = new NetClient(address);
   try {
     say('Finding the room…');
-    await client.open();
     const growths = Object.fromEntries(SPECIES.map((s) => [s.id, profile.growth(s.id)]));
-    // (who is there: kept from the first word on, also before the match is made)
-    const seen: { names: readonly string[]; here: readonly boolean[] } = { names: [], here: [] };
-    client.on((m) => {
-      if (m.t === 'presence') [seen.names, seen.here] = [m.names, m.here];
-    });
-    const started = client.next((m) => (m.t === 'start' ? m : null));
-    // (a join that is refused ends both waits: the one below says why)
-    started.catch(() => undefined);
-    const { seat, token } = await client.join(code, guestName(), sessionStorage.getItem(seatKey(address, code)) ?? undefined, growths, teamNames, sessions.token(address) ?? undefined);
-    sessionStorage.setItem(seatKey(address, code), token);
+    const seat = await sit(client, code, { name: guestName(), growths, names: teamNames, session: sessions.token(address) ?? undefined }, sessionStorage);
     const link = `${location.origin}${location.pathname}?room=${code}${params.get('server') ? `&server=${encodeURIComponent(params.get('server') as string)}` : ''}`;
     // (the match is not made yet: the connection is this one, not `online`'s)
     const wait = waitingBox(code, link, () => {
@@ -268,19 +239,15 @@ async function enterRoom(code: string, address: string): Promise<Online> {
     });
     say('');
     document.getElementById('loading')?.append(wait.root);
-    const s = await started;
+    const o = await seat.match;
     wait.root.remove();
     say('warming up the box');
-    const o: Online = { code, seat, client, setup: s.setup, lock: null, start: { inputs: s.inputs, known: s.known }, here: seen.here, names: seen.names, desync: -1, sentChecks: 0, early: [], held: null, standIn: s.setup.teams.map(() => false) };
-    client.on((m) => {
-      if (m.t === 'presence') [o.here, o.names] = [m.here, m.names];
-    });
     return o;
   } catch (e) {
     // (it could not be entered: back to the online side's Play page, which says why)
     client.close();
     outOfRoom(failureText(e instanceof Error ? e.message : String(e)));
-    return new Promise<Online>(() => {});
+    return new Promise<OnlineMatch>(() => {});
   }
 }
 const roomCode = params.get('room');
@@ -288,7 +255,7 @@ const roomCode = params.get('room');
 const wantsRoom = roomCode && isCode(roomCode) && server.url !== null ? roomCode : null;
 // (straight into it for whoever is known, or has a seat there to come back to; in development, the end-to-end test's seats)
 const straightIn = wantsRoom !== null && server.url !== null && (identified() || sessionStorage.getItem(seatKey(server.url, wantsRoom)) !== null || (import.meta.env.DEV && params.get('bot') !== null));
-const online: Online | null = wantsRoom !== null && server.url !== null && straightIn ? await enterRoom(wantsRoom, server.url) : null;
+const online: OnlineMatch | null = wantsRoom !== null && server.url !== null && straightIn ? await enterRoom(wantsRoom, server.url) : null;
 /** A room's link opened by nobody yet: the menus come up on the gate, and the room is entered once someone is there. */
 const pendingRoom = straightIn ? null : wantsRoom;
 if (online) {
@@ -1016,16 +983,8 @@ function newTeams(s: number, turns = 0): void {
   if (online) {
     // (online the room records the match; this side steps it in lockstep, first with every input it missed)
     recorder = null;
-    const l = new Lockstep(match, online.seat);
-    if (online.start.known > 0) l.take({ t: 'inputs', from: 0, upTo: online.start.known, changes: online.start.inputs });
-    mapSight = new MapSight(match);
-    while (l.tick < online.start.known) if (l.step()) mapSight.tick();
-    online.sentChecks = l.digests.length;
-    online.start = { inputs: [], known: 0 };
-    online.lock = l;
-    for (const b of online.early.splice(0)) if (!l.take(b)) location.reload();
-    // (this side's match is made: the room's clock may count it now)
-    online.client.send({ t: 'ready' });
+    const sight = (mapSight = new MapSight(match));
+    online.attach(match, () => sight.tick());
   }
 
   brains = players.map((id, i) => {
@@ -2944,10 +2903,9 @@ let accumulator = 0;
 /** One tick of the match, recorded. */
 /** One tick of the match, recorded (online: in lockstep). False: online, and the other's input for it has not come. */
 function step(input: Readonly<MatchInput>): boolean {
-  const l = online?.lock;
   mapSight ??= new MapSight(match);
-  if (l) {
-    const ok = l.step(l.own ? input : NO_INPUT);
+  if (online?.lock) {
+    const ok = online.step(input);
     if (ok) mapSight.tick();
     return ok;
   }
@@ -2965,39 +2923,14 @@ const onlineStatus = new OnlineStatus();
 const goalToasts = new GoalToasts();
 if (online) {
   document.getElementById('hud')?.append(onlineStatus.root, goalToasts.root);
-  online.client.on((m) => {
-    const o = online;
-    if (!o) return;
-    if (m.t === 'inputs') {
-      // (a batch that does not follow on: this side lost its place; it starts again from the room's inputs)
-      if (!o.lock) o.early.push(m);
-      else if (!o.lock.take(m)) location.reload();
-    } else if (m.t === 'held') o.held = m.why ? { why: m.why, until: performance.now() + m.left * 1000 } : null;
-    else if (m.t === 'desync') o.desync = m.tick;
-    else if (m.t === 'standIn') {
-      o.standIn[m.seat] = m.on;
-      // (the server plays this side's own seat: it was taken for gone; it comes back, and plays on from where the server is)
-      if (m.on && m.seat === o.seat) location.reload();
-    }
-    // (the server kept the match: where this side finished, its ratings, its experience; said on the end screen)
-    else if (m.t === 'result') {
-      const p = m.players.find((q) => q.seat === o.seat);
-      if (p) {
-        const r = p.ratings.all;
-        const sign = (n: number): string => (n >= 0 ? `+${n}` : String(n));
-        resultLine = `${p.place === 1 ? 'Won' : `Place ${p.place} of ${m.players.length}`}${m.ranked && r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : m.ranked ? '' : ' · not ranked'}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
-        // (and the goals it moved: the ones done first, with what they gave)
-        const goals = [...(m.goals ?? [])].sort((a, b) => Number(b.done) - Number(a.done));
-        if (goals.length > 0) resultLine += `
-Goals: ${goals.map((q) => (q.done ? `✓ ${q.text}${q.reward ? ` (${q.reward.text})` : ''}` : `${q.text} ${q.value}/${q.need}`)).join(' · ')}`;
-        ending.rated(resultLine);
-      }
-    }
-    // (a goal of this player's the match has just finished: said at once)
-    else if (m.t === 'goal') goalToasts.show(m.goal);
-    else if (m.t === 'refused') console.warn(`the room refused: ${m.why}`);
-  });
-  online.client.onLost = () => {
+  online.onResult = (text) => {
+    resultLine = text;
+    ending.rated(resultLine);
+  };
+  online.onGoal = (goal) => goalToasts.show(goal);
+  // (its place lost, or its seat taken for gone: it comes back, and plays on from where the server is)
+  online.onLost = (why) => {
+    if (why !== 'connection') return location.reload();
     onlineStatus.show('Connection lost: coming back…', true);
     setTimeout(() => location.reload(), 2000);
   };
@@ -3005,25 +2938,16 @@ Goals: ${goals.map((q) => (q.done ? `✓ ${q.text}${q.reward ? ` (${q.reward.tex
 /** After the frame's ticks: catch up with what came, send this side's inputs and checkpoints, say how it stands. */
 function playOnline(): void {
   const o = online;
-  const l = o?.lock;
-  if (!o || !l) return;
+  if (!o?.lock || !o.live) return;
   // (well behind the other: catch up, a little faster than the clock)
-  for (let n = 0; n < 30 && !l.own && l.knownUpTo - l.tick > 10; n++) {
+  for (let n = 0; n < 30 && o.behind; n++) {
     if (!step(NO_INPUT)) break;
     handleEvents(match.events);
     gameSounds.tick(match, inScene() !== null);
   }
-  const b = l.batch();
-  if (b) o.client.send(b);
-  for (; o.sentChecks < l.digests.length; o.sentChecks++) o.client.send({ t: 'check', tick: (o.sentChecks + 1) * EVERY, digest: l.digests[o.sentChecks] });
-  // (the other player whose turn it is; or, on its own turn, any other)
-  const other = l.own ? (o.seat === 0 ? 1 : 0) : match.activeUnit.team;
-  const them = o.names[other] || `the ${SIDES[other]?.name ?? 'other'} player`;
-  const hold = o.held && !l.own ? `${them} ${o.held.why === 'reading' ? 'is reading' : 'paused'} · ${Math.max(0, Math.ceil((o.held.until - performance.now()) / 1000))} s left` : '';
-  const mine = l.own && pauseMenu.open ? (pauseReserve.left > 0 ? ` · paused: ${Math.ceil(pauseReserve.left)} s left` : ' · no pause left: your turn goes on') : '';
-  const turn = l.own ? `your turn${mine}` : o.standIn[other] ? `${them} is away: the computer plays for them` : !o.here[other] ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
-  const off = o.desync >= 0 ? ` · out of step since tick ${o.desync}` : tuning.hash !== o.setup.tuning.hash ? ' · another version of the game' : '';
-  onlineStatus.show(`Room ${o.code} · ${o.setup.teams.map((_, i) => o.names[i] || SIDES[i].name).join(' vs ')} · ${turn}${off}`, off !== '' || !o.here[other]);
+  o.flush();
+  const s = o.status(pauseMenu.open ? pauseReserve.left : null, tuning.hash);
+  onlineStatus.show(s.text, s.warn);
 }
 /** Time per frame for indexing the drawn ground of a new map (ms). */
 const INDEX_MS = 3;
@@ -3052,18 +2976,9 @@ function pauseHolds(now: number): boolean {
   );
   return holds;
 }
-/** What this side last told the other of its hold (online). */
-const told = { why: null as HoldWhy | null, left: -1, at: 0 };
 /** Tell the other why the match stands still on this side's turn (when that changes, and every second of it). */
 function tellHold(why: HoldWhy | null, left: number): void {
-  const o = online;
-  if (!o) return;
-  const now = performance.now();
-  if (why === told.why && (why === null || now - told.at < 1000)) return;
-  told.why = why;
-  told.left = left;
-  told.at = now;
-  o.client.send({ t: 'hold', why, left: Math.round(left * 10) / 10 });
+  online?.hold(why, left);
 }
 
 /** The player hears from where the view is. */
