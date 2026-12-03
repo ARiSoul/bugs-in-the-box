@@ -6,7 +6,7 @@ import { levelOf } from '../src/game/progress';
 import type { RoomListed } from '../src/net/protocol';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
-import { LogMailer, mailOf, type Mailer } from './mail';
+import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
 import type { MatchRecordRow, Store, User } from './store';
 
 /** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
@@ -61,6 +61,8 @@ export interface ApiOptions {
 /**
  * The accounts' API, over plain HTTP (JSON; the session's token in `Authorization: Bearer`):
  * - `POST /api/signup` `{ name, email, password, back }`: the account, and a link to confirm its email sent to it;
+ *   `{ ok: true }` and no session, the same whether or not that email had an account (which then gets a mail saying
+ *   so instead): the game signs in next, with the name and the password;
  *   `POST /api/login` `{ name, password }`: `{ token, user }`;
  * - `POST /api/confirm` `{ token }` (the link's); `POST /api/confirm/again` `{ back }`: the link sent again;
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
@@ -246,28 +248,43 @@ export class Api {
     const n = m && now - m.since < 24 * 3600 * 1000 ? m.n : 0;
     if (n >= UNCONFIRMED_A_DAY) return send(res, 429, { error: 'enough new accounts from here today' });
     if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
-    // (an email taken: said as for a name, not more; it may be theirs, and they can ask for a new password)
+    // (an email that has an account: the same answer, counted and timed the same (its password hashed too), and no
+    // account made; the email's owner is told, nobody else learns that it has one)
     const u = this.store.createUser(name, email, hashPassword(password), null, now);
-    if (!u) return send(res, 409, { error: 'that email has an account: sign in, or ask for a new password' });
     this.made.set(who, { n: n + 1, since: n === 0 ? now : (m as { since: number }).since });
-    await this.sendConfirm(u, back);
-    return send(res, 200, this.signedIn(u));
+    if (u) this.queue(this.confirmMail(u, back));
+    else this.queue(mailOf(email, 'Someone tried to make an account with your email', 'Someone tried to make an account in Bugs in the Box with your email, which already has one. If it was you, sign in with your name, or ask for a new password on the sign-in form.', 'Open the game', new URL(back).toString()));
+    return send(res, 200, { ok: true });
+  }
+
+  /** An email on its way, not waited for: an answer takes the same time whether or not one goes. */
+  private queue(m: Mail | null): void {
+    if (m) void this.mailer.send(m).catch(() => false);
+  }
+
+  /** The email with a new link to confirm an account's address (none: an account with no email). */
+  private confirmMail(u: User, back: string): Mail | null {
+    if (!u.email) return null;
+    const token = this.store.newLink(u.id, 'confirm', back, this.clock() + CONFIRM_MS);
+    return mailOf(u.email, 'Confirm your email', `Hello ${u.name}: confirm this is your email, and your account is in the rankings and keeps your progress.`, 'Confirm my email', linkTo(back, 'confirm', token));
   }
 
   private async sendConfirm(u: User, back: string): Promise<void> {
-    if (!u.email) return;
-    const token = this.store.newLink(u.id, 'confirm', back, this.clock() + CONFIRM_MS);
-    await this.mailer.send(mailOf(u.email, 'Confirm your email', `Hello ${u.name}: confirm this is your email, and your account is in the rankings and keeps your progress.`, 'Confirm my email', linkTo(back, 'confirm', token)));
+    const m = this.confirmMail(u, back);
+    if (m) await this.mailer.send(m);
   }
 
-  /** A link to set a new password, if there is such an account: the same answer either way (nobody learns who has one). */
-  private async forgot(res: ServerResponse, email: string, back: string): Promise<void> {
+  /**
+   * A link to set a new password, if there is such an account: the same answer either way, and in the same time (the
+   * mail is not waited for), so nobody learns who has one.
+   */
+  private forgot(res: ServerResponse, email: string, back: string): void {
     if (emailWhy(email)) return send(res, 400, { error: 'that is not an email' });
     if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
     const u = this.store.userByEmail(email);
     if (u && u.discord === null) {
       const token = this.store.newLink(u.id, 'reset', back, this.clock() + RESET_MS);
-      await this.mailer.send(mailOf(email, 'A new password', `Hello ${u.name}: here is your link to set a new password. It works once, for an hour.`, 'Set a new password', linkTo(back, 'reset', token)));
+      this.queue(mailOf(email, 'A new password', `Hello ${u.name}: here is your link to set a new password. It works once, for an hour.`, 'Set a new password', linkTo(back, 'reset', token)));
     }
     return send(res, 200, { ok: true });
   }

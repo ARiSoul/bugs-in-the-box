@@ -114,11 +114,18 @@ export class AccountClient {
     return `${this.base}/api/auth/discord?back=${encodeURIComponent(back)}`;
   }
 
-  /** A new account; a link to confirm its email goes to it, and comes back to `back`. */
-  signUp(name: string, email: string, password: string, back: string): Promise<Answer<Me>> {
+  /**
+   * A new account; a link to confirm its email goes to it, and comes back to `back`. The server's answer is the same
+   * whether or not the email already had an account (it says so only to the email itself), and holds no session: the
+   * game signs in next. Null: not signed in (the email had an account, so none was made): the email says what to do.
+   */
+  async signUp(name: string, email: string, password: string, back: string): Promise<Answer<Me | null>> {
     const why = nameWhy(name) ?? emailWhy(email.trim()) ?? passwordWhy(password);
-    if (why) return Promise.resolve({ ok: false, why });
-    return this.signWith('/api/signup', { name, email: email.trim(), password, back });
+    if (why) return { ok: false, why };
+    const r = await this.call<{ ok: true }>('POST', '/api/signup', { name, email: email.trim(), password, back });
+    if (!r.ok) return r;
+    const me = await this.signIn(name, password);
+    return me.ok ? me : { ok: true, value: null };
   }
 
   signIn(name: string, password: string): Promise<Answer<Me>> {

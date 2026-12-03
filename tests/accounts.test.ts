@@ -38,6 +38,12 @@ async function api(opts: { discordFetch?: typeof fetch; origins?: string[] } = {
   };
   return { call, store, time, mail };
 }
+/** A new account, and its session (signing up gives none: signing in does). */
+const signUp = async (call: Call, name: string, email: string, password: string): Promise<string> => {
+  const up = await call('POST', '/api/signup', { name, email, password, back: BACK });
+  expect([up.status, up.body]).toEqual([200, { ok: true }]);
+  return (await call('POST', '/api/login', { name, password })).body.token as string;
+};
 /** The token at the end of the last email's link, for `kind`. */
 const linkIn = (mail: LogMailer, kind: string): string => {
   const m = mail.sent.at(-1)?.text.match(new RegExp(`#${kind}=([A-Za-z0-9_-]+)`));
@@ -108,15 +114,14 @@ describe('the accounts API', () => {
   it('signs up (with an email, a link to confirm it sent), signs in, confirms, keeps a profile, signs out', async () => {
     const { call, mail } = await api();
     const up = await call('POST', '/api/signup', { name: 'Ricardo', email: 'Ricardo@Example.pt', password: 'a good password', back: BACK });
-    expect(up.status).toBe(200);
-    expect(up.body.user).toMatchObject({ name: 'Ricardo', email: 'ricardo@example.pt', confirmed: false, discord: false });
+    expect([up.status, up.body]).toEqual([200, { ok: true }]);
     expect(mail.sent.map((m) => m.to)).toEqual(['ricardo@example.pt']);
     expect(mail.sent[0].text).toContain('http://localhost:5173/?x=1#confirm=');
-    // (the name or the email taken)
+    // (the name taken: said, names are anyone's to see)
     expect((await call('POST', '/api/signup', { name: 'ricardo', email: 'other@example.pt', password: 'another one!', back: BACK })).status).toBe(409);
-    expect((await call('POST', '/api/signup', { name: 'Other', email: 'ricardo@example.pt', password: 'another one!', back: BACK })).status).toBe(409);
     const login = await call('POST', '/api/login', { name: 'RICARDO', password: 'a good password' });
     expect(login.status).toBe(200);
+    expect(login.body.user).toMatchObject({ name: 'Ricardo', email: 'ricardo@example.pt', confirmed: false, discord: false });
     const token = login.body.token as string;
     expect((await call('POST', '/api/confirm', { token: 'forged' })).status).toBe(400);
     expect((await call('POST', '/api/confirm', { token: linkIn(mail, 'confirm') })).status).toBe(200);
@@ -132,8 +137,7 @@ describe('the accounts API', () => {
 
   it('a confirming link is good for a day; sent again on asking, at most once a minute', async () => {
     const { call, mail, time } = await api();
-    const up = await call('POST', '/api/signup', { name: 'Ana', email: 'ana@example.pt', password: '12345678', back: BACK });
-    const token = up.body.token as string;
+    const token = await signUp(call, 'Ana', 'ana@example.pt', '12345678');
     const first = linkIn(mail, 'confirm');
     time.now += CONFIRM_MS + 1;
     expect((await call('POST', '/api/confirm', { token: first })).status).toBe(400);
@@ -146,8 +150,7 @@ describe('the accounts API', () => {
 
   it('a forgotten password: a link by email, the same answer whether or not there is such an account; the new one ends every session', async () => {
     const { call, mail, time } = await api();
-    const up = await call('POST', '/api/signup', { name: 'Ana', email: 'ana@example.pt', password: 'old password', back: BACK });
-    const old = up.body.token as string;
+    const old = await signUp(call, 'Ana', 'ana@example.pt', 'old password');
     const before = mail.sent.length;
     const none = await call('POST', '/api/forgot', { email: 'nobody@example.pt', back: BACK });
     const some = await call('POST', '/api/forgot', { email: 'ANA@example.pt', back: BACK });
@@ -168,6 +171,41 @@ describe('the accounts API', () => {
     expect((await call('POST', '/api/reset', { token: linkIn(mail, 'reset'), password: 'too late now' })).status).toBe(400);
   });
 
+  it('an email that has an account: signing up answers as for a new one, makes none, and tells the email; it counts the same', async () => {
+    const { call, mail, store } = await api();
+    const first = await call('POST', '/api/signup', { name: 'Ana', email: 'ana@example.pt', password: '12345678', back: BACK });
+    const taken = await call('POST', '/api/signup', { name: 'Other', email: 'ANA@example.pt', password: 'another one!', back: BACK });
+    expect([taken.status, taken.body]).toEqual([first.status, first.body]);
+    expect(taken.body).toEqual({ ok: true });
+    // (no account, no session, no link: a mail to the email's owner that only says so)
+    expect(store.userByName('Other')).toBeNull();
+    expect((await call('POST', '/api/login', { name: 'Other', password: 'another one!' })).status).toBe(401);
+    expect(mail.sent.map((m) => m.to)).toEqual(['ana@example.pt', 'ana@example.pt']);
+    expect(mail.sent[1].subject).toBe('Someone tried to make an account with your email');
+    expect(mail.sent[1].text).toContain('sign in');
+    expect(mail.sent[1].text).not.toMatch(/#(confirm|reset)=/);
+    expect(mail.sent[1].text).not.toContain('Other');
+    // (it counts as a new account of the day from that address, so the day's limit says nothing either)
+    for (let k = 2; k < UNCONFIRMED_A_DAY; k++) expect((await call('POST', '/api/signup', { name: `Try${k}`, email: 'ana@example.pt', password: '12345678', back: BACK })).status).toBe(200);
+    expect((await call('POST', '/api/signup', { name: 'OneMore', email: 'ana@example.pt', password: '12345678', back: BACK })).status).toBe(429);
+    expect((await call('POST', '/api/signup', { name: 'OneMore', email: 'new@example.pt', password: '12345678', back: BACK })).status).toBe(429);
+  });
+
+  it('no answer waits for its mail: signing up and a forgotten password take the same time with or without an account', async () => {
+    const { call, mail } = await api();
+    // (a mailer that never answers: an answer that waited for it would never come)
+    let asked = 0;
+    mail.send = (m) => (asked++, mail.sent.push(m), new Promise<boolean>(() => {}));
+    expect((await call('POST', '/api/signup', { name: 'Ana', email: 'ana@example.pt', password: '12345678', back: BACK })).body).toEqual({ ok: true });
+    expect((await call('POST', '/api/signup', { name: 'Other', email: 'ana@example.pt', password: '12345678', back: BACK })).body).toEqual({ ok: true });
+    expect((await call('POST', '/api/forgot', { email: 'ana@example.pt', back: BACK })).body).toEqual({ ok: true });
+    expect((await call('POST', '/api/forgot', { email: 'nobody@example.pt', back: BACK })).body).toEqual({ ok: true });
+    expect(asked).toBe(3);
+    // (a mailer that fails takes nothing down)
+    mail.send = () => Promise.reject(new Error('down'));
+    expect((await call('POST', '/api/forgot', { email: 'ana@example.pt', back: BACK })).body).toEqual({ ok: true });
+  });
+
   it('links and Discord send players back only to the game: this computer, or the addresses it is given', async () => {
     const local = await api();
     expect((await local.call('POST', '/api/signup', { name: 'Ana', email: 'a@example.pt', password: '12345678', back: 'https://evil.example/' })).status).toBe(400);
@@ -180,8 +218,7 @@ describe('the accounts API', () => {
 
   it('a session ends after its time; a few new accounts a day from one address; too many tries a minute refused', async () => {
     const { call, time } = await api();
-    const up = await call('POST', '/api/signup', { name: 'Ana', email: 'ana@example.pt', password: '12345678', back: BACK });
-    const token = up.body.token as string;
+    const token = await signUp(call, 'Ana', 'ana@example.pt', '12345678');
     for (let k = 1; k < UNCONFIRMED_A_DAY; k++) expect((await call('POST', '/api/signup', { name: `Ana${k}`, email: `ana${k}@example.pt`, password: '12345678', back: BACK })).status).toBe(200);
     expect((await call('POST', '/api/signup', { name: 'AnaMore', email: 'more@example.pt', password: '12345678', back: BACK })).body.error).toContain('enough new accounts');
     time.now += SESSION_MS + 1;

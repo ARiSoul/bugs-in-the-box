@@ -62,8 +62,8 @@ describe("the server's settings", () => {
       const r = await fetch(`http://127.0.0.1:${port}${path}`, { method, headers: { 'content-type': 'application/json', ...(token ? { authorization: `Bearer ${token}` } : {}) }, body: body ? JSON.stringify(body) : undefined });
       return { status: r.status, body: (await r.json()) as Record<string, unknown> };
     };
-    const up = await call('POST', '/api/signup', { name: 'Boss', email: 'boss@example.pt', password: '12345678', back: 'http://localhost/' });
-    const token = up.body.token as string;
+    await call('POST', '/api/signup', { name: 'Boss', email: 'boss@example.pt', password: '12345678', back: 'http://localhost/' });
+    const token = (await call('POST', '/api/login', { name: 'Boss', password: '12345678' })).body.token as string;
     expect((await call('GET', '/api/admin/config', undefined, token)).status).toBe(403);
     expect(store.setAdmin('boss', true)).toBe(true);
     expect(store.setAdmin('nobody', true)).toBe(false);
