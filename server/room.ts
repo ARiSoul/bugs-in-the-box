@@ -278,6 +278,8 @@ export class Room {
   }
 
   private check(seat: number, tick: number, digest: string): void {
+    // (a seat the server plays: its page went its own way before it knew, and will come back from where the server is)
+    if (this.stand.has(seat)) return;
     const l = this.lock;
     if (!l || tick % EVERY !== 0 || tick === 0) return;
     const ours = l.digests[tick / EVERY - 1];
