@@ -34,7 +34,7 @@ export class OnlineBox {
     this.name.value = defaultName;
     this.name.addEventListener('change', () => this.on.name(this.name.value.trim()));
     who.append(this.name);
-    const create = make('button', 'online-create', '<b>Make a room</b><span>with this map, these teams and rules</span>');
+    const create = make('button', 'online-create', '<b>Make a room</b><span>with this map, these teams and rules; the computer teams are played by the server</span>');
     // (ranked: it counts for the rankings; every player signed in with a confirmed email, the rules as shipped)
     const ranked = make('label', 'online-ranked', '<input type="checkbox" /><span><b>Ranked</b><small>counts for the rankings: every player signed in with a confirmed email; the rules as shipped</small></span>');
     const rankedBox = ranked.querySelector('input') as HTMLInputElement;

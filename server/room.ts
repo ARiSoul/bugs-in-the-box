@@ -40,6 +40,8 @@ interface Seat {
   names?: Readonly<Record<string, readonly string[]>>;
   /** Its player's account (none: a guest). */
   user: User | null;
+  /** The computer plays it, from the start (its skill's id); a solo room's. */
+  computer?: string;
 }
 
 /**
@@ -79,6 +81,8 @@ export class Room {
   private lastActive = 0;
   private startedAt = 0;
   private ended = false;
+  /** Why the room could not start (a setup that makes no match); '': it could. The lobby closes such a room. */
+  broken = '';
   /** Seats whose match is made (they said so), and since when each has been loading. */
   private readonly ready = new Set<number>();
   private readonly loading = new Map<number, number>();
@@ -90,11 +94,19 @@ export class Room {
     readonly ranked = false,
     /** Where matches go when they end (none: nowhere, as in tests of the room alone). */
     private readonly results: Results | null = null,
+    /** The seats the computer plays, by its skill (null: a player's). */
+    computers: readonly (string | null)[] = [],
   ) {
     this.shots = setup.teams.map(() => 0);
     this.best = setup.teams.map(() => 0);
     this.outAt = setup.teams.map(() => -1);
     this.seats = setup.teams.map(() => null);
+    // (the computer's seats: taken, and ready, from the start; the server plays them)
+    computers.forEach((skill, i) => {
+      if (!skill || i >= setup.teams.length) return;
+      this.seats[i] = { token: randomUUID(), name: `Computer (${skill})`, peer: null, user: null, computer: skill };
+      this.ready.add(i);
+    });
     const t = TUNING.make(setup.tuning.changed, setup.tuning.version);
     this.readMatch = setup.teams.map(() => t.get(RULE.readMatch));
     this.pauseLeft = setup.teams.map(() => t.get(RULE.pauseMatch));
@@ -185,11 +197,32 @@ export class Room {
       return names && names.some((n) => n !== '') ? { ...grown, names } : grown;
     });
     this.setup = { ...this.setup, teams };
-    const { match } = setUp(this.setup);
+    // (a setup that does not make a match, another version's or a broken one: every seat told, the room closed)
+    let match: ReturnType<typeof setUp>['match'];
+    try {
+      match = setUp(this.setup).match;
+    } catch (e) {
+      this.broken = e instanceof Error ? e.message : String(e);
+      for (const s of this.seats) s?.peer?.send({ t: 'error', message: `this room cannot start: ${this.broken}` });
+      return;
+    }
     this.lock = new Lockstep(match, -1);
     this.lock.onStep = (events) => this.watch(events);
+    this.seats.forEach((q, i) => {
+      if (q?.computer) this.stand.set(i, new Brain(SKILLS.find((k) => k.id === q.computer) ?? SKILLS[1], 7919 + i));
+    });
     this.startedAt = this.clock();
     for (const s of this.seats) s?.peer?.send(this.startMessage());
+  }
+
+  /** Whether a seat's player left and did not come back (the computer plays it; not a computer's own seat). */
+  private left(seat: number): boolean {
+    return this.stand.has(seat) && !this.seats[seat]?.computer && !this.seats[seat]?.peer;
+  }
+
+  /** Whether the computer plays seats of this room from the start (a solo room). */
+  get solo(): boolean {
+    return this.seats.some((q) => q?.computer);
   }
 
   /** Whether an account already has a seat here. */
@@ -219,7 +252,7 @@ export class Room {
    */
   places(): number[] {
     const m = (this.lock as Lockstep).match;
-    const key = this.outAt.map((at, t) => (this.stand.has(t) && !this.seats[t]?.peer ? -2 : t === m.winner || at < 0 ? Number.MAX_SAFE_INTEGER : at));
+    const key = this.outAt.map((at, t) => (this.left(t) ? -2 : t === m.winner || at < 0 ? Number.MAX_SAFE_INTEGER : at));
     return key.map((k) => 1 + key.filter((q) => q > k).length);
   }
 
@@ -244,7 +277,7 @@ export class Room {
         name: this.seats[i]?.name ?? t.name,
         species: t.species,
         place: places[i],
-        left: this.stand.has(i) && !this.seats[i]?.peer,
+        left: this.left(i),
         stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i] },
       })),
     });
@@ -308,6 +341,12 @@ export class Room {
       this.readTurn = this.readTurnAll;
       this.servedAt = now;
       if (this.hold && this.hold.seat !== s) this.hold = null;
+    }
+    // (the computer's seats wait for every player's map to be made, as long as it may take)
+    const loading = this.seats.some((q, i) => q && !q.computer && !this.ready.has(i) && now - (this.loading.get(i) ?? now) < LOAD_MS);
+    if (this.stand.has(s) && this.seats[s]?.computer && loading) {
+      this.servedAt = now;
+      return;
     }
     if (this.stand.has(s)) return this.serve(now);
     // (holding the match, within what it may: the clock waits; spent, it runs)
@@ -410,12 +449,13 @@ export class Lobby {
       const user = this.results?.userOf(m.session, Date.now()) ?? null;
       // (a ranked room: its maker signed in with a confirmed email, its rules as shipped)
       if (m.ranked) {
+        if (m.computers?.some((c) => c !== null)) return peer.send({ t: 'error', message: 'a ranked room has no computer seats' });
         if (!this.results) return peer.send({ t: 'error', message: 'this server keeps no rankings' });
         if (!user?.confirmed) return peer.send({ t: 'error', message: 'a ranked room needs an account with its email confirmed' });
       }
       const shipped = TUNING.defaults();
       const setup = m.ranked ? { ...m.setup, tuning: { version: m.setup.tuning.version, changed: {}, hash: shipped.hash } } : m.setup;
-      const room = new Room(this.newCode(), setup, m.ranked === true, this.results);
+      const room = new Room(this.newCode(), setup, m.ranked === true, this.results, m.computers ?? []);
       this.rooms.set(room.code, room);
       this.seat(peer, room, m.name, undefined, undefined, undefined, user);
     } else if (m.t === 'join') {
@@ -453,6 +493,12 @@ export class Lobby {
 
   private seat(peer: Peer, room: Room, name: string, token?: string, growths?: Readonly<Record<string, Growth>>, names?: Readonly<Record<string, readonly string[]>>, user: User | null = null): void {
     const seat = room.sit(peer, name, token, growths, names, user);
+    // (it could not start: gone)
+    if (room.broken) {
+      this.rooms.delete(room.code);
+      for (const [p, w] of this.at) if (w.room === room) this.at.delete(p);
+      return;
+    }
     if (seat === null) return peer.send({ t: 'error', message: `room ${room.code} is full` });
     this.at.set(peer, { room, seat });
   }

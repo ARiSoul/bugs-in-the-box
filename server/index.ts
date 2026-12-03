@@ -45,7 +45,15 @@ const http = createServer((req, res) => {
 const wss = new WebSocketServer({ server: http, maxPayload: MAX_BYTES });
 wss.on('connection', (ws: WebSocket) => {
   const peer: Peer = { send: (m) => ws.readyState === ws.OPEN && ws.send(JSON.stringify(m)) };
-  ws.on('message', (data) => lobby.hear(peer, String(data)));
+  // (whatever one connection sends, the server goes on: an error is its, not everyone's)
+  ws.on('message', (data) => {
+    try {
+      lobby.hear(peer, String(data));
+    } catch (e) {
+      console.warn(`[rooms] ${e instanceof Error ? e.message : String(e)}`);
+      peer.send({ t: 'error', message: 'the room server could not take that' });
+    }
+  });
   ws.on('close', () => lobby.gone(peer));
   ws.on('error', () => lobby.gone(peer));
 });

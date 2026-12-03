@@ -1967,7 +1967,9 @@ const onlineBox = new OnlineBox(data.settings.get<string>('name') ?? '', {
     };
     const client = new NetClient(serverUrl(params, location));
     await client.open();
-    const { code, token } = await client.create(name, setup, data.settings.get<string>('session') ?? undefined, ranked);
+    // (the setup's computer teams: the server plays them, from the start; the others are seats for players)
+    const computers = Array.from({ length: choice.teams }, (_, i) => (i > 0 && choice.players[i] !== 'human' ? choice.players[i] : null));
+    const { code, token } = await client.create(name, setup, data.settings.get<string>('session') ?? undefined, ranked, computers.some((c) => c !== null) ? computers : undefined);
     sessionStorage.setItem(tokenKey(code), token);
     goToRoom(code);
   },

@@ -91,9 +91,9 @@ export class NetClient {
 
   /** Make a room with `setup`; its code and this seat's token. */
   /** Make a room (`ranked`: its result goes into the ratings; it needs `session`, an account with its email confirmed). */
-  async create(name: string, setup: MatchSetup, session?: string, ranked = false): Promise<{ code: string; token: string }> {
+  async create(name: string, setup: MatchSetup, session?: string, ranked = false, computers?: readonly (string | null)[]): Promise<{ code: string; token: string }> {
     const seat = this.next((m) => (m.t === 'seat' ? m : null), 8000);
-    this.send({ t: 'create', protocol: PROTOCOL, name, setup, session, ranked });
+    this.send({ t: 'create', protocol: PROTOCOL, name, setup, session, ranked, computers });
     const s = await seat;
     return { code: s.code, token: s.token };
   }

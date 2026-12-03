@@ -211,6 +211,42 @@ describe('a ranked room', () => {
   });
 });
 
+describe('a solo room', () => {
+  it('its computer seats are the server’s from the start: it plays with one player, to the end; kept, not ranked; the player’s experience given', () => {
+    const { store, users, sessions, results } = accounts('Ana');
+    const lobby = new Lobby(results);
+    const a = new Client(lobby);
+    // (ranked with a computer: no)
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, ranked: true, session: sessions[0], computers: [null, 'normal'] });
+    expect(a.read()).toEqual([{ t: 'error', message: 'a ranked room has no computer seats' }]);
+    // (a setup of another version: the room cannot start; it says so, and is gone; the server goes on)
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, session: sessions[0], computers: [null, 'normal'] });
+    expect(a.read().some((m) => m.t === 'error' && m.message.startsWith('this room cannot start'))).toBe(true);
+    expect(lobby.rooms.size).toBe(0);
+    const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
+    const got = a.read();
+    expect(got.some((m) => m.t === 'start')).toBe(true);
+    const room = lobby.rooms.get(a.code);
+    expect(room?.solo).toBe(true);
+    a.say({ t: 'ready' });
+    let result: Extract<ToClient, { t: 'result' }> | undefined;
+    let t = Date.now();
+    for (let n = 0; n < 60_000 && !result; n++) {
+      t += 50;
+      room?.pulse(t);
+      result ??= a.read().find((m): m is Extract<ToClient, { t: 'result' }> => m.t === 'result');
+      a.play(3);
+    }
+    expect(result?.ranked).toBe(false);
+    const kept = store.matchById(result?.id ?? -1);
+    expect(kept?.players.map((p) => [p.user, p.name])).toEqual([[users[0].id, 'Ana'], [null, 'Computer (normal)']]);
+    expect(kept?.players[1].left).toBe(false);
+    expect(result?.players[0].xp).toBeGreaterThan(0);
+    expect(store.rating(users[0].id, 'all')).toBeNull();
+  });
+});
+
 describe('the rankings API', () => {
   it('a page of a scope, where one signed in stands, a player’s page and a match: no accounts’ ids, no inputs', async () => {
     const { store, users, sessions } = accounts('Ana', 'Rui', 'Eva');
