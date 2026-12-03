@@ -137,8 +137,13 @@ export class AccountPane {
     go.type = 'submit';
     row.append(go);
     const val = (n: string): string => (form.querySelector(`input[name=${n}]`) as HTMLInputElement | null)?.value ?? '';
-    const after = (r: { ok: true; value: Me } | { ok: false; why: string }, done: string): void => {
-      if (r.ok) {
+    const after = (r: { ok: true; value: Me | null } | { ok: false; why: string }, done: string): void => {
+      if (r.ok && !r.value) {
+        // (an account asked for, and no session: the email says why, and what to do)
+        this.mode = 'signin';
+        this.said = done;
+        this.draw(pane);
+      } else if (r.ok) {
         this.me = r.value;
         this.mode = 'signin';
         this.said = done;
@@ -171,7 +176,7 @@ export class AccountPane {
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         why.textContent = 'Making your account…';
-        void this.client.signUp(val('username'), val('email'), val('password'), this.back()).then((r) => after(r, 'Your account is made. Open the link we sent to your email to confirm it.'));
+        void this.client.signUp(val('username'), val('email'), val('password'), this.back()).then((r) => after(r, 'Check your email to confirm your account.'));
       });
     } else if (this.mode === 'forgot') {
       box.prepend(note('Your account’s email: we send it a link to set a new password, good for an hour.'));

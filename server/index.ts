@@ -1,5 +1,5 @@
 /**
- * The room server: WebSockets on PORT (default 8787), one lobby of rooms in memory. Run it with `npm run server`; behind
+ * The room server: WebSockets on PORT (default 8787), its rooms in memory. Run it with `npm run server`; behind
  * a reverse proxy (nginx, Caddy) that ends TLS, the game connects with wss://. See docs/ARCHITECTURE.md, "Multiplayer".
  */
 import { mkdirSync } from 'node:fs';
@@ -8,7 +8,8 @@ import { createServer } from 'node:http';
 import { WebSocketServer, type WebSocket } from 'ws';
 import { Api } from './api';
 import { ResendMailer } from './mail';
-import { Lobby, type Peer } from './room';
+import type { Peer } from './room';
+import { Rooms } from './rooms';
 import { Results } from './results';
 import { SqliteStore } from './store';
 
@@ -30,14 +31,14 @@ const mailer = process.env.RESEND_API_KEY && process.env.MAIL_FROM ? new ResendM
 const origins = (process.env.GAME_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
 const api = new Api(store, { discord, mailer, origins });
 /** The rooms: matches that end are kept, and the ranked ones rated. */
-const lobby = new Lobby(new Results(store, api.config));
-api.rooms = () => lobby.open();
+const rooms = new Rooms(new Results(store, api.config));
+api.rooms = () => rooms.open();
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */
 const http = createServer((req, res) => {
   if (api.handles(req, res)) return;
   if (req.url === '/health') {
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ ok: true, rooms: lobby.rooms.size }));
+    res.end(JSON.stringify({ ok: true, rooms: rooms.size }));
     return;
   }
   res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
@@ -49,17 +50,17 @@ wss.on('connection', (ws: WebSocket) => {
   // (whatever one connection sends, the server goes on: an error is its, not everyone's)
   ws.on('message', (data) => {
     try {
-      lobby.hear(peer, String(data));
+      rooms.hear(peer, String(data));
     } catch (e) {
       console.warn(`[rooms] ${e instanceof Error ? e.message : String(e)}`);
       peer.send({ t: 'error', message: 'the room server could not take that' });
     }
   });
-  ws.on('close', () => lobby.gone(peer));
-  ws.on('error', () => lobby.gone(peer));
+  ws.on('close', () => rooms.gone(peer));
+  ws.on('error', () => rooms.gone(peer));
 });
-setInterval(() => lobby.sweep(IDLE_MS), 60 * 1000).unref();
+setInterval(() => rooms.sweep(IDLE_MS), 60 * 1000).unref();
 // (the clock: who holds the match too long, or is gone, has the computer play for them)
-setInterval(() => lobby.pulse(), 100).unref();
+setInterval(() => rooms.pulse(), 100).unref();
 http.listen(port);
 console.log(`Bugs in the Box rooms: ws://localhost:${port}`);

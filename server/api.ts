@@ -1,4 +1,4 @@
-import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
+import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
@@ -6,7 +6,7 @@ import { levelOf } from '../src/game/progress';
 import type { RoomListed } from '../src/net/protocol';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
-import { LogMailer, mailOf, type Mailer } from './mail';
+import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
 import type { MatchRecordRow, Store, User } from './store';
 
 /** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
@@ -21,19 +21,62 @@ const TRIES = 12;
 export const UNCONFIRMED_A_DAY = 3;
 const AGAIN_MS = 60_000;
 
+/** Passwords hashed at once, at most; more wait in a line this long, and beyond it are refused. */
+export const HASH_AT_ONCE = 2;
+export const HASH_WAITING = 20;
+/** Wrong passwords for one name, within this long (ms), before further tries for it are slowed, each by this (ms). */
+export const NAME_TRIES = 10;
+export const NAME_TRIES_MS = 15 * 60_000;
+export const NAME_SLOW_MS = 3000;
+
+/** scrypt on Node's thread pool, never on the event loop: the rooms' clocks go on while a password is hashed. */
+const scryptOf = (pass: string, salt: Buffer, length: number): Promise<Buffer> =>
+  new Promise((done, fail) => scrypt(pass, salt, length, (e, key) => (e ? fail(e) : done(key))));
+
 /** A password kept as `scrypt$salt$hash` (hex): never the password itself. */
-export function hashPassword(pass: string): string {
+export async function hashPassword(pass: string): Promise<string> {
   const salt = randomBytes(16);
-  return `scrypt$${salt.toString('hex')}$${scryptSync(pass, salt, 32).toString('hex')}`;
+  return `scrypt$${salt.toString('hex')}$${(await scryptOf(pass, salt, 32)).toString('hex')}`;
 }
 
-export function passwordIs(pass: string, kept: string | null): boolean {
+export async function passwordIs(pass: string, kept: string | null): Promise<boolean> {
   if (!kept) return false;
   const [kind, salt, hash] = kept.split('$');
   if (kind !== 'scrypt' || !salt || !hash) return false;
   const want = Buffer.from(hash, 'hex');
-  const got = scryptSync(pass, Buffer.from(salt, 'hex'), want.length);
+  const got = await scryptOf(pass, Buffer.from(salt, 'hex'), want.length);
   return got.length === want.length && timingSafeEqual(got, want);
+}
+
+/** Thrown by a `Line` that is full. */
+export class Busy extends Error {}
+
+/**
+ * A line for costly work (the passwords' hashing): `atOnce` jobs run at a time, `waiting` more wait their turn in
+ * order, and one more is refused (`Busy`): what the server spends on it is bounded whatever is asked of it.
+ */
+export class Line {
+  private running = 0;
+  private readonly queue: (() => void)[] = [];
+
+  constructor(
+    private readonly atOnce = HASH_AT_ONCE,
+    private readonly waiting = HASH_WAITING,
+  ) {}
+
+  async run<T>(job: () => Promise<T>): Promise<T> {
+    if (this.running < this.atOnce) this.running++;
+    else if (this.queue.length >= this.waiting) throw new Busy();
+    // (its turn is handed to it by the job that ends: the count of those running stays as it is)
+    else await new Promise<void>((turn) => this.queue.push(turn));
+    try {
+      return await job();
+    } finally {
+      const next = this.queue.shift();
+      if (next) next();
+      else this.running--;
+    }
+  }
 }
 
 /** Discord, if the server is set up for it (its application's id and secret, and where it sends players back). */
@@ -54,6 +97,10 @@ export interface ApiOptions {
    */
   readonly origins?: readonly string[];
   readonly clock?: () => number;
+  /** The line the passwords' hashing waits in (a test gives a shorter one). */
+  readonly line?: Line;
+  /** What waits (ms) before a slowed sign-in is looked at (a test gives its own). */
+  readonly wait?: (ms: number) => Promise<void>;
   /** What fetches from Discord (a test gives its own). */
   readonly fetcher?: typeof fetch;
 }
@@ -61,6 +108,8 @@ export interface ApiOptions {
 /**
  * The accounts' API, over plain HTTP (JSON; the session's token in `Authorization: Bearer`):
  * - `POST /api/signup` `{ name, email, password, back }`: the account, and a link to confirm its email sent to it;
+ *   `{ ok: true }` and no session, the same whether or not that email had an account (which then gets a mail saying
+ *   so instead): the game signs in next, with the name and the password;
  *   `POST /api/login` `{ name, password }`: `{ token, user }`;
  * - `POST /api/confirm` `{ token }` (the link's); `POST /api/confirm/again` `{ back }`: the link sent again;
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
@@ -84,6 +133,10 @@ export class Api {
   private readonly again = new Map<number, number>();
   /** Discord sign-ins on their way: the state sent, where to go back to, till when (ms). */
   private readonly states = new Map<string, { back: string; until: number }>();
+  /** Wrong passwords for each name (in lower case, whether or not there is such an account): how many, since when. */
+  private readonly wrong = new Map<string, { n: number; since: number }>();
+  private readonly line: Line;
+  private readonly wait: (ms: number) => Promise<void>;
   private readonly discord: DiscordApp | null;
   private readonly mailer: Mailer;
   private readonly origins: readonly string[];
@@ -105,6 +158,8 @@ export class Api {
     this.origins = o.origins ?? [];
     this.clock = o.clock ?? (() => Date.now());
     this.fetcher = o.fetcher ?? fetch;
+    this.line = o.line ?? new Line();
+    this.wait = o.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.config = new Config(store);
     this.goals = new Goals(store, this.config);
   }
@@ -113,7 +168,7 @@ export class Api {
   handles(req: IncomingMessage, res: ServerResponse): boolean {
     const url = new URL(req.url ?? '/', 'http://x');
     if (!url.pathname.startsWith('/api/')) return false;
-    void this.answer(req, res, url).catch(() => send(res, 500, { error: 'something went wrong' }));
+    void this.answer(req, res, url).catch((e) => (e instanceof Busy ? send(res, 429, { error: 'the server is busy: try in a moment' }) : send(res, 500, { error: 'something went wrong' })));
     return true;
   }
 
@@ -154,12 +209,7 @@ export class Api {
       const body = (await readBody(req)) ?? {};
       const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
       if (route === 'POST /api/signup') return this.signUp(res, who, str('name'), str('email').trim().toLowerCase(), str('password'), str('back'));
-      if (route === 'POST /api/login') {
-        const u = this.store.userByName(str('name'));
-        if (!u || !passwordIs(str('password'), u.pass)) return send(res, 401, { error: 'no such name, or not its password' });
-        const { pass: _, ...plain } = u;
-        return send(res, 200, this.signedIn(plain));
-      }
+      if (route === 'POST /api/login') return this.signIn(res, str('name'), str('password'));
       if (route === 'POST /api/forgot') return this.forgot(res, str('email').trim().toLowerCase(), str('back'));
       if (route === 'POST /api/confirm') {
         const l = this.store.useLink(str('token'), 'confirm', this.clock());
@@ -170,10 +220,12 @@ export class Api {
       // (a new password: the link's user, every other session ended; the email is theirs, so it is confirmed too)
       const why = passwordWhy(str('password'));
       if (why) return send(res, 400, { error: why });
+      // (hashed before the link is used: a line that is full then leaves the link good for another try)
+      const hash = await this.line.run(() => hashPassword(str('password')));
       const l = this.store.useLink(str('token'), 'reset', this.clock());
       const u = l ? this.store.userById(l.user) : null;
       if (!u) return send(res, 400, { error: 'that link is used, or too old: ask for another' });
-      this.store.setPassword(u.id, hashPassword(str('password')));
+      this.store.setPassword(u.id, hash);
       this.store.setConfirmed(u.id);
       this.store.endSessions(u.id);
       return send(res, 200, this.signedIn(this.store.userById(u.id) as User));
@@ -246,28 +298,71 @@ export class Api {
     const n = m && now - m.since < 24 * 3600 * 1000 ? m.n : 0;
     if (n >= UNCONFIRMED_A_DAY) return send(res, 429, { error: 'enough new accounts from here today' });
     if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
-    // (an email taken: said as for a name, not more; it may be theirs, and they can ask for a new password)
-    const u = this.store.createUser(name, email, hashPassword(password), null, now);
-    if (!u) return send(res, 409, { error: 'that email has an account: sign in, or ask for a new password' });
+    // (an email that has an account: the same answer, counted and timed the same (its password hashed too), and no
+    // account made; the email's owner is told, nobody else learns that it has one)
+    const hash = await this.line.run(() => hashPassword(password));
+    // (the name may have gone to another while this one's password was hashed)
+    if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
+    const u = this.store.createUser(name, email, hash, null, now);
     this.made.set(who, { n: n + 1, since: n === 0 ? now : (m as { since: number }).since });
-    await this.sendConfirm(u, back);
-    return send(res, 200, this.signedIn(u));
+    if (u) this.queue(this.confirmMail(u, back));
+    else this.queue(mailOf(email, 'Someone tried to make an account with your email', 'Someone tried to make an account in Bugs in the Box with your email, which already has one. If it was you, sign in with your name, or ask for a new password on the sign-in form.', 'Open the game', new URL(back).toString()));
+    return send(res, 200, { ok: true });
+  }
+
+  /**
+   * Signing in: one sentence for a wrong name and a wrong password. After `NAME_TRIES` wrong passwords for a name in
+   * `NAME_TRIES_MS`, each further try for it waits `NAME_SLOW_MS` first, whatever comes of it and whether or not
+   * there is such an account: guessing one account's password from many addresses is slow, and nothing is said.
+   */
+  private async signIn(res: ServerResponse, name: string, password: string): Promise<void> {
+    const key = name.toLowerCase();
+    const now = this.clock();
+    const w = this.wrong.get(key);
+    if (w && now - w.since >= NAME_TRIES_MS) this.wrong.delete(key);
+    else if (w && w.n >= NAME_TRIES) await this.wait(NAME_SLOW_MS);
+    const u = this.store.userByName(name);
+    if (!u || !(await this.line.run(() => passwordIs(password, u.pass)))) {
+      // (the list is kept short: names whose time has passed go when it grows)
+      if (this.wrong.size > 10_000) for (const [k, v] of this.wrong) if (now - v.since >= NAME_TRIES_MS) this.wrong.delete(k);
+      const had = this.wrong.get(key);
+      if (had) had.n++;
+      else if (this.wrong.size <= 10_000) this.wrong.set(key, { n: 1, since: now });
+      return send(res, 401, { error: 'no such name, or not its password' });
+    }
+    this.wrong.delete(key);
+    const { pass: _, ...plain } = u;
+    return send(res, 200, this.signedIn(plain));
+  }
+
+  /** An email on its way, not waited for: an answer takes the same time whether or not one goes. */
+  private queue(m: Mail | null): void {
+    if (m) void this.mailer.send(m).catch(() => false);
+  }
+
+  /** The email with a new link to confirm an account's address (none: an account with no email). */
+  private confirmMail(u: User, back: string): Mail | null {
+    if (!u.email) return null;
+    const token = this.store.newLink(u.id, 'confirm', back, this.clock() + CONFIRM_MS);
+    return mailOf(u.email, 'Confirm your email', `Hello ${u.name}: confirm this is your email, and your account is in the rankings and keeps your progress.`, 'Confirm my email', linkTo(back, 'confirm', token));
   }
 
   private async sendConfirm(u: User, back: string): Promise<void> {
-    if (!u.email) return;
-    const token = this.store.newLink(u.id, 'confirm', back, this.clock() + CONFIRM_MS);
-    await this.mailer.send(mailOf(u.email, 'Confirm your email', `Hello ${u.name}: confirm this is your email, and your account is in the rankings and keeps your progress.`, 'Confirm my email', linkTo(back, 'confirm', token)));
+    const m = this.confirmMail(u, back);
+    if (m) await this.mailer.send(m);
   }
 
-  /** A link to set a new password, if there is such an account: the same answer either way (nobody learns who has one). */
-  private async forgot(res: ServerResponse, email: string, back: string): Promise<void> {
+  /**
+   * A link to set a new password, if there is such an account: the same answer either way, and in the same time (the
+   * mail is not waited for), so nobody learns who has one.
+   */
+  private forgot(res: ServerResponse, email: string, back: string): void {
     if (emailWhy(email)) return send(res, 400, { error: 'that is not an email' });
     if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
     const u = this.store.userByEmail(email);
     if (u && u.discord === null) {
       const token = this.store.newLink(u.id, 'reset', back, this.clock() + RESET_MS);
-      await this.mailer.send(mailOf(email, 'A new password', `Hello ${u.name}: here is your link to set a new password. It works once, for an hour.`, 'Set a new password', linkTo(back, 'reset', token)));
+      this.queue(mailOf(email, 'A new password', `Hello ${u.name}: here is your link to set a new password. It works once, for an hour.`, 'Set a new password', linkTo(back, 'reset', token)));
     }
     return send(res, 200, { ok: true });
   }
