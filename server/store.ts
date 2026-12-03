@@ -117,6 +117,23 @@ export interface Store extends ConfigStore {
   matchById(id: number): MatchRecordRow | null;
   /** A user's last matches, the latest first. */
   matchesOf(user: number, limit: number): MatchRecordRow[];
+  /** A player's daily or weekly goals for a period (`d<day>`, `w<week>`), by slot; one set in its slot. */
+  goalSlots(user: number, period: string): string[];
+  setGoalSlot(user: number, period: string, slot: number, goal: string): void;
+  /** How far a goal is (its key: a period's goal, or a goal for good), and when it was done (null: not yet). */
+  goalProgress(user: number, key: string): { value: number; done: number | null };
+  setGoalProgress(user: number, key: string, value: number, done: number | null): void;
+  /** Daily goals swapped on a day. */
+  rerolls(user: number, day: number): number;
+  addReroll(user: number, day: number): void;
+  /** Titles, badges and colours a player owns, and the one of each it shows. */
+  rewardsOf(user: number): { kind: string; id: string; got: number }[];
+  giveReward(user: number, kind: string, id: string, now: number): void;
+  /** Boons a player has, and the games each has left. */
+  boonsOf(user: number): { id: string; games: number }[];
+  addBoon(user: number, id: string, games: number): void;
+  /** A game played with its boons: each has one less (gone at none). */
+  spendBoons(user: number): void;
   /** The rankings of a scope: those with minGames or more, by their shown rating (rating less spread deviations). */
   rankings(scope: string, minGames: number, spread: number, offset: number, limit: number): RankRow[];
   /** Where a user stands in them (1: first), if listed. */
@@ -183,6 +200,26 @@ export class SqliteStore implements Store {
       CREATE TABLE IF NOT EXISTS settings (
         id TEXT PRIMARY KEY,
         value REAL NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS goal_slots (
+        user INTEGER NOT NULL REFERENCES users(id), period TEXT NOT NULL, slot INTEGER NOT NULL, goal TEXT NOT NULL,
+        PRIMARY KEY (user, period, slot)
+      );
+      CREATE TABLE IF NOT EXISTS goal_progress (
+        user INTEGER NOT NULL REFERENCES users(id), key TEXT NOT NULL, value INTEGER NOT NULL, done INTEGER,
+        PRIMARY KEY (user, key)
+      );
+      CREATE TABLE IF NOT EXISTS rerolls (
+        user INTEGER NOT NULL REFERENCES users(id), day INTEGER NOT NULL, n INTEGER NOT NULL,
+        PRIMARY KEY (user, day)
+      );
+      CREATE TABLE IF NOT EXISTS rewards (
+        user INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL, id TEXT NOT NULL, got INTEGER NOT NULL,
+        PRIMARY KEY (user, kind, id)
+      );
+      CREATE TABLE IF NOT EXISTS boons (
+        user INTEGER NOT NULL REFERENCES users(id), id TEXT NOT NULL, games INTEGER NOT NULL,
+        PRIMARY KEY (user, id)
       );
       CREATE TABLE IF NOT EXISTS links (
         token TEXT PRIMARY KEY,
@@ -357,6 +394,53 @@ export class SqliteStore implements Store {
   matchesOf(u: number, limit: number): MatchRecordRow[] {
     const ids = this.db.prepare('SELECT match FROM match_players WHERE user = ? ORDER BY match DESC LIMIT ?').all(u, limit) as { match: number }[];
     return ids.map((r) => this.matchById(Number(r.match))).filter((m): m is MatchRecordRow => m !== null);
+  }
+
+  goalSlots(u: number, period: string): string[] {
+    return (this.db.prepare('SELECT goal FROM goal_slots WHERE user = ? AND period = ? ORDER BY slot').all(u, period) as { goal: string }[]).map((r) => String(r.goal));
+  }
+
+  setGoalSlot(u: number, period: string, slot: number, goal: string): void {
+    this.db.prepare('INSERT INTO goal_slots (user, period, slot, goal) VALUES (?, ?, ?, ?) ON CONFLICT(user, period, slot) DO UPDATE SET goal = excluded.goal').run(u, period, slot, goal);
+  }
+
+  goalProgress(u: number, key: string): { value: number; done: number | null } {
+    const r = this.db.prepare('SELECT value, done FROM goal_progress WHERE user = ? AND key = ?').get(u, key) as { value: number; done: number | null } | undefined;
+    return r ? { value: Number(r.value), done: r.done === null ? null : Number(r.done) } : { value: 0, done: null };
+  }
+
+  setGoalProgress(u: number, key: string, value: number, done: number | null): void {
+    this.db.prepare('INSERT INTO goal_progress (user, key, value, done) VALUES (?, ?, ?, ?) ON CONFLICT(user, key) DO UPDATE SET value = excluded.value, done = excluded.done').run(u, key, value, done);
+  }
+
+  rerolls(u: number, day: number): number {
+    const r = this.db.prepare('SELECT n FROM rerolls WHERE user = ? AND day = ?').get(u, day) as { n: number } | undefined;
+    return r ? Number(r.n) : 0;
+  }
+
+  addReroll(u: number, day: number): void {
+    this.db.prepare('INSERT INTO rerolls (user, day, n) VALUES (?, ?, 1) ON CONFLICT(user, day) DO UPDATE SET n = n + 1').run(u, day);
+  }
+
+  rewardsOf(u: number): { kind: string; id: string; got: number }[] {
+    return (this.db.prepare('SELECT kind, id, got FROM rewards WHERE user = ? ORDER BY got').all(u) as Record<string, unknown>[]).map((r) => ({ kind: String(r.kind), id: String(r.id), got: Number(r.got) }));
+  }
+
+  giveReward(u: number, kind: string, id: string, now: number): void {
+    this.db.prepare('INSERT OR IGNORE INTO rewards (user, kind, id, got) VALUES (?, ?, ?, ?)').run(u, kind, id, now);
+  }
+
+  boonsOf(u: number): { id: string; games: number }[] {
+    return (this.db.prepare('SELECT id, games FROM boons WHERE user = ? AND games > 0 ORDER BY id').all(u) as Record<string, unknown>[]).map((r) => ({ id: String(r.id), games: Number(r.games) }));
+  }
+
+  addBoon(u: number, id: string, games: number): void {
+    this.db.prepare('INSERT INTO boons (user, id, games) VALUES (?, ?, ?) ON CONFLICT(user, id) DO UPDATE SET games = games + excluded.games').run(u, id, games);
+  }
+
+  spendBoons(u: number): void {
+    this.db.prepare('UPDATE boons SET games = games - 1 WHERE user = ? AND games > 0').run(u);
+    this.db.prepare('DELETE FROM boons WHERE user = ? AND games <= 0').run(u);
   }
 
   rankings(scope: string, minGames: number, spread: number, offset: number, limit: number): RankRow[] {

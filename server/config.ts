@@ -25,6 +25,10 @@ export const CONFIG = {
   startVolatility: def({ id: 'glicko.startVolatility', label: 'Starting volatility', unit: '', min: 0.01, max: 0.2, step: 0.005, value: 0.06, help: "How much a new player's level is taken to change (Glicko-2 sigma)." }),
   tau: def({ id: 'glicko.tau', label: 'Volatility change', unit: '', min: 0.2, max: 1.5, step: 0.05, value: 0.5, help: 'How fast volatility itself may change (Glicko-2 tau): lower is steadier.' }),
   periodDays: def({ id: 'glicko.periodDays', label: 'Rating period', unit: 'days', min: 1, max: 60, step: 1, value: 7, help: "Each period a player does not play, the system grows less sure of their rating (its deviation grows), up to the starting one." }),
+  dailyGoals: def({ id: 'goals.daily', label: 'Daily goals', unit: 'goals', min: 0, max: 6, step: 1, value: 3, help: 'How many goals a player has each UTC day.' }),
+  weeklyGoals: def({ id: 'goals.weekly', label: 'Weekly goals', unit: 'goals', min: 0, max: 6, step: 1, value: 3, help: 'How many goals a player has each UTC week (from Monday).' }),
+  dailyRerolls: def({ id: 'goals.rerolls', label: 'Daily goal swaps', unit: 'a day', min: 0, max: 5, step: 1, value: 1, help: 'How many times a day a player may swap a daily goal (not done yet) for another.' }),
+  boonGames: def({ id: 'goals.boonGames', label: 'Games a boon lasts', unit: 'games', min: 1, max: 20, step: 1, value: 3, help: 'A boon a goal gives lasts this many solo or casual matches (never in ranked ones).' }),
 } as const;
 
 export type ConfigKey = keyof typeof CONFIG;

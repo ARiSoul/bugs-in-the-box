@@ -1,5 +1,6 @@
 import { levelAt, levelOf, passivesOf, worth, type Growth } from '../src/game/progress';
 import { Config } from './config';
+import { Goals, type GoalView } from './goals';
 import { idle, pairs, rate, type Rating } from './glicko';
 import type { Kept, PlayerRecord, Store, User } from './store';
 
@@ -35,10 +36,14 @@ export interface Ended {
  * count (`rankings.sameOpponentDaily`); the rest are kept, not rated. Every number is the server's settings'.
  */
 export class Results {
+  readonly goals: Goals;
+
   constructor(
     private readonly store: Store,
     private readonly config: Config,
-  ) {}
+  ) {
+    this.goals = new Goals(store, config);
+  }
 
   /** Who a session is (none, or out of date: nobody). */
   userOf(session: string | undefined, now: number): User | null {
@@ -74,8 +79,8 @@ export class Results {
     return { level: l.level, passives, items: {} };
   }
 
-  /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, and the experience each account got. */
-  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[] } {
+  /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, the experience each account got, and its goals that moved. */
+  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][] } {
     // (experience, as the game counts it, for every account that played to the end)
     const xp = e.seats.map((s) => (s.user && !s.left ? worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp : 0));
     e.seats.forEach((s, i) => {
@@ -85,7 +90,9 @@ export class Results {
     if (e.ranked && e.seats.every((s) => s.user !== null)) this.rate(e, ratings);
     const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));
     const id = this.store.addMatch({ code: e.code, ranked: e.ranked, started: e.started, ended: e.ended, scenario: e.scenario, players }, JSON.stringify(e.setup), JSON.stringify(e.inputs));
-    return { id, players, xp };
+    // (goals: every account that played to the end, solo matches too)
+    const goals = e.seats.map((s) => (s.user && !s.left ? this.goals.count(s.user, { species: s.species, scenario: e.scenario, ranked: e.ranked, won: s.place === 1, stats: s.stats }, e.ended) : []));
+    return { id, players, xp, goals };
   }
 
   private rate(e: Ended, out: Record<string, { before: number; after: number }>[]): void {

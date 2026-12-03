@@ -42,6 +42,17 @@ export interface Hold {
   readonly left: number;
 }
 
+/** A goal a match moved, as its player is told at the end: how far it is, whether done, what it gives. */
+export interface GoalMoved {
+  readonly id: string;
+  readonly kind: string;
+  readonly text: string;
+  readonly value: number;
+  readonly need: number;
+  readonly done: boolean;
+  readonly reward: { readonly kind: string; readonly id: string; readonly text: string; readonly look?: string; readonly games?: number } | null;
+}
+
 export type ToClient =
   /** The room is made, or joined: this client's seat (its team), and the token to come back with. */
   | { readonly t: 'seat'; readonly code: string; readonly seat: number; readonly token: string }
@@ -55,7 +66,7 @@ export type ToClient =
   /** A client's match went another way from the server's at this checkpoint. */
   | { readonly t: 'desync'; readonly tick: number; readonly seat: number }
   /** The match ended and the server kept it (`id`): where each seat finished, and its ratings before and after (a ranked one). */
-  | { readonly t: 'result'; readonly id: number; readonly ranked: boolean; readonly players: readonly { readonly seat: number; readonly place: number; readonly xp: number; readonly ratings: Readonly<Record<string, { before: number; after: number }>> }[] }
+  | { readonly t: 'result'; readonly id: number; readonly ranked: boolean; readonly players: readonly { readonly seat: number; readonly place: number; readonly xp: number; readonly ratings: Readonly<Record<string, { before: number; after: number }>> }[]; readonly goals?: readonly GoalMoved[] }
   /** The server plays `seat` itself (`on`), its player gone or holding the match too long; or no longer. */
   | { readonly t: 'standIn'; readonly seat: number; readonly on: boolean }
   /** What was sent was not taken (not its turn, a tick out of order...). */

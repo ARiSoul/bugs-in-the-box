@@ -288,7 +288,7 @@ export class Room {
     const l = this.lock as Lockstep;
     const m = l.match;
     const places = this.places();
-    const { id, players, xp } = r.finish({
+    const { id, players, xp, goals } = r.finish({
       code: this.code,
       ranked: this.ranked,
       started: this.startedAt,
@@ -307,7 +307,8 @@ export class Room {
       })),
     });
     const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p, i) => ({ seat: p.seat, place: p.place, xp: xp[i], ratings: p.ratings })) };
-    for (const s of this.seats) s?.peer?.send(said);
+    // (each seat its own goals that moved)
+    this.seats.forEach((s, i) => s?.peer?.send({ ...said, goals: goals[i] ?? [] }));
   }
 
   private startMessage(): ToClient {

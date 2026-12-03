@@ -4,6 +4,7 @@ import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
 import { Config } from './config';
+import { Goals } from './goals';
 import { LogMailer, mailOf, type Mailer } from './mail';
 import type { MatchRecordRow, Store, User } from './store';
 
@@ -64,6 +65,7 @@ export interface ApiOptions {
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
  *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
+ * - `GET /api/goals`: the player's goals page; `POST /api/goals/reroll` `{ slot }`: a daily goal swapped;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
  *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
@@ -87,6 +89,8 @@ export class Api {
   private readonly fetcher: typeof fetch;
   /** The server's settings (the rankings' numbers), changed by an admin. */
   readonly config: Config;
+  /** A player's goals (daily, weekly, quests, achievements). */
+  readonly goals: Goals;
 
   constructor(
     private readonly store: Store,
@@ -98,6 +102,7 @@ export class Api {
     this.clock = o.clock ?? (() => Date.now());
     this.fetcher = o.fetcher ?? fetch;
     this.config = new Config(store);
+    this.goals = new Goals(store, this.config);
   }
 
   /** Whether this request is the API's: then it answers it. */
@@ -204,6 +209,12 @@ export class Api {
         const why = this.config.set(typeof body.id === 'string' ? body.id : '', value);
         return why ? send(res, 400, { error: why }) : send(res, 200, { settings: this.config.all() });
       }
+    }
+    if (route === 'GET /api/goals') return send(res, 200, this.goals.page(user.id, this.clock()));
+    if (route === 'POST /api/goals/reroll') {
+      const body = (await readBody(req)) ?? {};
+      const why = this.goals.reroll(user.id, typeof body.slot === 'number' ? body.slot : -1, this.clock());
+      return why ? send(res, 400, { error: why }) : send(res, 200, this.goals.page(user.id, this.clock()));
     }
     if (route === 'PUT /api/profile') {
       const body = await readBody(req);
