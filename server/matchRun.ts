@@ -83,6 +83,10 @@ export class MatchRun {
   private readonly loading = new Map<number, number>();
   /** What the server has played for a seat, and not sent yet. */
   private served: { from: number; changes: InputChange[] } | null = null;
+  /** Called once, when the match is over (and kept, where matches are kept): the room goes on from there. */
+  onEnd: (() => void) | null = null;
+  /** Called when a seat's checkpoint differs from the server's (after every seat was told). */
+  onDesync: ((seat: number, tick: number) => void) | null = null;
 
   /**
    * The match of `setup`, made here (it throws what `setUp` throws: a setup that makes no match). The computer's own
@@ -149,6 +153,19 @@ export class MatchRun {
     }
   }
 
+  /**
+   * A seat's player left the match for good (it said so, or the room took it out): the computer plays its turns from
+   * now on, not only once its turn comes and it is found gone. The room has taken its connection from the seat.
+   */
+  leave(seat: number): void {
+    if (this.ended || this.stand.has(seat) || !this.room.seats[seat]) return;
+    this.flush();
+    this.stand.set(seat, new Brain(SKILLS[1], 7919 + seat));
+    if (this.hold?.seat === seat) this.hold = null;
+    if (this.lock.source === seat) this.servedAt = this.room.clock();
+    this.all({ t: 'standIn', seat, on: true });
+  }
+
   /** What a seat sent that is the match's: inputs, a checkpoint, a hold, its match made. */
   hear(seat: number, m: ToServer): void {
     const peer = this.room.seats[seat]?.peer;
@@ -203,6 +220,7 @@ export class MatchRun {
     if (m.phase === 'over' && !this.ended) {
       this.ended = true;
       this.finish();
+      this.onEnd?.();
     }
   }
 
@@ -305,6 +323,7 @@ export class MatchRun {
     if (ours === digest) return;
     if (this.desync < 0) this.desync = tick;
     this.all({ t: 'desync', tick, seat });
+    this.onDesync?.(seat, tick);
   }
 
   /**

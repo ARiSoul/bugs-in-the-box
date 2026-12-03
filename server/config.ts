@@ -29,6 +29,10 @@ export const CONFIG = {
   weeklyGoals: def({ id: 'goals.weekly', label: 'Weekly goals', unit: 'goals', min: 0, max: 6, step: 1, value: 3, help: 'How many goals a player has each UTC week (from Monday).' }),
   dailyRerolls: def({ id: 'goals.rerolls', label: 'Daily goal swaps', unit: 'a day', min: 0, max: 5, step: 1, value: 1, help: 'How many times a day a player may swap a daily goal (not done yet) for another.' }),
   boonGames: def({ id: 'goals.boonGames', label: 'Games a boon lasts', unit: 'games', min: 1, max: 20, step: 1, value: 3, help: 'A boon a goal gives lasts this many solo or casual matches (never in ranked ones).' }),
+  perAddress: def({ id: 'limits.perAddress', label: 'Connections an address', unit: 'connections', min: 1, max: 1000, step: 1, value: 8, help: 'How many connections (protocol 2) one address may have open at once; one more is told the server is full.' }),
+  connections: def({ id: 'limits.connections', label: 'Connections in all', unit: 'connections', min: 1, max: 100000, step: 1, value: 500, help: 'How many connections (protocol 2) the server takes at once; one more is told the server is full.' }),
+  rooms: def({ id: 'limits.rooms', label: 'Rooms', unit: 'rooms', min: 1, max: 10000, step: 1, value: 200, help: 'How many rooms (protocol 2) there may be at once; one more is refused: the server is full.' }),
+  matches: def({ id: 'limits.matches', label: 'Matches in play', unit: 'matches', min: 1, max: 10000, step: 1, value: 100, help: 'How many matches (protocol 2) may be in play at once; a Start beyond that is refused: the server is full.' }),
 } as const;
 
 export type ConfigKey = keyof typeof CONFIG;
