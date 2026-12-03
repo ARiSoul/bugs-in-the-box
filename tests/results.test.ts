@@ -6,7 +6,8 @@ import { Lockstep } from '../src/net/lockstep';
 import { PROTOCOL, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, setUp, type MatchSetup } from '../src/sim';
 import { Config, CONFIG } from '../server/config';
-import { Lobby, type Peer } from '../server/room';
+import type { Peer } from '../server/room';
+import { Rooms } from '../server/rooms';
 import { Results, type SeatEnd } from '../server/results';
 import { SqliteStore, type User } from '../server/store';
 import { Api } from '../server/api';
@@ -95,9 +96,9 @@ class Client {
   brain: Brain | null = null;
   private sent = 0;
   readonly peer: Peer = { send: (m) => this.inbox.push(JSON.parse(JSON.stringify(m)) as ToClient) };
-  constructor(private readonly lobby: Lobby) {}
+  constructor(private readonly rooms: Rooms) {}
   say(m: ToServer): void {
-    this.lobby.hear(this.peer, JSON.stringify(m));
+    this.rooms.hear(this.peer, JSON.stringify(m));
   }
   read(): ToClient[] {
     const got = this.inbox.splice(0);
@@ -157,25 +158,25 @@ describe('growth kept by the server', () => {
 describe('a ranked room', () => {
   it('needs accounts with confirmed emails, one seat an account; its rules are as shipped', () => {
     const { store, sessions, results } = accounts('Ana', 'Rui');
-    const lobby = new Lobby(results);
-    const guest = new Client(lobby);
+    const rooms = new Rooms(results);
+    const guest = new Client(rooms);
     guest.say({ t: 'create', protocol: PROTOCOL, name: 'x', setup: SETUP, ranked: true });
     expect(guest.read()).toEqual([{ t: 'error', message: 'a ranked room needs an account with its email confirmed' }]);
     const late = store.createUser('Late', 'late@example.pt', 'h', null, 0) as User;
     const lateSession = store.newSession(late.id, Date.now() + DAY);
-    const notYet = new Client(lobby);
+    const notYet = new Client(rooms);
     notYet.say({ t: 'create', protocol: PROTOCOL, name: 'x', setup: SETUP, ranked: true, session: lateSession });
     expect(notYet.read()[0]).toMatchObject({ t: 'error' });
-    const a = new Client(lobby);
+    const a = new Client(rooms);
     a.say({ t: 'create', protocol: PROTOCOL, name: 'whatever', setup: SETUP, ranked: true, session: sessions[0] });
     a.read();
-    const room = lobby.rooms.get(a.code);
+    const room = rooms.byCode.get(a.code);
     expect(room?.ranked).toBe(true);
     // (the same account again: no)
-    const twice = new Client(lobby);
+    const twice = new Client(rooms);
     twice.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'y', session: sessions[0] });
     expect(twice.read()).toEqual([{ t: 'error', message: 'that account already has a seat here' }]);
-    const b = new Client(lobby);
+    const b = new Client(rooms);
     b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'y', session: sessions[1] });
     const start = b.read().find((m) => m.t === 'start');
     expect(start && start.t === 'start' ? start.setup.tuning.changed : null).toEqual({});
@@ -184,9 +185,9 @@ describe('a ranked room', () => {
 
   it('played to its end: every side told where it finished and how its ratings went; the match kept', () => {
     const { store, users, sessions, results } = accounts('Ana', 'Rui');
-    const lobby = new Lobby(results);
-    const a = new Client(lobby);
-    const b = new Client(lobby);
+    const rooms = new Rooms(results);
+    const a = new Client(rooms);
+    const b = new Client(rooms);
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, ranked: true, session: sessions[0] });
     a.read();
     b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'b', session: sessions[1] });
@@ -213,35 +214,35 @@ describe('a ranked room', () => {
 
 describe('the list of rooms', () => {
   it('a room made to be listed is in it while it waits for players; not one made without, a solo one, a full one, or one nobody is in', () => {
-    const lobby = new Lobby();
+    const rooms = new Rooms();
     const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
-    const [a, b, c, d] = [new Client(lobby), new Client(lobby), new Client(lobby), new Client(lobby)];
+    const [a, b, c, d] = [new Client(rooms), new Client(rooms), new Client(rooms), new Client(rooms)];
     a.say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: ok, listed: true });
     a.read();
     b.say({ t: 'create', protocol: PROTOCOL, name: 'Rui', setup: ok });
     c.say({ t: 'create', protocol: PROTOCOL, name: 'Eva', setup: ok, listed: true, computers: [null, 'normal'] });
-    expect(lobby.open()).toEqual([{ code: a.code, by: 'Ana', scenario: ok.scenario, species: ok.teams.map((t) => t.species), taken: 1, seats: 2, ranked: false, size: ok.teams[0].size, turnSeconds: ok.rules.turnSeconds ?? 0 }]);
+    expect(rooms.open()).toEqual([{ code: a.code, by: 'Ana', scenario: ok.scenario, species: ok.teams.map((t) => t.species), taken: 1, seats: 2, ranked: false, size: ok.teams[0].size, turnSeconds: ok.rules.turnSeconds ?? 0 }]);
     // (its maker gone: not listed; back, listed again)
-    lobby.gone(a.peer);
-    expect(lobby.open()).toEqual([]);
-    const token = lobby.rooms.get(a.code)?.seats[0]?.token;
-    const a2 = new Client(lobby);
+    rooms.gone(a.peer);
+    expect(rooms.open()).toEqual([]);
+    const token = rooms.byCode.get(a.code)?.seats[0]?.token;
+    const a2 = new Client(rooms);
     a2.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token });
-    expect(lobby.open().map((r) => r.code)).toEqual([a.code]);
+    expect(rooms.open().map((r) => r.code)).toEqual([a.code]);
     // (full: the match starts, and it is listed no more)
     d.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Zé' });
-    expect(lobby.open()).toEqual([]);
+    expect(rooms.open()).toEqual([]);
   });
 
   it('anyone may ask the server for it', async () => {
     const { store } = accounts('Ana');
     const api = new Api(store);
-    const lobby = new Lobby();
-    api.rooms = () => lobby.open();
+    const rooms = new Rooms();
+    api.rooms = () => rooms.open();
     const server = createServer((req, res) => void api.handles(req, res));
     await new Promise<void>((r) => server.listen(0, r));
     const port = (server.address() as { port: number }).port;
-    const a = new Client(lobby);
+    const a = new Client(rooms);
     a.say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } }, listed: true });
     a.read();
     const got = (await (await fetch(`http://127.0.0.1:${port}/api/rooms`)).json()) as { rooms: { code: string; by: string }[] };
@@ -253,20 +254,20 @@ describe('the list of rooms', () => {
 describe('a solo room', () => {
   it('its computer seats are the server’s from the start: it plays with one player, to the end; kept, not ranked; the player’s experience given', () => {
     const { store, users, sessions, results } = accounts('Ana');
-    const lobby = new Lobby(results);
-    const a = new Client(lobby);
+    const rooms = new Rooms(results);
+    const a = new Client(rooms);
     // (ranked with a computer: no)
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, ranked: true, session: sessions[0], computers: [null, 'normal'] });
     expect(a.read()).toEqual([{ t: 'error', message: 'a ranked room has no computer seats' }]);
     // (a setup of another version: the room cannot start; it says so, and is gone; the server goes on)
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: SETUP, session: sessions[0], computers: [null, 'normal'] });
     expect(a.read().some((m) => m.t === 'error' && m.message.startsWith('this room cannot start'))).toBe(true);
-    expect(lobby.rooms.size).toBe(0);
+    expect(rooms.size).toBe(0);
     const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
     const got = a.read();
     expect(got.some((m) => m.t === 'start')).toBe(true);
-    const room = lobby.rooms.get(a.code);
+    const room = rooms.byCode.get(a.code);
     expect(room?.solo).toBe(true);
     a.say({ t: 'ready' });
     let result: Extract<ToClient, { t: 'result' }> | undefined;
@@ -289,17 +290,17 @@ describe('a solo room', () => {
 describe('what a room counts for the goals', () => {
   it('balloons on enemies, sneezes it caused, its decoys opened by an enemy, specials, builds, enemies off the map: each side its own', () => {
     const { sessions, results } = accounts('Ana');
-    const lobby = new Lobby(results);
-    const a = new Client(lobby);
+    const rooms = new Rooms(results);
+    const a = new Client(rooms);
     const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
     a.read();
-    const room = lobby.rooms.get(a.code) as unknown as { watch(e: unknown[]): void; counts: Record<string, number>[]; lastActive: number; lock: Lockstep };
-    const units = room.lock.match.units;
+    const run = rooms.byCode.get(a.code)?.run as unknown as { watch(e: unknown[]): void; counts: Record<string, number>[]; lastActive: number; lock: Lockstep };
+    const units = run.lock.match.units;
     const mine = units.find((u) => u.team === 0)?.id ?? 0;
     const theirs = units.find((u) => u.team === 1)?.id ?? 1;
-    room.lastActive = 0;
-    room.watch([
+    run.lastActive = 0;
+    run.watch([
       { type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 },
       { type: 'balloon', unit: mine, on: true, x: 0, y: 0, z: 0 },
       { type: 'pollen', x: 0, y: 0, z: 0, units: [theirs] },
@@ -307,32 +308,32 @@ describe('what a room counts for the goals', () => {
       { type: 'built', build: 1, unit: mine, weapon: 'rampart', pieces: [] },
       { type: 'fire', unit: mine, weapon: 'ant-column' },
     ]);
-    room.lastActive = 1;
-    room.watch([
+    run.lastActive = 1;
+    run.watch([
       { type: 'sneeze', unit: theirs, lost: false },
       { type: 'open', unit: theirs, kind: 'decoy', x: 0, y: 0, z: 0, id: 77, gain: 0, kept: false },
     ]);
-    expect(room.counts[0]).toMatchObject({ balloons: 1, sneezes: 1, gotchas: 1, builds: 1, specials: 1 });
-    expect(room.counts[1]).toMatchObject({ balloons: 0, sneezes: 0, gotchas: 0 });
+    expect(run.counts[0]).toMatchObject({ balloons: 1, sneezes: 1, gotchas: 1, builds: 1, specials: 1 });
+    expect(run.counts[1]).toMatchObject({ balloons: 0, sneezes: 0, gotchas: 0 });
   });
 
   it('a goal the match finishes is told to its player at once, once; it is kept only at the end', () => {
     const { store, users, sessions, results } = accounts('Ana');
     store.setGoalProgress(users[0].id, 'a-balloonist', 24, null);
-    const lobby = new Lobby(results);
-    const a = new Client(lobby);
+    const rooms = new Rooms(results);
+    const a = new Client(rooms);
     const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
     a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
     a.read();
-    const room = lobby.rooms.get(a.code) as unknown as { watch(e: unknown[]): void; lastActive: number; lock: Lockstep };
-    const theirs = room.lock.match.units.find((u) => u.team === 1)?.id ?? 1;
+    const run = rooms.byCode.get(a.code)?.run as unknown as { watch(e: unknown[]): void; lastActive: number; lock: Lockstep };
+    const theirs = run.lock.match.units.find((u) => u.team === 1)?.id ?? 1;
     const goals = (): string[] => a.read().flatMap((m) => (m.t === 'goal' ? [m.goal.id] : []));
-    room.lastActive = 0;
-    room.watch([{ type: 'fire', unit: 0, weapon: 'solder-blob' }]);
+    run.lastActive = 0;
+    run.watch([{ type: 'fire', unit: 0, weapon: 'solder-blob' }]);
     expect(goals()).toEqual([]);
-    room.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
+    run.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
     expect(goals()).toEqual(['a-balloonist']);
-    room.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
+    run.watch([{ type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 }]);
     expect(goals()).toEqual([]);
     // (not kept yet: the match is not over)
     expect(store.goalProgress(users[0].id, 'a-balloonist')).toMatchObject({ value: 24, done: null });
