@@ -144,7 +144,15 @@ export interface Growth {
   readonly level: number;
   readonly passives: readonly string[];
   readonly items: Readonly<Partial<Record<ItemKind, number>>>;
+  /** Boons a player won with goals, for some games (online, never in a ranked match; see `BOONS`). */
+  readonly boons?: readonly string[];
 }
+
+/**
+ * What a boon does in a match: one more use of each gag; a Flux Patch more in the bag; two builds in one turn, once
+ * a match (as Many Hands, and on top of it).
+ */
+export const BOONS = ['extra-gag', 'extra-item', 'twice'] as const;
 export const NO_GROWTH: Growth = { level: 1, passives: [], items: {} };
 
 /** What the computer makes of a level. */

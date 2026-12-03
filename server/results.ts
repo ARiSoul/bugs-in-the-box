@@ -1,4 +1,4 @@
-import { levelAt, levelOf, passivesOf, worth, type Growth } from '../src/game/progress';
+import { BOONS, levelAt, levelOf, passivesOf, worth, type Growth } from '../src/game/progress';
 import { Config } from './config';
 import { Goals, type GoalView } from './goals';
 import { idle, pairs, rate, type Rating } from './glicko';
@@ -15,6 +15,8 @@ export interface SeatEnd {
   readonly place: number;
   readonly left: boolean;
   readonly stats: Readonly<Record<string, number>>;
+  /** Whether it played with boons (they are spent: one game less). */
+  readonly boons?: boolean;
 }
 
 /** A match that ended, as its room has it. */
@@ -69,14 +71,15 @@ export class Results {
   /**
    * An account's growth with a species, as the server keeps it: its level from the experience the server gave it; the
    * passives its player brought, only those of the species and as many as that level allows; no items (online, what is
-   * carried is not the server's to check yet).
+   * carried is not the server's to check yet); the boons its goals gave it, if the match is not ranked.
    */
-  growthOf(user: number, species: string, brought?: Growth): Growth {
+  growthOf(user: number, species: string, brought?: Growth, ranked = false): Growth {
     const l = levelOf(this.store.xpOf(user, species));
     const may = Math.min(levelAt(l.level).actives, levelAt(l.level).points);
     const known = new Set(passivesOf(species).map((q) => q.id));
     const passives = [...new Set(brought?.passives ?? [])].filter((p) => known.has(p)).slice(0, may);
-    return { level: l.level, passives, items: {} };
+    const boons = ranked ? [] : this.store.boonsOf(user).map((b) => b.id).filter((b) => (BOONS as readonly string[]).includes(b));
+    return { level: l.level, passives, items: {}, ...(boons.length > 0 ? { boons } : {}) };
   }
 
   /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, the experience each account got, and its goals that moved. */
@@ -86,6 +89,8 @@ export class Results {
     e.seats.forEach((s, i) => {
       if (s.user && xp[i] > 0) this.store.addXp(s.user.id, s.species, xp[i]);
     });
+    // (a match not ranked was played with the boons each account had: one game less of each, before its goals give any)
+    if (!e.ranked) for (const s of e.seats) if (s.user && s.boons) this.store.spendBoons(s.user.id);
     const ratings: Record<string, { before: number; after: number }>[] = e.seats.map(() => ({}));
     if (e.ranked && e.seats.every((s) => s.user !== null)) this.rate(e, ratings);
     const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));

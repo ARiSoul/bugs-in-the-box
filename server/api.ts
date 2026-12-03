@@ -4,7 +4,7 @@ import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
 import { Config } from './config';
-import { Goals } from './goals';
+import { Goals, playerLevel } from './goals';
 import { LogMailer, mailOf, type Mailer } from './mail';
 import type { MatchRecordRow, Store, User } from './store';
 
@@ -65,7 +65,8 @@ export interface ApiOptions {
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
  *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
- * - `GET /api/goals`: the player's goals page; `POST /api/goals/reroll` `{ slot }`: a daily goal swapped;
+ * - `GET /api/goals`: the player's goals page (with what they own, their boons, their level); `POST /api/goals/reroll`
+ *   `{ slot }`: a daily goal swapped; `PUT /api/look` `{ title, colour, badges }`: what they show by their name;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
  *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
@@ -210,17 +211,21 @@ export class Api {
         return why ? send(res, 400, { error: why }) : send(res, 200, { settings: this.config.all() });
       }
     }
-    if (route === 'GET /api/goals') return send(res, 200, this.goals.page(user.id, this.clock()));
+    if (route === 'GET /api/goals') return send(res, 200, this.goalsPage(user.id));
+    if (route === 'PUT /api/look') {
+      const why = this.goals.setLook(user.id, (await readBody(req)) ?? {});
+      return why ? send(res, 400, { error: why }) : send(res, 200, this.goalsPage(user.id));
+    }
     if (route === 'POST /api/goals/reroll') {
       const body = (await readBody(req)) ?? {};
       const why = this.goals.reroll(user.id, typeof body.slot === 'number' ? body.slot : -1, this.clock());
-      return why ? send(res, 400, { error: why }) : send(res, 200, this.goals.page(user.id, this.clock()));
+      return why ? send(res, 400, { error: why }) : send(res, 200, this.goalsPage(user.id));
     }
     if (route === 'PUT /api/profile') {
       const body = await readBody(req);
       const teams = readTeams(body?.teams, SPECIES.map((s) => s.id));
       if (!teams) return send(res, 400, { error: 'names: up to 16 letters or digits each, six a creature' });
-      this.store.setProfile(user.id, { teams });
+      this.store.setProfile(user.id, { ...this.store.profile(user.id), teams });
       return send(res, 200, { profile: this.store.profile(user.id) });
     }
     return send(res, 404, { error: 'no such call' });
@@ -283,7 +288,7 @@ export class Api {
     return {
       scope: ok ? scope : 'all',
       minGames: min,
-      rows: rows.map((r, i) => ({ rank: offset + i + 1, name: r.name, rating: Math.round(r.shown), games: r.games, wins: r.wins })),
+      rows: rows.map((r, i) => ({ rank: offset + i + 1, name: r.name, rating: Math.round(r.shown), games: r.games, wins: r.wins, look: this.goals.lookOf(r.user) })),
       you: me && mine ? { name: me.name, rank: this.store.rankOf(me.id, scope, min, spread), rating: Math.round(mine.rating - spread * mine.rd), games: mine.games, wins: mine.wins } : null,
     };
   }
@@ -302,7 +307,17 @@ export class Api {
       }),
     );
     const growth = Object.fromEntries(SPECIES.map((s) => [s.id, levelOf(this.store.xpOf(u.id, s.id)).level]));
-    return { name: u.name, since: u.created, minGames: min, ratings, growth, matches: this.store.matchesOf(u.id, 20).map(publicMatch) };
+    return { name: u.name, since: u.created, minGames: min, ratings, growth, level: playerLevel(this.xpOf(u.id)).level, look: this.goals.lookOf(u.id), matches: this.store.matchesOf(u.id, 20).map(publicMatch) };
+  }
+
+  /** All the experience the server gave a player, every creature's. */
+  private xpOf(user: number): number {
+    return SPECIES.reduce((s, q) => s + this.store.xpOf(user, q.id), 0);
+  }
+
+  /** A player's goals page: its goals, what it owns and shows, its boons, its level. */
+  private goalsPage(user: number): Record<string, unknown> {
+    return { ...this.goals.page(user, this.clock()), ...this.goals.rewards(user, this.xpOf(user)), look: this.store.profile(user).look ?? {}, shown: this.goals.lookOf(user) };
   }
 
   private signedIn(u: User): { token: string; user: ReturnType<typeof ownUser> } {

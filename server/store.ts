@@ -20,6 +20,14 @@ export interface User {
 /** What a player shows of themselves: the names they give their bugs, by species (in the order their team takes them). */
 export interface Profile {
   readonly teams: Readonly<Record<string, readonly string[]>>;
+  /** What it shows by its name: a title, a name colour, up to three badges (ids of rewards it owns). */
+  readonly look?: Look;
+}
+
+export interface Look {
+  readonly title?: string;
+  readonly colour?: string;
+  readonly badges?: readonly string[];
 }
 
 export const EMPTY_PROFILE: Profile = Object.freeze({ teams: Object.freeze({}) });

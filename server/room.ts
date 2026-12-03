@@ -198,8 +198,10 @@ export class Room {
     // (a player signed in plays with the growth the server keeps for them: its level is the server's, not the one brought)
     const teams = this.setup.teams.map((t, i) => {
       const user = this.seats[i]?.user;
-      const brought = i >= 1 ? this.seats[i]?.growths?.[t.species] : t.growth;
-      const grown = t.growth === undefined ? t : user && this.results ? { ...t, growth: this.results.growthOf(user.id, t.species, brought) } : i >= 1 ? { ...t, growth: brought ?? { level: 1, passives: [], items: {} } } : t;
+      // (boons are only the server's to give: none that a page brought)
+      const own = i >= 1 ? this.seats[i]?.growths?.[t.species] : t.growth;
+      const brought = own ? { level: own.level, passives: own.passives, items: own.items } : undefined;
+      const grown = t.growth === undefined ? t : user && this.results ? { ...t, growth: this.results.growthOf(user.id, t.species, brought, this.ranked) } : { ...t, growth: brought ?? { level: 1, passives: [], items: {} } };
       const names = this.seats[i]?.names?.[t.species];
       return names && names.some((n) => n !== '') ? { ...grown, names } : grown;
     });
@@ -303,6 +305,7 @@ export class Room {
         species: t.species,
         place: places[i],
         left: this.left(i),
+        boons: (this.setup.teams[i].growth?.boons?.length ?? 0) > 0,
         stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i], ...this.counts[i] },
       })),
     });

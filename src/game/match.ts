@@ -1080,13 +1080,16 @@ export class Match {
         r.set(usesPool(w.id), w.species === undefined || w.species === t.species.id ? (w.start ?? 0) * (w.cls ? of(w.cls) : 1) + (w.kind === 'burst' ? spare : 0) : 0),
       );
       r.set(WORKS_POOL, WORKS);
-      r.set(AGAIN_POOL, t.growth?.passives.includes('many-hands') ? 1 : 0);
+      r.set(AGAIN_POOL, (t.growth?.passives.includes('many-hands') ? 1 : 0) + (t.growth?.boons?.includes('twice') ? 1 : 0));
+      // (a boon: one more use of each gag)
+      if (t.growth?.boons?.includes('extra-gag')) for (const g of GAGS) r.give(usesPool(WEAPONS[g].id), 1);
       r.set(CHARGE_POOL, 0);
       return r;
     });
     this.stock = this.pools.map((r) => poolView(WEAPONS.length, (i) => usesPool(WEAPONS[i].id), () => r));
     this.works = poolView(teams.length, () => WORKS_POOL, (i) => this.pools[i]);
-    this.bag = teams.map((t) => ({ ...t.growth?.items }));
+    // (a boon: a Flux Patch more)
+    this.bag = teams.map((t) => (t.growth?.boons?.includes('extra-item') ? { ...t.growth.items, patch: (t.growth.items.patch ?? 0) + 1 } : { ...t.growth?.items }));
     this.tally = teams.map(() => ({ damage: 0, kills: 0, blocked: 0, boxes: 0 }));
     this.skill = poolView(teams.length, () => CHARGE_POOL, (i) => this.pools[i]);
     this.takePassives();

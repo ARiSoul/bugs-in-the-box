@@ -51,8 +51,8 @@ export interface RewardDef {
 
 export const REWARDS: readonly RewardDef[] = [
   { kind: 'boon', id: 'extra-gag', text: 'One more use of each gag' },
-  { kind: 'boon', id: 'extra-item', text: 'One more item to start with' },
-  { kind: 'boon', id: 'twice', text: 'A weapon used twice in a turn, once a match' },
+  { kind: 'boon', id: 'extra-item', text: 'A Flux Patch more to start with' },
+  { kind: 'boon', id: 'twice', text: 'Two builds in one turn, once more a match' },
   { kind: 'title', id: 'colony-captain', text: 'Colony Captain' },
   { kind: 'title', id: 'web-master', text: 'Web Master' },
   { kind: 'title', id: 'survivor', text: 'The Survivor' },
@@ -147,6 +147,28 @@ const BY_ID = new Map(GOALS.map((q) => [q.id, q]));
 export const goalById = (id: string): Goal | undefined => BY_ID.get(id);
 export const rewardById = (kind: Reward['kind'], id: string): RewardDef | undefined => REWARDS.find((r) => r.kind === kind && r.id === id);
 
+/** A player's level, from all the experience the server gave it (every creature's): 1 to 50, each a hundred more than the last. */
+export const PLAYER_LEVELS = 50;
+export function playerLevel(xp: number): { level: number; into: number; next: number } {
+  let level = 1;
+  let left = Math.max(0, Math.floor(xp));
+  for (let need = 200; level < PLAYER_LEVELS && left >= need; need += 100) {
+    left -= need;
+    level++;
+  }
+  return { level, into: left, next: level >= PLAYER_LEVELS ? 0 : 200 + (level - 1) * 100 };
+}
+
+/** A look as others see it: the title's text, the colour's CSS, the badges' signs and names; only what is owned. */
+export interface LookView {
+  readonly title: string | null;
+  readonly colour: string | null;
+  readonly badges: readonly { readonly id: string; readonly look: string; readonly text: string }[];
+}
+
+/** The badges a player may show at once. */
+export const BADGES_SHOWN = 3;
+
 const DAY = 24 * 3600 * 1000;
 /** The UTC day of a time (days since 1970), and its UTC week (weeks since the Monday before 1970: 1 January 1970 was a Thursday). */
 export const dayOf = (t: number): number => Math.floor(t / DAY);
@@ -202,6 +224,52 @@ export class Goals {
     private readonly store: Store,
     private readonly config: Config,
   ) {}
+
+  /** What a player shows: what it chose, only as far as it owns it. */
+  lookOf(user: number): LookView {
+    const look = this.store.profile(user).look ?? {};
+    const owned = new Set(this.store.rewardsOf(user).map((r) => `${r.kind}:${r.id}`));
+    const has = (kind: string, id: string | undefined): id is string => id !== undefined && owned.has(`${kind}:${id}`);
+    return {
+      title: has('title', look.title) ? (rewardById('title', look.title)?.text ?? null) : null,
+      colour: has('colour', look.colour) ? (rewardById('colour', look.colour)?.look ?? null) : null,
+      badges: (look.badges ?? [])
+        .filter((b) => has('badge', b))
+        .slice(0, BADGES_SHOWN)
+        .map((b) => rewardById('badge', b) as RewardDef)
+        .map((d) => ({ id: d.id, look: d.look ?? '', text: d.text })),
+    };
+  }
+
+  /** Choose what to show (null, or none: nothing of that). Why not (null: done): one not owned. */
+  setLook(user: number, raw: Record<string, unknown>): string | null {
+    const owned = new Set(this.store.rewardsOf(user).map((r) => `${r.kind}:${r.id}`));
+    const one = (kind: string, v: unknown): string | undefined | false => (v === null || v === undefined || v === '' ? undefined : typeof v === 'string' && owned.has(`${kind}:${v}`) ? v : false);
+    const title = one('title', raw.title);
+    const colour = one('colour', raw.colour);
+    const list = Array.isArray(raw.badges) ? raw.badges : [];
+    const badges = list.map((b) => one('badge', b));
+    if (title === false || colour === false || badges.some((b) => b === false || b === undefined)) return 'only what you own';
+    if (badges.length > BADGES_SHOWN || new Set(badges).size !== badges.length) return `up to ${BADGES_SHOWN} badges, each once`;
+    const p = this.store.profile(user);
+    this.store.setProfile(user, { ...p, look: { ...(title ? { title } : {}), ...(colour ? { colour } : {}), ...(badges.length > 0 ? { badges: badges as string[] } : {}) } });
+    return null;
+  }
+
+  /** What a player owns (titles, badges, colours), its boons and the games each has left, its level. */
+  rewards(user: number, xp: number): { owned: (RewardDef & { got: number })[]; boons: (RewardDef & { games: number })[]; level: ReturnType<typeof playerLevel> } {
+    return {
+      owned: this.store.rewardsOf(user).flatMap((r) => {
+        const d = rewardById(r.kind as Reward['kind'], r.id);
+        return d ? [{ ...d, got: r.got }] : [];
+      }),
+      boons: this.store.boonsOf(user).flatMap((b) => {
+        const d = rewardById('boon', b.id);
+        return d ? [{ ...d, games: b.games }] : [];
+      }),
+      level: playerLevel(xp),
+    };
+  }
 
   /**
    * A player's daily (or weekly) goals now: picked the first time they are asked for in the period, by a seed, and kept

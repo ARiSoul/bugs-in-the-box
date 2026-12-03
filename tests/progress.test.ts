@@ -5,7 +5,7 @@ import { ITEM_KINDS } from '../src/game/items';
 import { Match, NO_INPUT, type MatchEvent, type MatchInput } from '../src/game/match';
 import { brings, computerGrowth, LEVELS, levelAt, levelOf, PASSIVES, passivesOf, worth, XP, xpFor } from '../src/game/progress';
 import { ANT, BEE, COCKROACH, SPECIES, SPIDER, type BugSpecies } from '../src/game/species';
-import { ANTHILL, COMB_WALL, HUSK, RAMPART, SHORT_CIRCUIT, SILK_CURTAIN, SOLDERING_IRON, WAX_NEST, WEAPONS, WEB_SHOT, type Weapon } from '../src/game/weapons';
+import { ANTHILL, BALLOON, COMB_WALL, DECOY_BOX, POLLEN_PUFF, HUSK, RAMPART, SHORT_CIRCUIT, SILK_CURTAIN, SOLDERING_IRON, WAX_NEST, WEAPONS, WEB_SHOT, type Weapon } from '../src/game/weapons';
 import { Profile } from '../src/ui/profile';
 import type { Terrain } from '../src/terrain/Terrain';
 import { world } from './helpers/worlds';
@@ -256,3 +256,19 @@ describe('passives', () => {
     expect(play()).toBe(play());
   }, 30000);
 });
+
+describe('boons (online, from goals)', () => {
+  it('one more use of each gag, a Flux Patch more, a second double build; nothing without them', () => {
+    const make = (boons?: string[]): Match =>
+      new Match(plain(), [{ name: 'A', species: ANT, color: 0, size: 1, growth: { level: 8, passives: [], items: { patch: 1 }, ...(boons ? { boons } : {}) } }, { name: 'B', species: ANT, color: 0, size: 1 }], 1, { placeBugs: false, wind: 0 });
+    const plainOne = make();
+    const boosted = make(['extra-gag', 'extra-item', 'twice']);
+    for (const w of [BALLOON, POLLEN_PUFF, DECOY_BOX]) expect(boosted.stock[0][at(w)]).toBe(plainOne.stock[0][at(w)] + 1);
+    expect(boosted.stock[1][at(BALLOON)]).toBe(plainOne.stock[1][at(BALLOON)]);
+    expect(boosted.bag[0].patch).toBe(2);
+    expect(plainOne.bag[0].patch).toBe(1);
+    const again = (m: Match): number => (m as unknown as { pools: { amount(p: string): number }[] }).pools[0].amount('again');
+    expect(again(boosted)).toBe(again(plainOne) + 1);
+  });
+});
+

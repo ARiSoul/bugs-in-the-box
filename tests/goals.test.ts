@@ -160,3 +160,48 @@ describe('the goals API', () => {
     }
   });
 });
+
+describe('rewards', () => {
+  it('a player level from all the experience: 1 to 50', async () => {
+    const { playerLevel } = await import('../server/goals');
+    expect(playerLevel(0)).toEqual({ level: 1, into: 0, next: 200 });
+    expect(playerLevel(199).level).toBe(1);
+    expect(playerLevel(200)).toEqual({ level: 2, into: 0, next: 300 });
+    expect(playerLevel(500).level).toBe(3);
+    expect(playerLevel(1e9)).toMatchObject({ level: 50, next: 0 });
+  });
+
+  it('boons go into a match that is not ranked, never a ranked one, and are spent by it', () => {
+    const { store, users, results } = world('Ana', 'Rui');
+    const u = users[0];
+    store.addBoon(u.id, 'extra-gag', 2);
+    store.addBoon(u.id, 'nonsense', 2);
+    expect(results.growthOf(u.id, 'ant', undefined, false).boons).toEqual(['extra-gag']);
+    expect(results.growthOf(u.id, 'ant', undefined, true).boons).toBeUndefined();
+    const end = (ranked: boolean) =>
+      results.finish({ code: 'X', ranked, started: MONDAY, ended: MONDAY, scenario: 'desk', setup: {}, inputs: [], seats: [{ seat: 0, user: u, name: 'Ana', species: 'ant', place: 2, left: false, boons: !ranked, stats: {} }, { seat: 1, user: users[1], name: 'Rui', species: 'ant', place: 1, left: false, stats: {} }] });
+    end(true);
+    expect(store.boonsOf(u.id).find((b) => b.id === 'extra-gag')?.games).toBe(2);
+    end(false);
+    expect(store.boonsOf(u.id).find((b) => b.id === 'extra-gag')?.games).toBe(1);
+  });
+
+  it('a look: only what one owns, up to three badges; what others see', () => {
+    const { store, users, goals } = world('Ana');
+    const u = users[0].id;
+    expect(goals.setLook(u, { title: 'veteran' })).toBe('only what you own');
+    store.giveReward(u, 'title', 'veteran', 1);
+    store.giveReward(u, 'colour', 'honey-gold', 1);
+    for (const b of ['first-win', 'hundred', 'builder', 'balloonist']) store.giveReward(u, 'badge', b, 1);
+    expect(goals.setLook(u, { badges: ['first-win', 'hundred', 'builder', 'balloonist'] })).toMatch(/up to 3/);
+    expect(goals.setLook(u, { badges: ['first-win', 'first-win'] })).toMatch(/each once/);
+    expect(goals.setLook(u, { title: 'veteran', colour: 'honey-gold', badges: ['hundred', 'first-win'] })).toBeNull();
+    expect(goals.lookOf(u)).toEqual({ title: 'Veteran', colour: '#f2c230', badges: [{ id: 'hundred', look: '✚', text: 'A hundred knocked out' }, { id: 'first-win', look: '★', text: 'First win' }] });
+    // (the bugs' names are kept beside it)
+    store.setProfile(u, { ...store.profile(u), teams: { ant: ['Zé'] } });
+    expect(goals.lookOf(u).title).toBe('Veteran');
+    expect(goals.setLook(u, {})).toBeNull();
+    expect(goals.lookOf(u)).toEqual({ title: null, colour: null, badges: [] });
+    expect(store.profile(u).teams).toEqual({ ant: ['Zé'] });
+  });
+});
