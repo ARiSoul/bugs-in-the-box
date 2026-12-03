@@ -4,6 +4,7 @@ import { SPECIES } from '../src/game/species';
 import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
 import type { RoomListed } from '../src/net/protocol';
+import type { RoomRow } from '../src/net/protocol2';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
@@ -146,6 +147,8 @@ export class Api {
   readonly config: Config;
   /** The rooms that wait for players, as the lobby lists them (set by the server; none: no list). */
   rooms: () => readonly RoomListed[] = () => [];
+  /** The public rooms that wait in their lobby (protocol 2), as the room browser's rows (set by the server; none: no list). */
+  rows: () => readonly RoomRow[] = () => [];
   /** A player's goals (daily, weekly, quests, achievements). */
   readonly goals: Goals;
 
@@ -191,7 +194,7 @@ export class Api {
     const who = req.socket.remoteAddress ?? '';
     if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
     // (the rooms that wait for players and are listed: for anyone)
-    if (route === 'GET /api/rooms') return send(res, 200, { rooms: this.rooms() });
+    if (route === 'GET /api/rooms') return send(res, 200, { rooms: this.rooms(), rows: this.rows() });
     // (what anyone may see: the rankings, a player's public page, a match)
     if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
     if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {

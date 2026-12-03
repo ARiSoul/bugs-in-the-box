@@ -1,0 +1,430 @@
+import { randomBytes } from 'node:crypto';
+import { BOONS, levelOf } from '../src/game/progress';
+import { SPECIES } from '../src/game/species';
+import { TUNING } from '../src/game/tuning';
+import { actionOf, createLobby, DEFAULT_CONFIG, type Identity, type LobbyConfig } from '../src/net/lobby';
+import { CODE_CHARS } from '../src/net/protocol';
+import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
+import { Config } from './config';
+import { playerLevel } from './goals';
+import { Bucket, LIMITS, Window } from './limits';
+import { LobbyRoom, type Entered, type RoomConn, type RoomHost, type Who, type Wire } from './lobbyRoom';
+import type { Results } from './results';
+import type { Store, User } from './store';
+
+export type { Wire } from './lobbyRoom';
+
+/** A connection on protocol 2: who it is (once it said `hello`), the room it is in, and its own limits. */
+interface Conn extends RoomConn {
+  readonly id: number;
+  /** When it opened, or was last refused at `hello` (ms): it says who it is within a while of that. */
+  since: number;
+  /** The last ping sent (its number, when), and when it was last heard. */
+  pingN: number;
+  pingAt: number;
+  heardAt: number;
+  readonly bucket: Bucket;
+  readonly lobbyBucket: Bucket;
+  closed: boolean;
+}
+
+export interface OnlineOptions {
+  /** The time now (ms). A test brings its own. */
+  readonly clock?: () => number;
+  /** A seed for a map (the server's draw, D33). */
+  readonly seed?: () => number;
+  readonly log?: (line: string) => void;
+  /** The lobby's own settings (the countdown, the rooms' defaults). */
+  readonly lobby?: LobbyConfig;
+  /** Whether a room code is taken elsewhere (protocol 1's rooms, while they live). */
+  readonly taken?: (code: string) => boolean;
+}
+
+const MINUTE = 60_000;
+/** The code a request is refused with when it asks for what this server does not do yet (ranked rooms, Quick Match, friends, chat). */
+export const UNAVAILABLE = 'unavailable';
+/** How an identity's key is made: an account's by its id, a guest's by its own key. Never sent to anyone. */
+const accountKey = (user: number): string => `a:${user}`;
+const guestKey = (key: string): string => `g:${key}`;
+
+/**
+ * The online side on protocol 2 (docs/ONLINE_PLAN.md, §10 and §11): every connection that said `hello`, who each is,
+ * and every room with a lobby. A connection says who it is once (a session, or a guest's key and name) and the server
+ * remembers it: no later message is asked who sent it. An identity has one live connection (a newer one replaces the
+ * older, and takes its place in its room); a connection is in one room at most. Every message is read by the
+ * protocol's reader, counted against the connection's limits, and answered by its number (`ok`, or `no` with a code).
+ */
+export class Online implements RoomHost {
+  readonly rooms = new Map<string, LobbyRoom>();
+  private readonly conns = new Map<Wire, Conn>();
+  /** The live connection of each identity, and the room each identity is a member of. */
+  private readonly byKey = new Map<string, Conn>();
+  private readonly roomOf = new Map<string, LobbyRoom>();
+  readonly config: Config;
+  clock: () => number;
+  seed: () => number;
+  log: (line: string) => void;
+  private readonly lobbyConfig: LobbyConfig;
+  private readonly taken: (code: string) => boolean;
+  private nextConn = 1;
+  private readonly madeMinute = new Window(LIMITS.createMinute, MINUTE);
+  private readonly madeHour = new Window(LIMITS.createHour, 60 * MINUTE);
+  private readonly joinFails = new Window(LIMITS.joinFails, MINUTE);
+  private sweptAt = 0;
+
+  constructor(
+    readonly store: Store,
+    readonly results: Results,
+    options: OnlineOptions = {},
+  ) {
+    this.config = new Config(store);
+    this.clock = options.clock ?? ((): number => Date.now());
+    this.seed = options.seed ?? ((): number => randomBytes(4).readUInt32BE(0));
+    this.log = options.log ?? ((): void => {});
+    this.lobbyConfig = options.lobby ?? DEFAULT_CONFIG;
+    this.taken = options.taken ?? ((): boolean => false);
+  }
+
+  // ---- connections ----
+
+  /** How many connections there are, and how many rooms. */
+  get connections(): number {
+    return this.conns.size;
+  }
+  get size(): number {
+    return this.rooms.size;
+  }
+  /** Matches in play. */
+  get matches(): number {
+    let n = 0;
+    for (const r of this.rooms.values()) if (r.state === 'match') n++;
+    return n;
+  }
+
+  /** A connection opened. False: it is one too many (it was told so, and closed). */
+  open(wire: Wire, now = this.clock()): boolean {
+    let same = 0;
+    for (const c of this.conns.values()) if (c.wire.address === wire.address) same++;
+    if (this.conns.size >= this.config.get('connections') || same >= this.config.get('perAddress')) {
+      wire.send({ t: 'bye', code: 'full', message: 'the server is full' });
+      wire.close();
+      return false;
+    }
+    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
+    return true;
+  }
+
+  /** A connection is not this protocol's after all (it spoke protocol 1): forgotten, not closed. */
+  release(wire: Wire): void {
+    const c = this.conns.get(wire);
+    if (c && !c.who) this.conns.delete(wire);
+  }
+
+  /** A connection closed. */
+  gone(wire: Wire, now = this.clock()): void {
+    const c = this.conns.get(wire);
+    if (c) this.drop(c, now);
+  }
+
+  private drop(c: Conn, now: number): void {
+    if (c.closed) return;
+    c.closed = true;
+    this.conns.delete(c.wire);
+    if (c.who && this.byKey.get(c.who.identity.key) === c) this.byKey.delete(c.who.identity.key);
+    c.room?.lost(c, now);
+  }
+
+  private bye(c: Conn, code: ByeCode, message: string, now: number): void {
+    c.wire.send({ t: 'bye', code, message });
+    this.drop(c, now);
+    c.wire.close();
+  }
+
+  private ok(c: Conn, n: number | undefined): void {
+    if (n !== undefined) c.wire.send({ t: 'ok', n });
+  }
+
+  private no(c: Conn, n: number | undefined, code: string, message: string, slot?: number): void {
+    if (n !== undefined) c.wire.send(slot === undefined ? { t: 'no', n, code, message } : { t: 'no', n, code, message, slot });
+  }
+
+  // ---- who a connection is ----
+
+  /** An account as the room server knows it now: its name and look, its levels, its bugs' names, its boons. */
+  whoOf(user: User): Who {
+    return { identity: this.identityOf(user), user };
+  }
+
+  private identityOf(user: User): Identity {
+    const levels: Record<string, number> = {};
+    let xp = 0;
+    for (const s of SPECIES) {
+      const own = this.store.xpOf(user.id, s.id);
+      xp += own;
+      levels[s.id] = levelOf(own).level;
+    }
+    const shown = this.results.goals.lookOf(user.id);
+    const badges = shown.badges.map((b) => b.look).filter((b) => b.length >= 1 && b.length <= 32);
+    const look: Look = { ...(shown.title ? { title: shown.title } : {}), ...(shown.colour ? { color: shown.colour } : {}), ...(badges.length > 0 ? { badges } : {}) };
+    const boons = this.store.boonsOf(user.id).map((b) => b.id).filter((b) => (BOONS as readonly string[]).includes(b));
+    return { key: accountKey(user.id), name: user.name, guest: false, confirmed: user.confirmed, ...(Object.keys(look).length > 0 ? { look } : {}), level: playerLevel(xp).level, levels, names: this.store.profile(user.id).teams, boons };
+  }
+
+  private youOf(who: Who): You {
+    const i = who.identity;
+    return { kind: who.user ? 'account' : 'guest', id: who.user?.id ?? 0, name: i.name, ...(i.look ? { look: i.look } : {}), ...(i.level === undefined ? {} : { level: i.level }), confirmed: i.confirmed };
+  }
+
+  /**
+   * Who a connection says it is: its session's account; a guest, with no session or with one that has ended (`ended`).
+   * A refusal: a session that has ended and no guest to go on as (`session`), a guest's name that is an account's (`name-taken`, D8).
+   */
+  private whoIs(m: { readonly session?: string; readonly guest?: GuestId }, now: number): (Who & { readonly ended: boolean }) | { readonly code: string; readonly message: string } {
+    let ended = false;
+    if (m.session !== undefined) {
+      const user = this.results.userOf(m.session, now);
+      if (user) return { ...this.whoOf(user), ended: false };
+      if (!m.guest) return { code: 'session', message: 'that session has ended' };
+      ended = true;
+    }
+    const g = m.guest as GuestId;
+    if (this.store.userByName(g.name)) return { code: 'name-taken', message: 'that name belongs to an account' };
+    return { identity: { key: guestKey(g.key), name: g.name, guest: true, confirmed: false }, user: null, ended };
+  }
+
+  private welcome(c: Conn, now: number, room?: Entered): void {
+    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs }, ...(room ? { room } : {}) });
+  }
+
+  /** A connection is `who` from now: the older connection of that identity is replaced, and its room is this one's. */
+  private become(c: Conn, who: Who, now: number): void {
+    const key = who.identity.key;
+    const old = this.byKey.get(key);
+    if (old && old !== c) this.bye(old, 'replaced', 'this player is now connected from somewhere else', now);
+    if (c.who && c.who.identity.key !== key && this.byKey.get(c.who.identity.key) === c) this.byKey.delete(c.who.identity.key);
+    c.who = who;
+    this.byKey.set(key, c);
+  }
+
+  private hello(c: Conn, m: ToServer2Of<'hello'>, now: number): void {
+    if (c.who) return this.no(c, m.n, 'state', 'hello was said already');
+    if (m.protocol !== PROTOCOL2) return this.bye(c, 'protocol', `this server speaks protocol ${PROTOCOL2}`, now);
+    const shipped = TUNING.defaults();
+    if (m.build.tuning.version !== shipped.version || m.build.tuning.hash !== shipped.hash) return this.bye(c, 'build', 'another build of the game', now);
+    const who = this.whoIs(m, now);
+    if ('code' in who) {
+      // (it may say hello again, as someone else: the gate asks, D61)
+      c.since = now;
+      return this.no(c, m.n ?? 0, who.code, who.message);
+    }
+    if (who.ended) c.wire.send({ t: 'notice', code: 'session', message: 'that session has ended: going on as a guest' });
+    this.become(c, who, now);
+    // (a room it is a member of: by who it is, or by the token it kept, D61)
+    let room = this.roomOf.get(who.identity.key);
+    if (!room && m.resume) {
+      const r = this.rooms.get(m.resume.code);
+      const member = r?.memberByToken(m.resume.token);
+      if (r && member !== undefined) {
+        const live = r.connOf(member) as Conn | undefined;
+        if (live) this.bye(live, 'replaced', 'this seat is now taken from somewhere else', now);
+        if (r.identify(member, who, now) === null) room = r;
+      }
+    }
+    const entered = room && room.join(c, now) === null ? room : undefined;
+    this.ok(c, m.n);
+    this.welcome(c, now, entered?.entry(c));
+    entered?.catchUp(c);
+  }
+
+  private identify(c: Conn, m: ToServer2Of<'identify'>, now: number): void {
+    const who = this.whoIs(m, now);
+    if ('code' in who) return this.no(c, m.n, who.code, who.message);
+    const key = who.identity.key;
+    const theirs = this.roomOf.get(key);
+    if (c.room) {
+      // (the join's checks again, for who it is now: D61)
+      if (theirs && theirs !== c.room) return this.no(c, m.n, 'seated', 'that player is in another room');
+      const why = c.room.identify(c.member, who, now);
+      if (why) return this.no(c, m.n, why.code, why.message);
+    }
+    this.become(c, who, now);
+    const entered = !c.room && theirs && theirs.join(c, now) === null ? theirs : undefined;
+    this.ok(c, m.n);
+    this.welcome(c, now, entered?.entry(c));
+    entered?.catchUp(c);
+  }
+
+  // ---- what a room needs of the server (RoomHost) ----
+
+  left(room: LobbyRoom, key: string): void {
+    if (this.roomOf.get(key) === room) this.roomOf.delete(key);
+  }
+
+  entered(room: LobbyRoom, key: string): void {
+    this.roomOf.set(key, room);
+  }
+
+  closed(room: LobbyRoom): void {
+    if (this.rooms.get(room.code) === room) this.rooms.delete(room.code);
+    for (const [key, r] of this.roomOf) if (r === room) this.roomOf.delete(key);
+  }
+
+  // ---- messages ----
+
+  /** A message from a connection. It never throws for what a client sent. */
+  hear(wire: Wire, raw: string, now = this.clock()): void {
+    const c = this.conns.get(wire);
+    if (!c || c.closed) return;
+    c.heardAt = now;
+    if (!c.bucket.take(now)) return this.bye(c, 'flood', 'too many messages', now);
+    const m = readToServer2(raw);
+    if (!m) {
+      // (not understood: answered, if it has a number to answer by)
+      const n = looseN(raw);
+      if (!c.who) return this.bye(c, 'protocol', 'hello comes first', now);
+      return this.no(c, n, 'bad', 'not understood');
+    }
+    if (m.t === 'pong') return;
+    if (m.t === 'bye') {
+      // (leaving the online side leaves the room)
+      if (c.room) c.room.act(c, { t: 'leave' }, now);
+      this.drop(c, now);
+      return c.wire.close();
+    }
+    if (m.t === 'hello') return this.hello(c, m, now);
+    if (!c.who) return this.bye(c, 'protocol', 'hello comes first', now);
+    // (the match's own: as many as a turn sends)
+    if (m.t === 'inputs' || m.t === 'check' || m.t === 'hold' || m.t === 'loaded') {
+      if (c.room) c.room.hearMatch(c, m, now);
+      else if (m.t === 'inputs') c.wire.send({ t: 'refused', why: 'not in a room' });
+      return;
+    }
+    if (!c.lobbyBucket.take(now)) return this.no(c, m.n, 'flood', 'too many requests: wait a moment');
+    switch (m.t) {
+      case 'identify':
+        return this.identify(c, m, now);
+      case 'room.create':
+        return this.create(c, m, now);
+      case 'room.join':
+        return this.join(c, m, now);
+      // (not in this server yet: ranked and Quick Match, the pushed list, friends' invites, chat)
+      case 'room.quick':
+      case 'rooms.watch':
+      case 'lobby.invite':
+      case 'invite.seen':
+      case 'say':
+        return this.no(c, m.n, UNAVAILABLE, 'not on this server yet');
+      case 'here':
+        if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
+        c.room.heard(now);
+        return this.ok(c, m.n);
+      default:
+        return this.lobby(c, m, now);
+    }
+  }
+
+  private create(c: Conn, m: ToServer2Of<'room.create'>, now: number): void {
+    const who = c.who as Who;
+    if (c.room) return this.no(c, m.n, 'in-room', 'already in a room');
+    if (m.ranked) return this.no(c, m.n, UNAVAILABLE, 'ranked rooms are not on this server yet');
+    const keys = [`addr:${c.wire.address}`, who.identity.key];
+    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
+    const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: false, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed() }, this.lobbyConfig);
+    if (!r.ok) return this.no(c, m.n, r.code, r.message, r.slot);
+    for (const k of keys) {
+      this.madeMinute.add(k, now);
+      this.madeHour.add(k, now);
+    }
+    const room = new LobbyRoom(this, r.lobby, c, now);
+    this.rooms.set(room.code, room);
+    this.ok(c, m.n);
+    c.wire.send({ t: 'room', ...room.entry(c) });
+  }
+
+  private join(c: Conn, m: ToServer2Of<'room.join'>, now: number): void {
+    if (c.room) {
+      // (the room it is in: told again; another: one room a connection)
+      if (c.room.code !== m.code) return this.no(c, m.n, 'in-room', 'already in a room');
+      this.ok(c, m.n);
+      return c.wire.send({ t: 'room', ...c.room.entry(c) });
+    }
+    const keys = [`conn:${c.id}`, `addr:${c.wire.address}`];
+    if (keys.some((k) => this.joinFails.full(k, now))) return this.no(c, m.n, 'flood', 'too many tries: wait a moment');
+    const room = this.rooms.get(m.code);
+    const why = room ? room.join(c, now) : ({ code: 'no-room', message: `no room ${m.code}` } as const);
+    if (why || !room) {
+      for (const k of keys) this.joinFails.add(k, now);
+      return this.no(c, m.n, why?.code ?? 'no-room', why?.message ?? '');
+    }
+    this.ok(c, m.n);
+    c.wire.send({ t: 'room', ...room.entry(c) });
+    room.catchUp(c);
+  }
+
+  private lobby(c: Conn, m: ToServer2, now: number): void {
+    const a = actionOf(m);
+    if (!a) return this.no(c, m.n, 'bad', 'not understood');
+    if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
+    if (a.t === 'ranked' && a.on) return this.no(c, m.n, UNAVAILABLE, 'ranked rooms are not on this server yet');
+    if (a.t === 'start' && this.matches >= this.config.get('matches')) return this.no(c, m.n, 'full', 'the server is full: try in a moment');
+    // (the answer first, then the room as it is now)
+    const why = c.room.act(c, a, now, () => this.ok(c, m.n));
+    if (why) this.no(c, m.n, why.code, why.message, why.slot);
+  }
+
+  // ---- the clock ----
+
+  /** The clock, every tenth of a second or so: connections that said nothing, the pings, the rooms' own clocks. */
+  pulse(now = this.clock()): void {
+    for (const c of [...this.conns.values()]) {
+      if (!c.who && now - c.since >= LIMITS.helloMs) this.bye(c, 'idle', 'no hello', now);
+      else if (now - c.heardAt >= LIMITS.silentMs) this.bye(c, 'idle', 'no answer', now);
+      else if (now - c.pingAt >= LIMITS.pingMs) {
+        c.pingAt = now;
+        c.pingN = c.pingN >= N_MOST ? 1 : c.pingN + 1;
+        c.wire.send({ t: 'ping', n: c.pingN });
+      }
+    }
+    for (const r of [...this.rooms.values()]) r.pulse(now);
+    if (now - this.sweptAt >= MINUTE) {
+      this.sweptAt = now;
+      this.madeMinute.sweep(now);
+      this.madeHour.sweep(now);
+      this.joinFails.sweep(now);
+    }
+  }
+
+  // ---- the list of rooms ----
+
+  /** The public rooms that wait for players in their lobby, the newest first (at most `max`). */
+  listed(max = 50): RoomRow[] {
+    const out: RoomRow[] = [];
+    for (const r of [...this.rooms.values()].reverse()) {
+      const row = r.row();
+      if (row) out.push(row);
+      if (out.length >= max) break;
+    }
+    return out;
+  }
+
+  private newCode(): string {
+    for (;;) {
+      const b = randomBytes(4);
+      const code = [...b].map((x) => CODE_CHARS[x % CODE_CHARS.length]).join('');
+      if (!this.rooms.has(code) && !this.taken(code)) return code;
+    }
+  }
+}
+
+/** The number of a message that was not understood, if it has one to answer by. */
+function looseN(raw: string): number | undefined {
+  if (typeof raw !== 'string' || raw.length > MAX_TO_SERVER) return undefined;
+  try {
+    const m: unknown = JSON.parse(raw);
+    const n = typeof m === 'object' && m !== null ? (m as { n?: unknown }).n : undefined;
+    return typeof n === 'number' && Number.isInteger(n) && n >= 0 && n <= N_MOST ? n : undefined;
+  } catch {
+    return undefined;
+  }
+}
