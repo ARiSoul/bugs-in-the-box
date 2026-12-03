@@ -6,11 +6,55 @@ export interface Me {
   readonly profile: { readonly teams: Readonly<Record<string, readonly string[]>> };
 }
 
+/** What a player shows by their name: a title, a name colour (CSS), badges (a sign and a name each). */
+export interface LookView {
+  readonly title: string | null;
+  readonly colour: string | null;
+  readonly badges: readonly { readonly id: string; readonly look: string; readonly text: string }[];
+}
+
+/** A reward: a boon (for some games), a title, a badge, a name colour. */
+export interface RewardView {
+  readonly kind: 'boon' | 'title' | 'badge' | 'colour';
+  readonly id: string;
+  readonly text: string;
+  readonly look?: string;
+  readonly games?: number;
+}
+
+/** A goal and how far it is. */
+export interface GoalView {
+  readonly id: string;
+  readonly kind: 'daily' | 'weekly' | 'quest' | 'achievement';
+  readonly text: string;
+  readonly value: number;
+  readonly need: number;
+  readonly done: boolean;
+  readonly reward: RewardView | null;
+  readonly slot?: number;
+}
+
+/** A player's goals page: goals, swaps left, when the day and the week end; what they own and show, their boons, their level. */
+export interface GoalsPage {
+  readonly daily: readonly GoalView[];
+  readonly weekly: readonly GoalView[];
+  readonly quests: readonly GoalView[];
+  readonly achievements: readonly GoalView[];
+  readonly rerolls: number;
+  readonly dayEnds: number;
+  readonly weekEnds: number;
+  readonly owned: readonly (RewardView & { got: number })[];
+  readonly boons: readonly (RewardView & { games: number })[];
+  readonly level: { readonly level: number; readonly into: number; readonly next: number };
+  readonly look: { readonly title?: string; readonly colour?: string; readonly badges?: readonly string[] };
+  readonly shown: LookView;
+}
+
 /** A page of the rankings, as the server gives it. */
 export interface Rankings {
   readonly scope: string;
   readonly minGames: number;
-  readonly rows: readonly { readonly rank: number; readonly name: string; readonly rating: number; readonly games: number; readonly wins: number }[];
+  readonly rows: readonly { readonly rank: number; readonly name: string; readonly rating: number; readonly games: number; readonly wins: number; readonly look?: LookView }[];
   readonly you: { readonly name: string; readonly rank: number | null; readonly rating: number; readonly games: number; readonly wins: number } | null;
 }
 
@@ -31,6 +75,8 @@ export interface PlayerPage {
   readonly minGames: number;
   readonly ratings: Readonly<Record<string, { rating: number; games: number; wins: number; rank: number | null }>>;
   readonly growth: Readonly<Record<string, number>>;
+  readonly level?: number;
+  readonly look?: LookView;
   readonly matches: readonly MatchPage[];
 }
 
@@ -124,6 +170,21 @@ export class AccountClient {
   /** A page of the rankings of a scope ('all', or a species), and where this player stands, if signed in. */
   rankings(scope: string): Promise<Answer<Rankings>> {
     return this.call('GET', `/api/rankings?scope=${encodeURIComponent(scope)}`);
+  }
+
+  /** The signed-in player's goals, what they own, their boons and level. */
+  goals(): Promise<Answer<GoalsPage>> {
+    return this.call('GET', '/api/goals');
+  }
+
+  /** Swap a daily goal for another (once a day). */
+  reroll(slot: number): Promise<Answer<GoalsPage>> {
+    return this.call('POST', '/api/goals/reroll', { slot });
+  }
+
+  /** Choose what to show by one's name (ids of what one owns). */
+  saveLook(look: { title?: string; colour?: string; badges: readonly string[] }): Promise<Answer<GoalsPage>> {
+    return this.call('PUT', '/api/look', look);
   }
 
   /** A player's public page. */

@@ -76,6 +76,7 @@ import { MapSight } from './game/mapSight';
 import { AccountClient, httpOf } from './net/account';
 import { AccountPane } from './ui/accountPane';
 import { RankingsPage } from './ui/rankingsPage';
+import { GoalsPage } from './ui/goalsPage';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { EVERY, groundDigest, Recorder, type InputChange, type MatchRecord, type MatchSetup } from './sim';
 import { NetClient, serverUrl, tokenKey } from './net/client';
@@ -2009,9 +2010,18 @@ rankingsButton.addEventListener('click', () => {
   rankingsPage.open();
   rankingsButton.blur();
 });
+/** The goals (the server's, for a player signed in), beside the rankings. */
+const goalsPage = new GoalsPage(account);
+const goalsButton = document.createElement('button');
+goalsButton.className = 'account-open';
+goalsButton.textContent = 'Goals';
+goalsButton.addEventListener('click', () => {
+  goalsPage.open();
+  goalsButton.blur();
+});
 const topRight = document.createElement('div');
 topRight.className = 'menu-top';
-topRight.append(rankingsButton, accountButton);
+topRight.append(goalsButton, rankingsButton, accountButton);
 setup.root.append(soundMenu.panel(), gear, topRight, speciesPage.root);
 // (an email's link: the Account tab, to confirm, or to set a new password; also when it comes to a page already open)
 function openByLink(): void {
@@ -2888,6 +2898,10 @@ if (online) {
         const r = p.ratings.all;
         const sign = (n: number): string => (n >= 0 ? `+${n}` : String(n));
         resultLine = `${p.place === 1 ? 'Won' : `Place ${p.place} of ${m.players.length}`}${m.ranked && r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : m.ranked ? '' : ' · not ranked'}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
+        // (and the goals it moved: the ones done first, with what they gave)
+        const goals = [...(m.goals ?? [])].sort((a, b) => Number(b.done) - Number(a.done));
+        if (goals.length > 0) resultLine += `
+Goals: ${goals.map((q) => (q.done ? `✓ ${q.text}${q.reward ? ` (${q.reward.text})` : ''}` : `${q.text} ${q.value}/${q.need}`)).join(' · ')}`;
         ending.rated(resultLine);
       }
     }

@@ -1,5 +1,6 @@
 import { SPECIES } from '../game/species';
 import type { AccountClient, MatchPage, PlayerPage, Rankings } from '../net/account';
+import { lookName } from './goalsPage';
 import { letters } from './lettering';
 
 const PLURAL: Readonly<Record<string, string>> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Cockroaches', bee: 'Bees' };
@@ -123,7 +124,7 @@ export class RankingsPage {
     for (const row of r.rows) {
       const tr = document.createElement('tr');
       if (r.you && row.name === r.you.name) tr.className = 'mine';
-      tr.innerHTML = `<td>${row.rank}</td><td><button class="rank-name">${escape(row.name)}</button></td><td>${row.rating}</td><td>${row.games}</td><td>${row.wins}</td>`;
+      tr.innerHTML = `<td>${row.rank}</td><td><button class="rank-name">${lookName(row.name, row.look)}</button></td><td>${row.rating}</td><td>${row.games}</td><td>${row.wins}</td>`;
       (tr.querySelector('button') as HTMLButtonElement).addEventListener('click', () => this.open_(row.name));
       tb.append(tr);
     }
@@ -141,8 +142,8 @@ export class RankingsPage {
     this.body.innerHTML = '';
     const h = document.createElement('h4');
     h.className = 'rank-player';
-    h.textContent = p.name;
-    this.body.append(h, note(`Playing since ${new Date(p.since).toLocaleDateString()}.`));
+    h.innerHTML = lookName(p.name, p.look);
+    this.body.append(h, note(`Playing since ${new Date(p.since).toLocaleDateString()}.${p.level ? ` Player level ${p.level}.` : ''}`));
     const table = document.createElement('table');
     table.className = 'rank-table';
     table.innerHTML = '<thead><tr><th></th><th>Rating</th><th>Place</th><th>Games</th><th>Won</th><th>Level</th></tr></thead>';
@@ -194,4 +195,3 @@ function note(text: string): HTMLElement {
 }
 
 const ordinal = (n: number): string => `${n}${n % 100 >= 11 && n % 100 <= 13 ? 'th' : ['th', 'st', 'nd', 'rd'][n % 10] ?? 'th'}`;
-const escape = (s: string): string => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
