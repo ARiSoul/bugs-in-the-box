@@ -23,8 +23,8 @@ export interface SetupHooks {
   onPlay(): void;
   /** Play may start the match now (the map under the menu is ready); otherwise the request is ignored. */
   canPlay?(): boolean;
-  /** Play online (make a room, or join one). */
-  onOnline?(): void;
+  /** Back to the first page. */
+  onBack?(): void;
   /** The pointer is on a side's fighter. */
   onHover(side: number): void;
   /** The pointer is on Play (or left it). */
@@ -55,8 +55,8 @@ export function logo(): string {
 }
 
 /**
- * The setup screen: the two teams face to face (the fighters are drawn by the render, `gpu/heroes.ts`), the devices and
- * the rules under them. It is made of the pickers (`pickers/`: a card each team, the options panel); it writes the
+ * The local setup screen: the two teams face to face (the fighters are drawn by the render, `gpu/heroes.ts`), the devices
+ * and the rules under them. Nothing of the server is here: playing online is the first page's other choice. It is made of the pickers (`pickers/`: a card each team, the options panel); it writes the
  * player's choice into `choice` and tells the game through the hooks.
  */
 export class SetupScreen {
@@ -96,11 +96,11 @@ export class SetupScreen {
         this.marchers.hurry = on;
         hooks.onReady(on);
       });
-    const online = make('button', 'online', '<b>Go Online</b><span>rooms, goals, rankings</span>');
-    online.title = 'make a room with a seat for each team (as many as the setup has), or join one with its code';
-    online.addEventListener('click', () => hooks.onOnline?.());
-    bar.append(this.marchers.canvas, this.options.shelf, this.options.place, this.options.rules, online, this.play);
-    this.root.append(bar);
+    bar.append(this.marchers.canvas, this.options.shelf, this.options.place, this.options.rules, this.play);
+    const back = make('button', 'setup-back', '‹ Home');
+    back.title = 'back to the first page (Esc)';
+    back.addEventListener('click', () => hooks.onBack?.());
+    this.root.append(bar, back);
     this.root.hidden = true;
     document.body.append(this.root);
     window.addEventListener('keydown', (e) => this.key(e));
@@ -224,7 +224,11 @@ export class SetupScreen {
     const i = SCENARIOS.findIndex((s) => s.id === this.choice.scenario);
     const at = (side: number): number => SPECIES.indexOf(this.choice.species[side]);
     if (e.code === 'Enter' && !(e.target instanceof HTMLButtonElement)) this.start();
-    else if (e.code === 'KeyM') this.hooks.onMute();
+    // (Esc: one screen back, unless something open over the setup took the key)
+    else if (e.code === 'Escape') {
+      if (e.defaultPrevented || document.querySelector('.page:not([hidden]), .species-page:not([hidden]), .audio-panel:not([hidden])')) return;
+      this.hooks.onBack?.();
+    } else if (e.code === 'KeyM') this.hooks.onMute();
     else if (e.code === 'ArrowLeft') this.options.pickMap(SCENARIOS[(i + SCENARIOS.length - 1) % SCENARIOS.length].id);
     else if (e.code === 'ArrowRight') this.options.pickMap(SCENARIOS[(i + 1) % SCENARIOS.length].id);
     else if (e.code === 'KeyA' || e.code === 'KeyD') this.pickSpecies(0, at(0) + (e.code === 'KeyA' ? -1 : 1));

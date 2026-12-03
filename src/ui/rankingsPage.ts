@@ -1,16 +1,16 @@
 import { SPECIES } from '../game/species';
 import type { AccountClient, MatchPage, PlayerPage, Rankings } from '../net/account';
 import { lookName } from './goalsPage';
-import { letters } from './lettering';
 
 const PLURAL: Readonly<Record<string, string>> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Cockroaches', bee: 'Bees' };
 const MAPS: Readonly<Record<string, string>> = { 'pc-case': 'Tower Case', speaker: 'Studio Monitor', fridge: 'Mini Fridge', microwave: 'Microwave', desk: 'Desk', car: 'Car Dashboard' };
 type Tab = 'all' | 'ant' | 'spider' | 'cockroach' | 'bee' | 'you';
 
 /**
- * The rankings, over the menus: a tab each for the overall rankings and each creature's (the rated players with enough
- * games, by their rating less its doubt), where the player stands (signed in), and a player's own page (theirs, or
- * anyone's clicked: ratings and places, levels, last matches and how each went). In the settings page's style.
+ * The rankings, a page of the online side's hub: a tab each for the overall rankings and each creature's (the rated
+ * players with enough games, by their rating less its doubt), where the player stands (signed in), and a player's own
+ * page (theirs, or anyone's clicked: ratings and places, levels, last matches and how each went). The hub puts `root`
+ * in its page and calls `open`.
  */
 export class RankingsPage {
   readonly root = document.createElement('div');
@@ -25,17 +25,10 @@ export class RankingsPage {
     /** The signed-in player's name (none: not signed in). */
     private readonly me: () => string | null,
   ) {
-    this.root.id = 'rankings';
-    this.root.className = 'page';
-    this.root.hidden = true;
-    this.root.setAttribute('role', 'dialog');
+    this.root.className = 'hub-part';
     this.root.setAttribute('aria-label', 'Rankings');
-    const box = document.createElement('div');
-    box.className = 'settings-box';
-    const title = document.createElement('div');
-    title.className = 'settings-title';
-    title.innerHTML = letters('Rankings', { fill: '#ffb547', each: 'slam1' });
     this.tabs.className = 'settings-tabs';
+    this.tabs.setAttribute('role', 'tablist');
     const tabs: [Tab, string][] = [['all', 'Overall'], ...SPECIES.map((s) => [s.id as Tab, PLURAL[s.id] ?? s.id] as [Tab, string]), ['you', 'You']];
     for (const [t, name] of tabs) {
       const b = document.createElement('button');
@@ -48,31 +41,13 @@ export class RankingsPage {
       this.tabs.append(b);
     }
     this.body.className = 'settings-body rank-body';
-    const done = document.createElement('button');
-    done.className = 'settings-done';
-    done.innerHTML = `<span>${letters('Done', { fill: '#1b1206', ink: 'none', shadow: 'none', outline: 0, drop: 0 })}</span><kbd>Esc</kbd>`;
-    done.addEventListener('click', () => this.close());
-    box.append(title, this.tabs, this.body, done);
-    this.root.append(box);
-    document.body.append(this.root);
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'Escape' || this.root.hidden || e.defaultPrevented) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      this.close();
-    });
-    this.root.addEventListener('pointerdown', (e) => {
-      if (e.target === this.root) this.close();
-    });
+    this.root.append(this.tabs, this.body);
   }
 
+  /** Ask the server and show the tab it was on. */
   open(): void {
-    this.root.hidden = false;
+    this.who = null;
     this.show(this.tab);
-  }
-
-  close(): void {
-    this.root.hidden = true;
   }
 
   private show(t: Tab): void {
@@ -84,11 +59,11 @@ export class RankingsPage {
       void this.client.player(name).then((r) => {
         if (this.tab !== t) return;
         if (r.ok) this.drawPlayer(r.value);
-        else this.say(t === 'you' && !this.me() ? 'Sign in (the Account tab of the settings) to see your own page.' : r.why);
+        else this.say(t === 'you' && !this.me() ? 'Sign in (the Account page) to see your own page.' : r.why);
       });
       return;
     }
-    if (t === 'you') return this.say('Sign in (the Account tab of the settings) to see your own page.');
+    if (t === 'you') return this.say('Sign in (the Account page) to see your own page.');
     void this.client.rankings(t).then((r) => {
       if (this.tab !== t) return;
       if (r.ok) this.drawRankings(r.value);

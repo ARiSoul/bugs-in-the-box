@@ -84,6 +84,9 @@ export interface PlayerPage {
 /** What a call to the accounts came to: what it gave, or why not. */
 export type Answer<T> = { readonly ok: true; readonly value: T } | { readonly ok: false; readonly why: string };
 
+/** Why a call came to nothing when the server did not answer at all. */
+export const OUT_OF_REACH = 'the room server is out of reach';
+
 /** The room server's address for plain HTTP, from its WebSocket one. */
 export const httpOf = (ws: string): string => ws.replace(/^ws(s?):\/\//, 'http$1://');
 
@@ -102,6 +105,12 @@ export class AccountClient {
     return this.token !== null;
   }
 
+  /** Whether the server answers (asked now). */
+  async reach(): Promise<boolean> {
+    const r = await this.call('GET', '/api/info');
+    return r.ok || r.why !== OUT_OF_REACH;
+  }
+
   /** Whether the server signs in with Discord (asked once). */
   private discordKnown: Promise<boolean> | null = null;
   hasDiscord(): Promise<boolean> {
@@ -114,11 +123,18 @@ export class AccountClient {
     return `${this.base}/api/auth/discord?back=${encodeURIComponent(back)}`;
   }
 
-  /** A new account; a link to confirm its email goes to it, and comes back to `back`. */
-  signUp(name: string, email: string, password: string, back: string): Promise<Answer<Me>> {
+  /**
+   * A new account; a link to confirm its email goes to it, and comes back to `back`. The server's answer is the same
+   * whether or not the email already had an account (it says so only to the email itself), and holds no session: the
+   * game signs in next. Null: not signed in (the email had an account, so none was made): the email says what to do.
+   */
+  async signUp(name: string, email: string, password: string, back: string): Promise<Answer<Me | null>> {
     const why = nameWhy(name) ?? emailWhy(email.trim()) ?? passwordWhy(password);
-    if (why) return Promise.resolve({ ok: false, why });
-    return this.signWith('/api/signup', { name, email: email.trim(), password, back });
+    if (why) return { ok: false, why };
+    const r = await this.call<{ ok: true }>('POST', '/api/signup', { name, email: email.trim(), password, back });
+    if (!r.ok) return r;
+    const me = await this.signIn(name, password);
+    return me.ok ? me : { ok: true, value: null };
   }
 
   signIn(name: string, password: string): Promise<Answer<Me>> {
@@ -220,7 +236,7 @@ export class AccountClient {
       const v = (await r.json().catch(() => ({}))) as T & { error?: string };
       return r.ok ? { ok: true, value: v } : { ok: false, why: v.error ?? `the server said ${r.status}` };
     } catch {
-      return { ok: false, why: 'the room server is out of reach' };
+      return { ok: false, why: OUT_OF_REACH };
     }
   }
 }

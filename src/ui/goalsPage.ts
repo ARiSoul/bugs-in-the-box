@@ -1,5 +1,4 @@
 import type { AccountClient, GoalsPage as Page, GoalView, LookView, RewardView } from '../net/account';
-import { letters } from './lettering';
 
 type Tab = 'daily' | 'weekly' | 'quests' | 'achievements' | 'rewards';
 const CHAINS: readonly [string, string][] = [
@@ -29,12 +28,11 @@ function until(at: number): string {
 }
 
 const rewardText = (r: RewardView | null): string => (r ? `${KIND[r.kind]}: ${r.text}${r.kind === 'boon' && r.games ? ` (${r.games} games)` : ''}` : '');
-
 /**
- * The goals, over the menus (the signed-in player's, kept by the server): today's and this week's goals (UTC; a daily
- * one may be swapped once a day), each creature's quest, the achievements, and the rewards: the player's level, the
- * boons they have (for matches that are not ranked), and what they show by their name (a title, a colour, badges).
- * In the settings page's style.
+ * The goals, a page of the online side's hub (the signed-in player's, kept by the server): today's and this week's
+ * goals (UTC; a daily one may be swapped once a day), each creature's quest, the achievements, and the rewards: the
+ * player's level, the boons they have (for matches that are not ranked), and what they show by their name (a title, a
+ * colour, badges). The hub puts `root` in its page and calls `open`.
  */
 export class GoalsPage {
   readonly root = document.createElement('div');
@@ -42,19 +40,14 @@ export class GoalsPage {
   private readonly tabs = document.createElement('div');
   private tab: Tab = 'daily';
   private page: Page | null = null;
+  /** Which asking of the server the page waits for (an older answer is dropped). */
+  private asked = 0;
 
   constructor(private readonly client: AccountClient) {
-    this.root.id = 'goals';
-    this.root.className = 'page';
-    this.root.hidden = true;
-    this.root.setAttribute('role', 'dialog');
+    this.root.className = 'hub-part';
     this.root.setAttribute('aria-label', 'Goals');
-    const box = document.createElement('div');
-    box.className = 'settings-box';
-    const title = document.createElement('div');
-    title.className = 'settings-title';
-    title.innerHTML = letters('Goals', { fill: '#ffb547', each: 'slam1' });
     this.tabs.className = 'settings-tabs';
+    this.tabs.setAttribute('role', 'tablist');
     const tabs: [Tab, string][] = [
       ['daily', 'Daily'],
       ['weekly', 'Weekly'],
@@ -70,40 +63,23 @@ export class GoalsPage {
       this.tabs.append(b);
     }
     this.body.className = 'settings-body rank-body goals-body';
-    const done = document.createElement('button');
-    done.className = 'settings-done';
-    done.innerHTML = `<span>${letters('Done', { fill: '#1b1206', ink: 'none', shadow: 'none', outline: 0, drop: 0 })}</span><kbd>Esc</kbd>`;
-    done.addEventListener('click', () => this.close());
-    box.append(title, this.tabs, this.body, done);
-    this.root.append(box);
-    document.body.append(this.root);
-    window.addEventListener('keydown', (e) => {
-      if (e.code !== 'Escape' || this.root.hidden || e.defaultPrevented) return;
-      e.preventDefault();
-      e.stopImmediatePropagation();
-      this.close();
-    });
-    this.root.addEventListener('pointerdown', (e) => {
-      if (e.target === this.root) this.close();
-    });
+    // (where goals count, said on top)
+    this.root.append(note('Goals count in online matches, the solo room included. Boons work in matches that are not ranked.'), this.tabs, this.body);
   }
 
+  /** Ask the server for the goals and show them (on a tab of its own choosing, or the one it was on). */
   open(tab?: Tab): void {
-    this.root.hidden = false;
     this.page = null;
     this.say('Asking the server…');
     this.tab = tab ?? this.tab;
     this.mark();
+    const asked = ++this.asked;
     void this.client.goals().then((r) => {
-      if (this.root.hidden) return;
-      if (!r.ok) return this.say(this.client.signedIn ? r.why : 'Sign in (the Account tab of the settings) to have goals: the server keeps them, from the matches you play online.');
+      if (asked !== this.asked) return;
+      if (!r.ok) return this.say(this.client.signedIn ? r.why : 'Sign in (the Account page) to have goals: the server keeps them, from the matches you play online.');
       this.page = r.value;
       this.show(this.tab);
     });
-  }
-
-  close(): void {
-    this.root.hidden = true;
   }
 
   private mark(): void {

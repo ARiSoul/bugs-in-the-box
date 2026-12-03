@@ -13,11 +13,18 @@ const PLURAL: Readonly<Record<string, string>> = { ant: 'Ants', spider: 'Spiders
 /** What the tab shows, signed out: signing in, making an account, asking for a new password, setting it (from a link). */
 type Mode = 'signin' | 'create' | 'forgot' | 'reset';
 
+/** What `fill` draws: the names under the account (the Account page), or the form alone on a mode (the gate). */
+export interface AccountView {
+  readonly names?: boolean;
+  readonly mode?: 'signin' | 'create';
+}
+
 /**
- * The settings page's Account tab. Signed out: sign in, or make an account (a name, an email, a password: each its own
- * form, as browsers want, so a password manager fills one in and offers a strong new one for the other), or ask for a
- * new password; signed in: who it is, whether its email is confirmed, a way out. Under it, either way, the names the
- * player gives the bugs of each creature (kept here, and on the account when signed in: the account's win).
+ * The account, on the online side (the hub's Account page, and the gate's forms). Signed out: sign in, or make an
+ * account (a name, an email, a password: each its own form, as browsers want, so a password manager fills one in and
+ * offers a strong new one for the other), or ask for a new password; signed in: who it is, whether its email is
+ * confirmed, a way out. Under it, on the Account page, the names the player gives the bugs of each creature (kept here,
+ * and on the account when signed in: the account's win).
  */
 export class AccountPane {
   private me: Me | null = null;
@@ -33,7 +40,12 @@ export class AccountPane {
     private readonly back: () => string,
     /** Told who is signed in, each time it is known anew (null: nobody). */
     private readonly changed: (me: Me | null) => void = () => {},
+    /** A sign-in that leaves the page (Discord) is about to begin. */
+    private readonly leaving: () => void = () => {},
   ) {}
+
+  /** What the last `fill` asked for (its later redraws keep it). */
+  private view: AccountView = { names: true };
 
   /** Who is signed in now (null: nobody, or not known yet). */
   get who(): Me | null {
@@ -46,15 +58,28 @@ export class AccountPane {
     if (kind === 'reset') this.mode = 'reset';
   }
 
+  /** Nobody is signed in any more (the session ended, or the player left the account). */
+  forget(): void {
+    this.me = null;
+    this.mode = 'signin';
+    this.said = '';
+  }
+
   /** Draw it into `pane` (asking the server who is signed in, first). */
-  fill(pane: HTMLElement): void {
+  fill(pane: HTMLElement, view: AccountView = { names: true }): void {
+    this.view = view;
+    if (view.mode && this.mode !== 'reset') this.mode = view.mode;
+    this.fillAgain(pane);
+  }
+
+  private fillAgain(pane: HTMLElement): void {
     const l = this.link;
     if (l?.kind === 'confirm') {
       this.link = null;
       this.said = 'Confirming your email…';
       void this.client.confirm(l.token).then((r) => {
         this.said = r.ok ? 'Your email is confirmed. Thank you!' : r.why;
-        this.fill(pane);
+        this.fillAgain(pane);
       });
     }
     this.draw(pane);
@@ -79,7 +104,13 @@ export class AccountPane {
     top.className = 'account-top';
     if (this.me && this.mode !== 'reset') this.signedIn(top, pane, this.me);
     else top.append(this.form(pane));
-    pane.append(top, this.namesBox());
+    pane.append(top);
+    if (this.view.names !== false)
+      pane.append(
+        namesBox(this.names, (teams, out) => {
+          if (this.me) void this.client.saveTeams(teams).then((r) => (out.textContent = r.ok ? 'Kept, on your account too.' : `Kept here; the account: ${r.why}`));
+        }),
+      );
   }
 
   private signedIn(top: HTMLElement, pane: HTMLElement, me: Me): void {
@@ -125,7 +156,7 @@ export class AccountPane {
       });
       tabs.append(b);
     }
-    if (this.mode !== 'reset') box.append(tabs);
+    if (this.mode !== 'reset' && !this.view.mode) box.append(tabs);
     const form = document.createElement('form');
     form.className = 'account-form';
     const field = (label: string, name: string, type: string, complete: string, extra = ''): string =>
@@ -137,16 +168,21 @@ export class AccountPane {
     go.type = 'submit';
     row.append(go);
     const val = (n: string): string => (form.querySelector(`input[name=${n}]`) as HTMLInputElement | null)?.value ?? '';
-    const after = (r: { ok: true; value: Me } | { ok: false; why: string }, done: string): void => {
-      if (r.ok) {
+    const after = (r: { ok: true; value: Me | null } | { ok: false; why: string }, done: string): void => {
+      if (r.ok && !r.value) {
+        // (an account asked for, and no session: the email says why, and what to do)
+        this.mode = 'signin';
+        this.said = done;
+        this.draw(pane);
+      } else if (r.ok) {
         this.me = r.value;
         this.mode = 'signin';
         this.said = done;
-        this.fill(pane);
+        this.fillAgain(pane);
       } else why.textContent = r.why;
     };
     if (this.mode === 'signin') {
-      box.prepend(note('An account keeps your progress and your bugs’ names, and puts you in the rankings. Without one, they stay in this browser.'));
+      box.prepend(note('An account keeps your online progress and your bugs’ names, and puts you in the rankings.'));
       form.innerHTML = field('Name', 'username', 'text', 'username', 'maxlength="20"') + field('Password', 'password', 'password', 'current-password', 'maxlength="128"');
       go.textContent = 'Sign in';
       const forgot = button('Forgot your password?', 'account-link');
@@ -171,7 +207,7 @@ export class AccountPane {
       form.addEventListener('submit', (e) => {
         e.preventDefault();
         why.textContent = 'Making your account…';
-        void this.client.signUp(val('username'), val('email'), val('password'), this.back()).then((r) => after(r, 'Your account is made. Open the link we sent to your email to confirm it.'));
+        void this.client.signUp(val('username'), val('email'), val('password'), this.back()).then((r) => after(r, 'Check your email to confirm your account.'));
       });
     } else if (this.mode === 'forgot') {
       box.prepend(note('Your account’s email: we send it a link to set a new password, good for an hour.'));
@@ -207,7 +243,10 @@ export class AccountPane {
     box.append(form);
     if (this.mode === 'signin' || this.mode === 'create') {
       const discord = button('Sign in with Discord', 'account-discord');
-      discord.addEventListener('click', () => (location.href = this.client.discordUrl(this.back())));
+      discord.addEventListener('click', () => {
+        this.leaving();
+        location.href = this.client.discordUrl(this.back());
+      });
       // (only where the server signs in with Discord)
       discord.hidden = true;
       void this.client.hasDiscord().then((on) => (discord.hidden = !on));
@@ -216,54 +255,58 @@ export class AccountPane {
     return box;
   }
 
-  /** A row a creature: a box for each of its bugs' names (empty: the species and a number). */
-  private namesBox(): HTMLElement {
-    const box = document.createElement('div');
-    box.className = 'account-names';
-    box.innerHTML = '<h4>Your bugs’ names</h4>';
-    const kept = this.names.get();
-    const inputs: Record<string, HTMLInputElement[]> = {};
-    for (const s of SPECIES) {
-      const row = document.createElement('div');
-      row.className = 'account-team';
-      row.innerHTML = `<b>${PLURAL[s.id] ?? s.id}</b>`;
-      inputs[s.id] = [];
-      for (let i = 0; i < TEAM_MOST; i++) {
-        const input = document.createElement('input');
-        input.maxLength = 16;
-        input.placeholder = `${s.id} ${i + 1}`;
-        input.value = kept[s.id]?.[i] ?? '';
-        input.spellcheck = false;
-        input.autocomplete = 'off';
-        row.append(input);
-        inputs[s.id].push(input);
-      }
-      box.append(row);
+}
+
+/**
+ * A row a creature: a box for each of its bugs' names (empty: the species and a number). They are kept on this device
+ * (`names`); `saved` is told when they are, with the line that says so (the account's page keeps them there too).
+ */
+export function namesBox(names: TeamNames, saved: (teams: Record<string, string[]>, out: HTMLElement) => void = () => {}): HTMLElement {
+  const box = document.createElement('div');
+  box.className = 'account-names';
+  box.innerHTML = '<h4>Your bugs’ names</h4>';
+  const kept = names.get();
+  const inputs: Record<string, HTMLInputElement[]> = {};
+  for (const s of SPECIES) {
+    const row = document.createElement('div');
+    row.className = 'account-team';
+    row.innerHTML = `<b>${PLURAL[s.id] ?? s.id}</b>`;
+    inputs[s.id] = [];
+    for (let i = 0; i < TEAM_MOST; i++) {
+      const input = document.createElement('input');
+      input.maxLength = 16;
+      input.placeholder = `${s.id} ${i + 1}`;
+      input.value = kept[s.id]?.[i] ?? '';
+      input.spellcheck = false;
+      input.autocomplete = 'off';
+      row.append(input);
+      inputs[s.id].push(input);
     }
-    const save = button('Keep these names', 'settings-small');
-    const out = said('');
-    save.addEventListener('click', () => {
-      const teams: Record<string, string[]> = {};
-      for (const [k, list] of Object.entries(inputs)) {
-        const v = list.map((i) => i.value.trim());
-        const bad = v.find((n) => n !== '' && !BUG_NAME_RULE.test(n));
-        if (bad !== undefined) {
-          out.textContent = `"${bad}": up to 16 letters or digits`;
-          return;
-        }
-        while (v.length > 0 && v[v.length - 1] === '') v.pop();
-        if (v.length > 0) teams[k] = v;
-      }
-      this.names.set(teams);
-      out.textContent = 'Kept.';
-      if (this.me) void this.client.saveTeams(teams).then((r) => (out.textContent = r.ok ? 'Kept, on your account too.' : `Kept here; the account: ${r.why}`));
-    });
-    const end = document.createElement('div');
-    end.className = 'account-row';
-    end.append(save, out);
-    box.append(end);
-    return box;
+    box.append(row);
   }
+  const save = button('Keep these names', 'settings-small');
+  const out = said('');
+  save.addEventListener('click', () => {
+    const teams: Record<string, string[]> = {};
+    for (const [k, list] of Object.entries(inputs)) {
+      const v = list.map((i) => i.value.trim());
+      const bad = v.find((n) => n !== '' && !BUG_NAME_RULE.test(n));
+      if (bad !== undefined) {
+        out.textContent = `"${bad}": up to 16 letters or digits`;
+        return;
+      }
+      while (v.length > 0 && v[v.length - 1] === '') v.pop();
+      if (v.length > 0) teams[k] = v;
+    }
+    names.set(teams);
+    out.textContent = 'Kept.';
+    saved(teams, out);
+  });
+  const end = document.createElement('div');
+  end.className = 'account-row';
+  end.append(save, out);
+  box.append(end);
+  return box;
 }
 
 function button(text: string, cls: string): HTMLButtonElement {
