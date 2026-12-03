@@ -4,13 +4,13 @@ import { letters } from './lettering';
 import { CAMERA_SPEED, RENDER_SCALES, withSetting, type PlayerSettings } from './playerSettings';
 import type { SoundMenu } from './sound';
 
-export type Tab = 'account' | 'sound' | 'keys' | 'camera' | 'display';
+export type Tab = 'sound' | 'keys' | 'camera' | 'display' | 'names';
 const TABS: readonly (readonly [Tab, string])[] = [
-  ['account', 'Account'],
   ['sound', 'Sound'],
   ['keys', 'Keys'],
   ['camera', 'Camera'],
   ['display', 'Display'],
+  ['names', 'Names'],
 ];
 
 export interface SettingsHooks {
@@ -19,8 +19,8 @@ export interface SettingsHooks {
   /** Whether the view sees through what is in its way (else it moves out of the way); set it. */
   seesThrough(): boolean;
   setSeesThrough(on: boolean): void;
-  /** Fills the Account tab (signing in, the bugs' names); called each time the page opens on it. */
-  account(pane: HTMLElement): void;
+  /** Fills the Names tab (the names the player gives its bugs, kept on this device); called each time the page opens on it. */
+  names(pane: HTMLElement): void;
 }
 
 /**
@@ -127,7 +127,7 @@ export class SettingsPage {
       if (e.target === this.root) this.close();
     });
     this.show('sound');
-    hooks.account(this.pane('account'));
+    hooks.names(this.pane('names'));
   }
 
   get isOpen(): boolean {
@@ -137,7 +137,7 @@ export class SettingsPage {
   /** Open it (on a tab of its own choosing, or the one it was on). */
   open(tab?: Tab): void {
     if (tab) this.show(tab);
-    if (tab === 'account' || this.panes.get('account')?.hidden === false) this.hooks.account(this.pane('account'));
+    if (tab === 'names' || this.panes.get('names')?.hidden === false) this.hooks.names(this.pane('names'));
     this.root.hidden = false;
     this.drawKeys();
     this.draw();

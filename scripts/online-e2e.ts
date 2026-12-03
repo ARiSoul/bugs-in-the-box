@@ -13,7 +13,8 @@
 import { spawn } from 'node:child_process';
 import { TUNING } from '../src/game/tuning';
 import type { MatchSetup } from '../src/sim';
-import { NetClient, tokenKey } from '../src/net/client';
+import { NetClient } from '../src/net/client';
+import { seatKey } from '../src/net/session';
 import { SCENARIOS } from '../src/terrain/scenarios';
 import { SIDES } from '../src/game/sides';
 import { open, sleep, type Page } from './perf/cdp.mjs';
@@ -86,7 +87,7 @@ for (const sc of SCENARIOS) {
       // (its token, as the game keeps it, in this tab's session)
       await p.send('Page.navigate', { url: `http://localhost:${gamePort}/textures/screen-game.jpg` });
       await sleep(800);
-      await p.run(`sessionStorage.setItem(${JSON.stringify(tokenKey(code))}, ${JSON.stringify(seatToken)})`);
+      await p.run(`sessionStorage.setItem(${JSON.stringify(seatKey(url, code))}, ${JSON.stringify(seatToken)})`);
     }
     await p.send('Page.navigate', { url: room });
     return p;
@@ -104,7 +105,7 @@ for (const sc of SCENARIOS) {
     // (the last seat leaves, and comes back)
     if (LEAVE > 0 && !left && into > LEAVE) {
       const k = teams - 1;
-      left = { token: String(await pages[k]?.run(`sessionStorage.getItem(${JSON.stringify(tokenKey(code))})`)), at: Date.now() };
+      left = { token: String(await pages[k]?.run(`sessionStorage.getItem(${JSON.stringify(seatKey(url, code))})`)), at: Date.now() };
       pages[k]?.close();
       pages[k] = null;
       last[k] = { tick: last[k].tick, at: Date.now() + (AWAY + 60) * 1000 };

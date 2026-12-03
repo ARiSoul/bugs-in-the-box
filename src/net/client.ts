@@ -2,16 +2,6 @@ import type { Growth } from '../game/progress';
 import type { MatchSetup } from '../sim/record';
 import { PROTOCOL, type ToClient, type ToServer } from './protocol';
 
-/** Where the room server is: `?server=` in the address, else this host, port 8787 (ws, or wss under https). */
-export function serverUrl(params: URLSearchParams, loc: { protocol: string; hostname: string }): string {
-  const s = params.get('server');
-  if (s && /^wss?:\/\//.test(s)) return s;
-  return `${loc.protocol === 'https:' ? 'wss' : 'ws'}://${loc.hostname}:8787`;
-}
-
-/** The token a seat in a room comes back with (kept for this tab only). */
-export const tokenKey = (code: string): string => `room:${code}`;
-
 /** A connection to the room server: messages in, messages out, as JSON. */
 export class NetClient {
   private ws: WebSocket | null = null;
