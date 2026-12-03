@@ -6,6 +6,7 @@ import { Lockstep } from '../src/net/lockstep';
 import type { InputChange } from '../src/sim/record';
 import type { MatchEvent } from '../src/game/match';
 import type { Results } from './results';
+import { WEAPONS } from '../src/game/weapons';
 import type { User } from './store';
 import { CODE_CHARS, PROTOCOL, readToServer, type Inputs, type ToClient, type ToServer } from '../src/net/protocol';
 import { EVERY, type MatchSetup } from '../src/sim/record';
@@ -77,6 +78,11 @@ export class Room {
   private readonly shots: number[];
   private readonly best: number[];
   private readonly outAt: number[];
+  /** And what the goals count (by team): balloons tied on enemies, sneezes it caused, its decoys opened by an enemy, special attacks, builds, enemies thrown off the map. */
+  private readonly counts: Record<string, number>[];
+  /** Who puffed pollen on each bug (its sneezes are that team's), and whose each decoy is. */
+  private readonly pollenBy = new Map<number, number>();
+  private readonly decoyOf = new Map<number, number>();
   /** The team whose turn the last tick was (a blow in a tick is its). */
   private lastActive = 0;
   private startedAt = 0;
@@ -100,6 +106,7 @@ export class Room {
     this.shots = setup.teams.map(() => 0);
     this.best = setup.teams.map(() => 0);
     this.outAt = setup.teams.map(() => -1);
+    this.counts = setup.teams.map(() => ({ balloons: 0, sneezes: 0, gotchas: 0, specials: 0, builds: 0, offMap: 0 }));
     this.seats = setup.teams.map(() => null);
     // (the computer's seats: taken, and ready, from the start; the server plays them)
     computers.forEach((skill, i) => {
@@ -234,9 +241,27 @@ export class Room {
   private watch(events: readonly MatchEvent[]): void {
     const l = this.lock as Lockstep;
     const m = l.match;
+    const by = this.lastActive;
+    const c = this.counts;
+    const enemy = (unit: number): boolean => m.units[unit] !== undefined && m.units[unit].team !== by;
     for (const e of events) {
-      if (e.type === 'fire') this.shots[m.units[e.unit].team]++;
-      else if (e.type === 'damage' && m.units[e.unit].team !== this.lastActive) this.best[this.lastActive] = Math.max(this.best[this.lastActive], e.amount);
+      if (e.type === 'fire') {
+        const t = m.units[e.unit].team;
+        this.shots[t]++;
+        if ((WEAPONS.find((w) => w.id === e.weapon)?.sceneTicks ?? 0) > 0) c[t].specials++;
+      } else if (e.type === 'damage' && enemy(e.unit)) this.best[by] = Math.max(this.best[by], e.amount);
+      else if (e.type === 'balloon' && e.on && e.unit >= 0 && enemy(e.unit)) c[by].balloons++;
+      else if (e.type === 'pollen') for (const u of e.units) this.pollenBy.set(u, by);
+      else if (e.type === 'sneeze') {
+        const t = this.pollenBy.get(e.unit);
+        if (t !== undefined && t !== m.units[e.unit].team) c[t].sneezes++;
+      } else if (e.type === 'decoyPut') this.decoyOf.set(e.id, m.units[e.unit].team);
+      else if (e.type === 'open' && e.kind === 'decoy') {
+        const t = this.decoyOf.get(e.id);
+        if (t !== undefined && t !== m.units[e.unit].team) c[t].gotchas++;
+      } else if (e.type === 'built') c[m.units[e.unit].team].builds++;
+      // (an enemy gone off the map in this side's turn: below the world)
+      else if (e.type === 'death' && enemy(e.unit) && m.units[e.unit].bug.y < 0) c[by].offMap++;
     }
     for (let t = 0; t < this.outAt.length; t++) if (this.outAt[t] < 0 && m.teamAlive(t) === 0) this.outAt[t] = l.tick;
     this.lastActive = m.activeUnit.team;
@@ -278,7 +303,7 @@ export class Room {
         species: t.species,
         place: places[i],
         left: this.left(i),
-        stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i] },
+        stats: { damage: m.tally[i].damage, kills: m.tally[i].kills, blocked: m.tally[i].blocked, boxes: m.tally[i].boxes, shots: this.shots[i], best: this.best[i], ...this.counts[i] },
       })),
     });
     const said = { t: 'result' as const, id, ranked: this.ranked, players: players.map((p, i) => ({ seat: p.seat, place: p.place, xp: xp[i], ratings: p.ratings })) };

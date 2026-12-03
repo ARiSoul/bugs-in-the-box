@@ -247,6 +247,37 @@ describe('a solo room', () => {
   });
 });
 
+describe('what a room counts for the goals', () => {
+  it('balloons on enemies, sneezes it caused, its decoys opened by an enemy, specials, builds, enemies off the map: each side its own', () => {
+    const { sessions, results } = accounts('Ana');
+    const lobby = new Lobby(results);
+    const a = new Client(lobby);
+    const ok = { ...SETUP, tuning: { version: 0, changed: {}, hash: TUNING.defaults().hash } };
+    a.say({ t: 'create', protocol: PROTOCOL, name: 'a', setup: ok, session: sessions[0], computers: [null, 'normal'] });
+    a.read();
+    const room = lobby.rooms.get(a.code) as unknown as { watch(e: unknown[]): void; counts: Record<string, number>[]; lastActive: number; lock: Lockstep };
+    const units = room.lock.match.units;
+    const mine = units.find((u) => u.team === 0)?.id ?? 0;
+    const theirs = units.find((u) => u.team === 1)?.id ?? 1;
+    room.lastActive = 0;
+    room.watch([
+      { type: 'balloon', unit: theirs, on: true, x: 0, y: 0, z: 0 },
+      { type: 'balloon', unit: mine, on: true, x: 0, y: 0, z: 0 },
+      { type: 'pollen', x: 0, y: 0, z: 0, units: [theirs] },
+      { type: 'decoyPut', unit: mine, id: 77, x: 0, y: 0, z: 0 },
+      { type: 'built', build: 1, unit: mine, weapon: 'rampart', pieces: [] },
+      { type: 'fire', unit: mine, weapon: 'ant-column' },
+    ]);
+    room.lastActive = 1;
+    room.watch([
+      { type: 'sneeze', unit: theirs, lost: false },
+      { type: 'open', unit: theirs, kind: 'decoy', x: 0, y: 0, z: 0, id: 77, gain: 0, kept: false },
+    ]);
+    expect(room.counts[0]).toMatchObject({ balloons: 1, sneezes: 1, gotchas: 1, builds: 1, specials: 1 });
+    expect(room.counts[1]).toMatchObject({ balloons: 0, sneezes: 0, gotchas: 0 });
+  });
+});
+
 describe('the rankings API', () => {
   it('a page of a scope, where one signed in stands, a player’s page and a match: no accounts’ ids, no inputs', async () => {
     const { store, users, sessions } = accounts('Ana', 'Rui', 'Eva');
