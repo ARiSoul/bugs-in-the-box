@@ -1,9 +1,15 @@
 import { describe, expect, it } from 'vitest';
+import { Brain, SKILLS } from '../src/game/brain';
 import { classesOf } from '../src/game/classes';
+import { computerGrowth, type Growth } from '../src/game/progress';
+import { SIDES } from '../src/game/sides';
+import { TUNING } from '../src/game/tuning';
 import { specialsAt, specialsOf } from '../src/game/weapons';
-import { actionOf, createLobby, DEFAULT_CONFIG, defaultSquad, lobbyOf, lobbyProblem, masked, reduce, startWhy, SYSTEM, viewOf, whyNot, type Draw, type Identity, type Lobby, type LobbyAction, type LobbyResult } from '../src/net/lobby';
+import { actionOf, buildSetup, createLobby, DEFAULT_CONFIG, defaultSquad, lobbyOf, lobbyProblem, masked, reduce, shippedTuning, startWhy, SYSTEM, viewOf, whyNot, type Draw, type Identity, type Lobby, type LobbyAction, type LobbyResult } from '../src/net/lobby';
 import { readRoomState, readToServer2, type RoomState } from '../src/net/protocol2';
+import { playRecorded, replay, setUp } from '../src/sim';
 import { createRng } from '../src/terrain/noise';
+import { SCENARIOS as ALL_SCENARIOS } from '../src/terrain/scenarios';
 
 const NOW = 1_000_000;
 const acct = (name: string, more: Partial<Identity> = {}): Identity => ({ key: `a:${name}`, name, guest: false, confirmed: true, ...more });
@@ -996,5 +1002,132 @@ describe('lobby: the view', () => {
     expect(v.slots.map((s) => s.member)).toEqual([0, 1, 2, undefined]);
     expect(v.members.map((m) => [m.name, m.guest, m.role, m.level])).toEqual([['Ana', false, 'player', 12], ['Rui', false, 'player', undefined], ['Eva', true, 'player', undefined]]);
     expect(readRoomState(JSON.parse(JSON.stringify(v)))).toEqual(v);
+  });
+});
+
+// ---- the match a lobby makes ----
+
+describe('lobby: the setup of its match', () => {
+  /** The setup a lobby makes, which must be one. */
+  const built = (l: Lobby, server?: Parameters<typeof buildSetup>[1]) => {
+    const b = buildSetup(l, server);
+    if (!b) throw new Error('no setup');
+    return b;
+  };
+
+  it('makes none of a room that cannot play: an empty seat', () => {
+    expect(buildSetup(make())).toBeNull();
+    expect(buildSetup(join(make({ options: { teams: 3 } }), RUI))).toBeNull();
+    expect(buildSetup(join(make(), RUI))).not.toBeNull();
+  });
+
+  it('is the server\'s: the scenario\'s own size, the lobby\'s seed, the shipped tuning, a fresh map, the rules from the options', () => {
+    let l = join(make({ options: { scenario: 'desk', bugs: 2, turnSeconds: 45, wind: 0.5, boxes: false } }, ANA, { seed: 314 }), RUI);
+    l = started(l);
+    const { setup, seats, computers, sides } = built(l);
+    expect(setup.scenario).toBe('desk');
+    expect(setup.size).toEqual(ALL_SCENARIOS.find((s) => s.id === 'desk')!.mapSize);
+    expect(setup.seed).toBe(314);
+    expect(setup.rules).toEqual({ turnSeconds: 45, wind: 0.5, items: false });
+    expect(setup.tuning).toEqual({ version: 0, changed: {}, hash: TUNING.defaults().hash });
+    expect(setup.tuning).toEqual(shippedTuning());
+    expect(setup.fresh).toBe(true);
+    expect(setup.teams.map((t) => [t.name, t.color, t.size])).toEqual([['Red Ants', SIDES[0].color, 2], ['Blue Spiders', SIDES[1].color, 2]]);
+    expect([seats, computers, sides]).toEqual([[0, 1], [null, null], [0, 1]]);
+    // (a map with no size of its own takes the default)
+    expect(built(started(join(make({ options: { scenario: 'fridge' } }), RUI))).setup.size).toEqual([5, 3, 5]);
+    // (what the server says wins over the lobby: another seed, another tuning)
+    const other = built(l, { seed: 9, tuning: { version: 3, changed: {}, hash: 'abc' } }).setup;
+    expect([other.seed, other.tuning.hash]).toEqual([9, 'abc']);
+  });
+
+  it('each team as its slot picked it: creature, special, classes, names', () => {
+    let l = act(three(), 0, { t: 'options', options: { levels: false } });
+    l = act(l, 0, { t: 'pick', species: 'ant', special: 'titan-lift', classes: ['soldier', 'scout', 'worker'] });
+    l = act(l, 1, { t: 'pick', species: 'bee', special: 'honey-fall', classes: ['drone', 'drone', 'guard'] });
+    l = act(l, 2, { t: 'pick', species: 'spider', names: ['Bip', '', 'Bop', 'Extra'] });
+    const { setup } = built(started(l));
+    expect(setup.teams.map((t) => [t.species, t.special, t.members])).toEqual([
+      ['ant', 'titan-lift', ['soldier', 'scout', 'worker']],
+      ['bee', 'honey-fall', ['drone', 'drone', 'guard']],
+      ['spider', 'web-bow', ['weaver', 'weaver', 'weaver']],
+    ]);
+    // (an account's from its profile, as many as it has bugs; a guest's from its pick; none: none)
+    expect(setup.teams.map((t) => t.names)).toEqual([['Zé', 'Tó', 'Quim'], undefined, ['Bip', '', 'Bop']]);
+    // (levels off: nobody has growth)
+    expect(setup.teams.every((t) => t.growth === undefined)).toBe(true);
+  });
+
+  it('levels on: an account as the server keeps it, a guest at level 1, the computer as high as the highest player', () => {
+    let l = act(three(), 0, { t: 'slot', slot: 3, set: { computer: 'hard' } });
+    l = act(l, 0, { t: 'pick', species: 'ant', special: 'titan-lift' });
+    l = started(l);
+    const kept: Growth = { level: 5, passives: ['many-hands'], items: {} };
+    const { setup, seats, computers } = built(l, { growths: { 0: kept } });
+    expect(setup.teams[0].growth).toEqual(kept);
+    // (an account the server said nothing of: the level the lobby knows, nothing else)
+    expect(setup.teams[1].growth).toEqual({ level: 3, passives: [], items: {} });
+    expect(setup.teams[2].growth).toEqual({ level: 1, passives: [], items: {} });
+    expect(setup.teams[3].growth).toEqual(computerGrowth(l.slots[3].species, 5));
+    expect([seats, computers]).toEqual([[0, 1, 2, null], [null, null, null, 'hard']]);
+    // (a guest's growth is never what anyone says it is)
+    expect(built(l, { growths: { 2: { level: 9, passives: [], items: {} } } }).setup.teams[2].growth?.level).toBe(1);
+    // (a special the level the server keeps does not open is the first one instead)
+    expect(built(l, { growths: { 0: { level: 1, passives: [], items: {} } } }).setup.teams[0].special).toBe('ant-column');
+  });
+
+  it('a ranked match: the preset, no growth, the seats as the server drew them', () => {
+    let l = act(rankedRoom(), 1, { t: 'pick', species: 'cockroach', special: 'wing-storm' });
+    l = started(l, { seats: 3 });
+    const { setup, seats } = built(l);
+    expect(setup.rules).toEqual({ turnSeconds: 30, wind: 1, items: true });
+    expect(setup.teams.every((t) => t.growth === undefined && t.size === 3)).toBe(true);
+    expect(seats).toEqual(l.slots.slice(0, 2).map((s) => s.member));
+    expect(setup.teams[seats.indexOf(1)]).toMatchObject({ species: 'cockroach', special: 'wing-storm' });
+    expect(setup.teams.map((t) => t.color)).toEqual([SIDES[0].color, SIDES[1].color]);
+  });
+
+  it('makes a real match on every map', () => {
+    for (const sc of ALL_SCENARIOS) {
+      const l = started(join(make({ options: { scenario: sc.id, bugs: 2 } }), EVA));
+      const { setup } = built(l);
+      const { match, terrain } = setUp(setup);
+      expect([terrain.W, terrain.H, terrain.D], sc.id).toEqual((sc.mapSize ?? [5, 3, 5]).map((n) => n * 32));
+      expect(match.teams.length, sc.id).toBe(2);
+      expect(match.units.length, sc.id).toBe(4);
+      const brains = setup.teams.map((_, i) => new Brain(SKILLS[1], 5 + i));
+      for (let n = 0; n < 30; n++) match.step(brains[match.activeUnit.team].next(match));
+      expect(match.phase, sc.id).not.toBe('over');
+    }
+  }, 60_000);
+
+  it('makes real matches of two, three and four teams, with the computer on some seats, that play the same again', () => {
+    for (const teams of [2, 3, 4]) {
+      let l = make({ options: { teams, scenario: 'microwave', bugs: teams === 4 ? 2 : 3 } }, ANA, { seed: 40 + teams });
+      l = join(l, EVA);
+      // (the seats nobody took: the computer's, at one skill and another)
+      for (let i = 2; i < teams; i++) l = act(l, 0, { t: 'slot', slot: i, set: { computer: i === 2 ? 'easy' : 'hard' } });
+      if (teams > 2) l = act(l, 0, { t: 'pick', slot: 2, species: 'bee', classes: defaultSquad('bee', l.options.bugs, true) });
+      l = act(l, 1, { t: 'pick', species: 'cockroach' });
+      l = started(l);
+      const { setup, seats, computers, sides } = built(l, { growths: { 0: { level: 4, passives: [], items: {} } } });
+      expect(setup.teams.length).toBe(teams);
+      expect(seats).toEqual([0, 1, null, null].slice(0, teams));
+      expect(computers).toEqual([null, null, 'easy', 'hard'].slice(0, teams));
+      expect(sides).toEqual([0, 1, 2, 3].slice(0, teams));
+      const { match } = setUp(setup);
+      expect(match.teams.map((t) => t.species.id)).toEqual(l.slots.slice(0, teams).map((s) => s.species));
+      expect(match.units.length).toBe(teams * l.options.bugs);
+      expect(match.units.filter((u) => u.team === 0).map((u) => u.cls.id)).toEqual(l.slots[0].classes);
+      // (played by the computer for a while, kept, and played again tick for tick)
+      const record = playRecorded(setup, 240);
+      expect(record.ticks).toBe(240);
+      expect(replay(record).same).toBe(true);
+    }
+  }, 60_000);
+
+  it('a setup goes over the wire and back as it is', () => {
+    const { setup } = built(started(three()));
+    expect(JSON.parse(JSON.stringify(setup))).toEqual(setup);
   });
 });

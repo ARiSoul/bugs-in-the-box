@@ -1,6 +1,10 @@
 import { classesOf } from '../game/classes';
+import { computerGrowth, type Growth } from '../game/progress';
+import { SIDES } from '../game/sides';
 import { SPECIES } from '../game/species';
+import { TUNING } from '../game/tuning';
 import { specialsAt } from '../game/weapons';
+import type { MatchSetup } from '../sim/record';
 import { createRng } from '../terrain/noise';
 import { SCENARIOS } from '../terrain/scenarios';
 import { BUGS_MOST, SKILL_IDS, TEAMS_LEAST, TEAMS_MOST, TURN_SECONDS, VISIBILITIES, WINDS, type ClosedCode, type CreateOptions, type Look, type OptionsChange, type RoomMember, type RoomOptions, type RoomPhase, type RoomSlot, type RoomState, type Skill, type SlotState, type TeamPick, type ToServer2, type Visibility } from './protocol2';
@@ -1149,4 +1153,91 @@ export function lobbyProblem(l: Lobby): string | null {
   }
   if (l.mapRev > l.rev) return 'the map is of a revision to come';
   return null;
+}
+
+// ---- the match's setup ----
+
+/** What only the server knows when a match is made. */
+export interface ServerKnows {
+  /** The shipped tuning (D32). Absent: this build's own. */
+  readonly tuning?: MatchSetup['tuning'];
+  /** What each account has grown with the species its slot plays, by member id (the store's; boons in it, casual only). */
+  readonly growths?: Readonly<Record<number, Growth | undefined>>;
+  /** The seed, if it is not the lobby's own. */
+  readonly seed?: number;
+}
+
+/** A match, made from a lobby: its setup, and who plays each team. */
+export interface Built {
+  readonly setup: MatchSetup;
+  /** Each team's member (null: the computer's). */
+  readonly seats: readonly (number | null)[];
+  /** Each team's computer skill (null: a player's). */
+  readonly computers: readonly (Skill | null)[];
+  /** Each team's side (D40). */
+  readonly sides: readonly number[];
+}
+
+/** The tuning as shipped, as a setup carries it. */
+export function shippedTuning(): MatchSetup['tuning'] {
+  const t = TUNING.defaults();
+  return { version: t.version, changed: {}, hash: t.hash };
+}
+
+const PLURAL: Readonly<Record<string, string>> = { ant: 'Ants', spider: 'Spiders', cockroach: 'Cockroaches', bee: 'Bees' };
+
+/**
+ * The setup of the match a lobby is about to play, built by the server alone (D31): the map and its size are the
+ * scenario's own, the seed the server's, the teams the slots that are not closed, in order, each as its pick was
+ * validated; names from the member's profile or a guest's pick; growth by D17 (levels off: none; an account's as the
+ * server keeps it; a guest at level 1; the computer as high as the highest player); the rules from the options; the
+ * tuning as shipped. Null: this lobby cannot make a match (an empty seat, fewer than two teams).
+ */
+export function buildSetup(l: Lobby, server: ServerKnows = {}): Built | null {
+  const sc = SCENARIOS.find((s) => s.id === l.options.scenario);
+  const slots = l.slots.filter((s) => s.state !== 'closed');
+  if (!sc || slots.length < TEAMS_LEAST || slots.some((s) => s.state === 'open')) return null;
+  const o = l.options;
+  const none: Growth = { level: 1, passives: [], items: {} };
+  const grown = slots.map((s): Growth | undefined => {
+    if (!o.levels || s.state !== 'player') return undefined;
+    const m = l.members.find((q) => q.id === s.member);
+    if (!m || m.guest) return none;
+    return server.growths?.[m.id] ?? { ...none, level: memberLevel(m, s.species) };
+  });
+  const most = grown.reduce((n, g) => Math.max(n, g?.level ?? 1), 1);
+  const teams: MatchSetup['teams'][number][] = [];
+  for (let i = 0; i < slots.length; i++) {
+    const s = slots[i];
+    if (!SPECIES_IDS.includes(s.species)) return null;
+    const growth = !o.levels ? undefined : s.state === 'computer' ? computerGrowth(s.species, most) : grown[i];
+    const open = specialsAt(s.species, growth ? growth.level : Infinity).map((w) => w.id);
+    const own = classesOf(s.species).map((q) => q.id);
+    const m = s.state === 'player' ? l.members.find((q) => q.id === s.member) : undefined;
+    const names = (m?.names[s.species] ?? []).slice(0, o.bugs);
+    teams.push({
+      name: `${SIDES[i].name} ${PLURAL[s.species] ?? s.species}`,
+      species: s.species,
+      special: open.includes(s.special) ? s.special : open[0],
+      members: Array.from({ length: o.bugs }, (_, k) => (own.includes(s.classes[k]) ? s.classes[k] : own[0])),
+      ...(names.some((n) => n !== '') ? { names } : {}),
+      color: SIDES[i].color,
+      size: o.bugs,
+      ...(growth ? { growth } : {}),
+    });
+  }
+  return {
+    setup: {
+      scenario: sc.id,
+      size: sc.mapSize ?? [5, 3, 5],
+      seed: uint(server.seed ?? o.seed),
+      teams,
+      rules: { turnSeconds: o.turnSeconds, wind: o.wind, items: o.boxes },
+      tuning: server.tuning ?? shippedTuning(),
+      fresh: true,
+    },
+    seats: slots.map((s) => (s.state === 'player' ? s.member : null)),
+    computers: slots.map((s) => (s.state === 'computer' ? s.skill : null)),
+    sides: slots.map((_, i) => i),
+  };
 }
