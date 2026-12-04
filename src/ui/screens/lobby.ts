@@ -42,6 +42,8 @@ export class LobbyPage {
   private readonly people = el('div', 'lobby-people');
   private readonly log = el('div', 'lobby-log');
   private readonly results = el('div', 'lobby-results');
+  /** A ranked room's own line: what it plays by, and whether the next match will be rated. */
+  private readonly rankedBox = el('div', 'lobby-ranked');
   private readonly seatsBox = el('div', 'lobby-seats');
   private readonly joinBox = el('div', 'lobby-join');
   private readonly line = el('p', 'lobby-line');
@@ -104,7 +106,9 @@ export class LobbyPage {
     this.line.setAttribute('role', 'status');
     foot.append(this.joinBox, this.line, this.go);
     this.results.hidden = true;
-    this.root.append(head, top, this.results, this.seatsBox, foot);
+    this.rankedBox.hidden = true;
+    this.rankedBox.setAttribute('role', 'note');
+    this.root.append(head, this.rankedBox, top, this.results, this.seatsBox, foot);
     this.off = session.watch(() => {
       if (this.open_) this.refresh();
       else this.note();
@@ -279,9 +283,12 @@ export class LobbyPage {
     const room = this.session.room;
     if (!room) return;
     const s = room.state;
-    const v = (this.view = lobbyView(room, this.session.you, this.left()));
+    const v = (this.view = lobbyView(room, this.session.you, this.left(), this.session.limits));
     this.title.textContent = `Room ${v.code}`;
     this.about.textContent = v.header;
+    // ---- a ranked room: its rules are the server's, and whether the next match counts is said before Start
+    this.rankedBox.hidden = !v.ranked;
+    if (v.ranked) this.rankedBox.replaceChildren(el('span', '', v.rules), el('b', s.rated.on ? '' : 'off', v.rated));
     this.syncOptions(v, s.options);
     // ---- one who reads the results here (the page was loaded again on them): what the match was worth, and the way back
     const me = s.members.find((m) => m.id === room.me);
@@ -326,6 +333,18 @@ export class LobbyPage {
       lock.title = 'nobody new may join, not even with the code';
       lock.setAttribute('aria-pressed', String(s.locked));
       this.joinBox.append(lock);
+      // ---- casual or ranked (the host's, where the room may be either: two players with confirmed accounts, no computers)
+      if (v.rankedSwitch.shown) {
+        this.joinBox.append(el('em', 'kind', 'Match'));
+        for (const [on, name, about] of [[false, 'Casual', "the host's rules; not rated"], [true, 'Ranked', "rated; the server's rules and map, picks hidden until the match starts"]] as const) {
+          const b = button(name, s.ranked === on ? 'on' : '', () => void this.ask({ t: 'lobby.ranked', on }));
+          const may = s.ranked === on || v.rankedSwitch.enabled;
+          b.disabled = !may;
+          b.title = may ? about : v.rankedSwitch.why || about;
+          b.setAttribute('aria-pressed', String(s.ranked === on));
+          this.joinBox.append(b);
+        }
+      }
     } else this.joinBox.append(el('b', '', `${s.visibility === 'public' ? 'Public' : s.visibility === 'friends' ? 'Friends' : 'Private'}${s.locked && s.state !== 'match' && s.state !== 'results' ? ' · locked' : ''}`));
     this.drawMain();
   }
@@ -348,7 +367,7 @@ export class LobbyPage {
   private drawMain(): void {
     const room = this.session.room;
     if (!room) return;
-    const main = (this.view = lobbyView(room, this.session.you, this.left())).main;
+    const main = (this.view = lobbyView(room, this.session.you, this.left(), this.session.limits)).main;
     const me = room.state.members.find((m) => m.id === room.me);
     const reading = me?.at === 'results';
     this.go.hidden = main.ask === null || reading;
@@ -380,7 +399,7 @@ export class LobbyPage {
       card.fill({ species, special: slot.special, members: slot.classes, player: 'human', size: s.options.bugs, equal: !s.options.levels, level: slot.level ?? 1 });
       if (seat.body.firstChild !== card.root) seat.body.replaceChildren(card.root);
     } else {
-      const text = q.hidden && q.state === 'player' ? (q.ready ? 'ready' : 'picking…') : q.state === 'open' ? 'Waiting for a player' : q.state === 'closed' ? 'Not in the match' : '';
+      const text = q.hidden && q.state === 'player' ? (q.ready ? 'Ready. Its team shows when the match starts.' : 'Picking its team: hidden until the match starts.') : q.state === 'open' ? 'Waiting for a player' : q.state === 'closed' ? 'Not in the match' : '';
       seat.body.replaceChildren(el('p', 'seat-empty', text));
     }
     // ---- what may be done with it

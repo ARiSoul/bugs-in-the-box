@@ -101,6 +101,38 @@ export interface LobbyView {
   readonly mayOptions: boolean;
   readonly mayShuffle: boolean;
   readonly mayVisibility: boolean;
+  /** A ranked room. */
+  readonly ranked: boolean;
+  /** What a ranked room plays by, in a line ('': a casual room). */
+  readonly rules: string;
+  /** Whether the next match will be rated, before Start (§4.9; '': a casual room, or not in the lobby). */
+  readonly rated: string;
+  /** The host's switch between casual and ranked: whether it shows, whether it may be pressed, and why not. */
+  readonly rankedSwitch: { readonly shown: boolean; readonly enabled: boolean; readonly why: string };
+}
+
+/** What a ranked room plays by (D34, D35, D37, D62). */
+export const RANKED_RULES = "Ranked rules: the map, the rules and who plays first are the server's. Each player picks only its team, hidden from the other until the match starts.";
+
+/** Why a room cannot be turned ranked, by the lobby's code. */
+const RANKED_WHY: Readonly<Record<string, string>> = {
+  'ranked-computers': 'Ranked is for two players: no computers.',
+  'ranked-teams': 'Ranked is for two players: close the other seats.',
+  'ranked-members': 'Ranked needs every player to have an account with a confirmed email.',
+  'room-ranked': 'Ranked needs an account with a confirmed email.',
+};
+
+/**
+ * Whether the next match of a ranked room will be rated, as its lobby says before Start (§4.9). `cap`: how many
+ * rated games a day the server counts against the same player (0: not known).
+ */
+export function ratedLine(s: RoomState, me: number, cap = 0): string {
+  if (!s.ranked || (s.state !== 'lobby' && s.state !== 'countdown')) return '';
+  if (s.rated.on) return 'This match will be rated.';
+  if (s.rated.why !== 'daily-cap') return 'This match will not be rated.';
+  const other = s.members.find((m) => m.id !== me && s.slots.some((q) => q.state === 'player' && q.member === m.id));
+  const times = cap > 0 ? `${cap} time${cap === 1 ? '' : 's'}` : 'enough';
+  return `You have played ${other?.name ?? 'this player'} ${times} today: this match will not be rated.`;
 }
 
 /** How a member stands, in a word or two. */
@@ -120,13 +152,13 @@ export function startLine(state: RoomState): string {
   if (!why) return '';
   if (why.code === 'start-teams') return 'A match needs two teams.';
   const side = SIDES[why.slot ?? 0]?.name ?? 'a seat';
-  if (why.code === 'start-open') return `Waiting for ${side}: close the seat, or give it to the computer.`;
+  if (why.code === 'start-open') return state.ranked ? 'Waiting for a second player.' : `Waiting for ${side}: close the seat, or give it to the computer.`;
   const who = state.members.find((m) => m.id === state.slots[why.slot ?? 0]?.member);
   return `Waiting for ${who ? who.name : side} to be ready.`;
 }
 
 /** The lobby, as `room` (this player's) shows it; `left`: seconds till the countdown ends (null: not known). */
-export function lobbyView(room: InRoom, you: You | null = null, left: number | null = null): LobbyView {
+export function lobbyView(room: InRoom, you: You | null = null, left: number | null = null, limits: Readonly<Record<string, number>> = {}): LobbyView {
   const s = room.state;
   const mine: Mine = { id: room.me, confirmed: you?.confirmed ?? false };
   const may = (a: LobbyAction): boolean => whyNot(s, mine, a) === null;
@@ -182,7 +214,8 @@ export function lobbyView(room: InRoom, you: You | null = null, left: number | n
   else if (isHost) main = { ask: 'start', label: 'Start', enabled: waits === '', line: waits };
   else if (mySeat < 0) main = { ask: null, label: '', enabled: false, line: 'Sit in an open seat to play.' };
   else if (ready) main = { ask: 'unready', label: 'Not ready', enabled: true, line: waits || 'Waiting for the host to start.' };
-  else main = { ask: 'ready', label: 'Ready', enabled: may({ t: 'ready', on: true }), line: 'Pick your team, then press Ready.' };
+  else main = { ask: 'ready', label: 'Ready', enabled: may({ t: 'ready', on: true }), line: s.ranked ? 'Pick your team, then press Ready: Ready locks your pick.' : 'Pick your team, then press Ready.' };
+  const turn = isHost && inLobby ? whyNot(s, mine, { t: 'ranked', on: !s.ranked }) : null;
   return {
     code: s.code,
     phase: s.state,
@@ -194,6 +227,10 @@ export function lobbyView(room: InRoom, you: You | null = null, left: number | n
     mayOptions: isHost && inLobby && !s.ranked,
     mayShuffle: isHost && inLobby && !s.ranked,
     mayVisibility: isHost && inLobby,
+    ranked: s.ranked,
+    rules: s.ranked ? RANKED_RULES : '',
+    rated: ratedLine(s, room.me, limits.sameOpponentDaily ?? 0),
+    rankedSwitch: { shown: isHost && inLobby, enabled: turn === null, why: turn ? (RANKED_WHY[turn.code] ?? '') : '' },
   };
 }
 
@@ -259,6 +296,7 @@ export function changeLines(was: RoomState, now: RoomState, me = -1): string[] {
     if (host) out.push(now.host === me ? 'You are the host now.' : `${host.name} is the host now.`);
   }
   if (was.visibility !== now.visibility) out.push(`Who may join: ${VISIBILITY_NAMES[now.visibility].toLowerCase()}.`);
+  if (was.ranked !== now.ranked) out.push(now.ranked ? 'The room is ranked now: ranked rules, a map the server drew, picks hidden until the match starts.' : 'The room is casual now.');
   const lobby = (s: RoomState): boolean => s.state === 'lobby' || s.state === 'countdown';
   if (lobby(was) && lobby(now) && was.locked !== now.locked) out.push(now.locked ? 'The room is locked: nobody new may join.' : 'The room is open again.');
   // (the host changed something, and Ready was taken back: said to who had pressed it)

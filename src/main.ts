@@ -2041,7 +2041,7 @@ const hub = new Hub(
   accountPane,
   {
     // (a room is made with the server's defaults: its map, its teams and its rules are chosen in its lobby)
-    create: (visibility, solo) => session.request({ t: 'room.create', options: {}, visibility, ranked: false, ...(solo ? { solo: 'normal' as const } : {}) }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
+    create: (visibility, solo, ranked) => session.request({ t: 'room.create', options: {}, visibility, ranked, ...(solo ? { solo: 'normal' as const } : {}) }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
     join: (code) => session.request({ t: 'room.join', code }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
     mapName: (id) => scenarioById(id).name,
     onPick: (strong) => sound.play(strong ? 'select' : 'tick'),
@@ -2275,29 +2275,37 @@ function closeEnding(): void {
   stage.hud.visible = true;
   controls.enabled = true;
 }
+/**
+ * A ranked match the server ended by a leave (D64): the team that won by it (-1: nobody), while the game on this side
+ * is not over (null: the match ended by the game, or has not ended).
+ */
+let leftEnd: number | null = null;
+/** Who won the match that ended: the game's word, or the server's when a leave ended it. */
+const wonBy = (): number => leftEnd ?? match.winner;
 function openEnding(): void {
+  const winner = wonBy();
   menus.over = true;
   menus.ended = 0;
   controls.enabled = false;
   document.body.classList.add('menu');
   stage.hud.visible = false;
   stage.menu.open.value = 1.4;
-  stage.menu.seam.value = match.winner < 0 ? 0 : match.winner % 2 ? -0.75 : 0.75;
+  stage.menu.seam.value = winner < 0 ? 0 : winner % 2 ? -0.75 : 0.75;
   // (more than two teams: the winner's colour, all over)
   menuColors(match.teams.length);
-  if (match.teams.length > 2 && match.winner >= 0) {
-    stage.menu.left.value.setHex(SIDES[match.winner].color);
-    stage.menu.right.value.setHex(SIDES[match.winner].color);
+  if (match.teams.length > 2 && winner >= 0) {
+    stage.menu.left.value.setHex(SIDES[winner].color);
+    stage.menu.right.value.setHex(SIDES[winner].color);
   }
   stage.menu.show(true);
   heroes.stage.setMap(scenario.id);
   heroes.clear();
   heroes.count(match.teams.length);
   for (let i = 0; i < match.teams.length; i++) heroes.set(i, picked[i]);
-  if (match.winner >= 0) heroes.celebrate(match.winner);
+  if (winner >= 0) heroes.celebrate(winner);
 }
 function showEnding(): void {
-  const w = match.winner;
+  const w = wonBy();
   const left = w >= 0 ? match.teamAlive(w) : 0;
   const numbers: [number, string][] = [[left, left === 1 ? 'survivor' : 'survivors'], [match.turnNumber, match.turnNumber === 1 ? 'turn' : 'turns'], [bestHit, 'best hit']];
   // ---- what it was worth
@@ -2436,14 +2444,24 @@ session.on((m) => {
       });
     }
     // (back on the server, and the room's match is over, or this side is not in it: what is on the screen of it is put away)
-    if (m.room && m.room.state.state !== 'match' && (entering || (online && match.phase !== 'over'))) abandonMatch('', 'room');
+    if (m.room && m.room.state.state !== 'match' && (entering || (online && match.phase !== 'over' && leftEnd === null))) abandonMatch('', 'room');
   } else if (m.t === 'start') matchTold(m);
   else if (m.t === 'result') {
     const state = session.room?.state;
     const seat = online?.seat ?? (state && session.room ? teamOf(state, session.room.me) : -1);
-    resultLine = resultText(m, seat) ?? '';
+    resultLine = resultText(m, seat, online?.names) ?? '';
     if (online) ending.rated(resultLine);
-  } else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
+    // (a ranked match ended by a leave, D64: the game on this side is not over, and the end screen comes on the server's word)
+    if (online && m.ended === 'left' && match.phase !== 'over' && !menus.over) {
+      leftEnd = m.players.find((q) => q.place === 1 && m.players.some((o) => o.place !== 1))?.seat ?? -1;
+      if (pauseMenu.open) pauseMenu.close();
+      openEnding();
+    }
+  } else if (m.t === 'away') {
+    hub.away(m.ask);
+    callBack('Still there?');
+  } else if (m.t === 'claimed') hub.claimed(m.xp);
+  else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
   else if (m.t === 'kicked') outOfRoom(failText('kicked'));
   else if (m.t === 'notice') {
     if (m.code === 'room-left') outOfRoom(failText('room-left'));
@@ -2485,11 +2503,13 @@ function matchTold(m: ToClient2Of<'start'>): void {
   setup.hide();
   gate.hide();
   hub.hide();
-  const o = new OnlineMatch(room.state.code, m.seat, session, m.setup, { inputs: m.inputs, known: m.known }, seen(room.state));
+  const o = new OnlineMatch(room.state.code, m.seat, session, m.setup, { inputs: m.inputs, known: m.known }, seen(room.state), undefined, () => session.serverNow());
   o.onLost = (why) => roomLost(o, why);
   entering = { match: o };
   takeRoomSetup(o);
-  roomSay('warming up the box');
+  // (a ranked match: the seats were drawn and the other's team shows only now, D37, D62; said while the map comes)
+  const other = m.setup.teams.findIndex((_, i) => i !== m.seat);
+  roomSay(room.state.ranked && m.setup.teams.length === 2 ? `You are ${SIDES[m.seat].name}. ${o.names[other] || 'The other player'} plays ${PLURAL[m.setup.teams[other].species] ?? 'the other team'}. Warming up the box` : 'warming up the box');
 }
 /** The room's map is made, meshed and warm under the menus: its match starts, as a local one does, in lockstep. */
 function startOnline(o: OnlineMatch): void {
@@ -2498,6 +2518,7 @@ function startOnline(o: OnlineMatch): void {
   roomBox.hidden = true;
   roomHeroes = '';
   resultLine = '';
+  leftEnd = null;
   ending.rated('');
   ending.online(true);
   o.onGoal = (goal) => goalToasts.show(goal);
@@ -2512,6 +2533,7 @@ function startOnline(o: OnlineMatch): void {
 function putAwayOnline(): void {
   online?.close();
   online = null;
+  leftEnd = null;
   giveBackLocal();
   onlineStatus.root.hidden = true;
   pauseMenu.withRestart(true);
@@ -2546,9 +2568,11 @@ function abandonMatch(note: string, page: HubPage = 'play'): void {
 }
 /** Out of the room, by the player's hand (in a match: out of the match): the server is told, and the hub's Play page comes. */
 function leaveRoom(): void {
+  // (a ranked match that is left is lost at once, D64: said where the player lands)
+  const lost = online !== null && (session.room?.state.ranked ?? false) && match.phase !== 'over' && leftEnd === null;
   resultLine = '';
   void session.leave();
-  abandonMatch('');
+  abandonMatch(lost ? 'You left the ranked match: it is a loss, and the other player won.' : '');
 }
 /** The end screen's way back: this player is back in the room's lobby (the others may still read their results). */
 function backToLobby(): void {
@@ -3304,7 +3328,9 @@ function pauseHolds(now: number): boolean {
   const holds = !!l && pauseReserve.hold(l.own, dt);
   if (holds) tellHold('paused', pauseReserve.left);
   pauseMenu.note(
-    !l ? '' : !l.own ? 'The match goes on: it is not your turn.' : holds ? `The match waits for you: ${Math.ceil(pauseReserve.left)} s of pause left.` : 'No pause left: your turn goes on.',
+    (!l ? '' : !l.own ? 'The match goes on: it is not your turn.' : holds ? `The match waits for you: ${Math.ceil(pauseReserve.left)} s of pause left.` : 'No pause left: your turn goes on.') +
+      // (a ranked match has no stand-in, D64: what Leave match costs is said beside it)
+      (session.room?.state.ranked ? ' Ranked: if you leave the match, you lose it and rating, and the other player wins at once.' : ''),
   );
   return holds;
 }

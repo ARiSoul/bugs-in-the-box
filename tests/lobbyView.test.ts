@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { createLobby, reduce, SYSTEM, viewOf, type Identity, type Lobby, type LobbyAction, type LobbyResult } from '../src/net/lobby';
 import type { InRoom } from '../src/net/onlineSession';
-import { changeLines, lobbyView, nextSkill, pickNextClass, pickNextSpecial, pickSpecies, roomLine, skillName, startLine } from '../src/online/lobbyView';
+import { changeLines, lobbyView, nextSkill, pickNextClass, pickNextSpecial, pickSpecies, RANKED_RULES, ratedLine, roomLine, skillName, startLine } from '../src/online/lobbyView';
 import { failText, MAP_SOON } from '../src/online/texts';
 
 const NOW = 1_000_000;
@@ -136,6 +136,71 @@ describe('the lobby, as its screen shows it', () => {
   });
 });
 
+describe('a ranked room, as its screen shows it (P2b)', () => {
+  const ranked = (): Lobby => join(ok(createLobby({ code: 'K7QF', ranked: true }, acct('Ana'), NOW, { seed: 7, scenario: 'fridge' })), acct('Rui'));
+
+  it('says its rules, hides the other team, and leaves the host nothing of the match to choose', () => {
+    let l = ranked();
+    l = act(l, 0, { t: 'pick', species: 'bee' });
+    l = act(l, 1, { t: 'pick', species: 'cockroach' });
+    const v = lobbyView(as(l, 0));
+    expect([v.ranked, v.rules, v.header]).toEqual([true, RANKED_RULES, 'Ranked · Public · Mini Fridge']);
+    // (alone in it, it waits for a player: no seat to close, no computer to give it to)
+    expect(lobbyView(as(ok(createLobby({ code: 'K7QF', ranked: true }, acct('Ana'), NOW, { seed: 7, scenario: 'fridge' })), 0)).main.line).toBe('Waiting for a second player.');
+    expect([v.mayOptions, v.mayShuffle, v.mayVisibility]).toEqual([false, false, true]);
+    const [mine, theirs] = [v.seats.find((s) => s.mine)!, v.seats.find((s) => s.state === 'player' && !s.mine)!];
+    expect([mine.hidden, theirs.hidden, theirs.who]).toEqual([false, true, 'Rui']);
+    expect(JSON.stringify(as(l, 0).state)).not.toContain('cockroach');
+    // (no kick, no swap, no seat given to the computer: D63)
+    for (const s of v.seats) expect([s.may.kick, s.may.close, s.may.open, s.may.computer], String(s.index)).toEqual([false, false, false, false]);
+    expect(lobbyView(as(l, 1)).main).toMatchObject({ ask: 'ready', enabled: true, line: 'Pick your team, then press Ready: Ready locks your pick.' });
+    // (a casual room says none of it)
+    const casual = lobbyView(as(make(), 0));
+    expect([casual.ranked, casual.rules, casual.rated]).toEqual([false, '', '']);
+  });
+
+  it('says before Start whether the match will be rated, and why not (§4.9)', () => {
+    let l = ranked();
+    expect(lobbyView(as(l, 0)).rated).toBe('This match will be rated.');
+    l = act(l, SYSTEM, { t: 'rated', on: false, why: 'daily-cap' });
+    expect(lobbyView(as(l, 0), null, null, { sameOpponentDaily: 3 }).rated).toBe('You have played Rui 3 times today: this match will not be rated.');
+    expect(lobbyView(as(l, 1), null, null, { sameOpponentDaily: 1 }).rated).toBe('You have played Ana 1 time today: this match will not be rated.');
+    expect(lobbyView(as(l, 1)).rated).toBe('You have played Ana enough today: this match will not be rated.');
+    expect(ratedLine(viewOf(act(l, SYSTEM, { t: 'rated', on: false, why: 'other' }), 0), 0)).toBe('This match will not be rated.');
+    // (through the countdown; not in the match)
+    l = act(act(l, 1, { t: 'ready', on: true }), 0, { t: 'start' });
+    expect(lobbyView(as(l, 0), null, null, { sameOpponentDaily: 3 }).rated).toMatch(/not be rated/);
+    expect(ratedLine({ ...viewOf(l, 0), state: 'match' }, 0, 3)).toBe('');
+  });
+
+  it("the host's switch between casual and ranked is off exactly when the server would refuse it, with the reason", () => {
+    const you = { kind: 'account' as const, id: 1, name: 'Ana', confirmed: true };
+    // (two confirmed accounts, two seats, no computers: it may be turned)
+    let l = join(make(2), acct('Rui'));
+    expect(lobbyView(as(l, 0), you).rankedSwitch).toEqual({ shown: true, enabled: true, why: '' });
+    expect(lobbyView(as(l, 1), you).rankedSwitch.shown).toBe(false);
+    expect(reduce(l, 0, { t: 'ranked', on: true }, NOW, { seed: 1, scenario: 'desk' }).ok).toBe(true);
+    // (a guest in the room)
+    l = join(make(2), guest('Eva'));
+    expect(lobbyView(as(l, 0), you).rankedSwitch).toEqual({ shown: true, enabled: false, why: 'Ranked needs every player to have an account with a confirmed email.' });
+    // (a computer; a third seat)
+    l = act(make(2), 0, { t: 'slot', slot: 1, set: { computer: 'easy' } });
+    expect(lobbyView(as(l, 0), you).rankedSwitch).toMatchObject({ enabled: false, why: 'Ranked is for two players: no computers.' });
+    expect(lobbyView(as(make(3), 0), you).rankedSwitch).toMatchObject({ enabled: false, why: 'Ranked is for two players: close the other seats.' });
+    // (a host who is a guest, or not confirmed)
+    expect(lobbyView(as(make(2, guest('Eva')), 0), { ...you, kind: 'guest', confirmed: false }).rankedSwitch).toMatchObject({ enabled: false, why: 'Ranked needs every player to have an account with a confirmed email.' });
+    // (and back to casual, always)
+    expect(lobbyView(as(ranked(), 0), you).rankedSwitch).toEqual({ shown: true, enabled: true, why: '' });
+  });
+
+  it('says that the room turned ranked, or casual', () => {
+    const l = join(make(2), acct('Rui'));
+    const turned = ok(reduce(l, 0, { t: 'ranked', on: true }, NOW, { seed: 1, scenario: 'desk' }));
+    expect(changeLines(viewOf(l, 1), viewOf(turned, 1), 1).join(' ')).toContain('The room is ranked now');
+    expect(changeLines(viewOf(turned, 1), viewOf(act(turned, 0, { t: 'ranked', on: false }), 1), 1).join(' ')).toContain('The room is casual now.');
+  });
+});
+
 describe('what a pick asks for', () => {
   it('another creature, the next special, the next class of one bug; for a seat of the computer, with the seat', () => {
     const l = act(make(3), 0, { t: 'slot', slot: 2, set: { computer: 'normal' } });
@@ -231,8 +296,9 @@ describe("what the server's refusals say (§12)", () => {
   it('every code the lobby refuses with has words of its own', () => {
     const codes = [...readFileSync('src/net/lobby.ts', 'utf8').matchAll(/no\('([a-z-]+)'/g)].map((m) => m[1]);
     expect(codes.length).toBeGreaterThan(10);
-    // (but the ranked rooms' own, which come with ranked rooms, and the server's own actions, which no player sends)
-    for (const code of new Set(codes)) if (!/^ranked|^not-(auto|system)$/.test(code)) expect(failText(code), code).not.toBe('That could not be done.');
+    // (but the server's own actions, which no player sends)
+    for (const code of new Set(codes)) if (!/^not-(auto|system)$/.test(code)) expect(failText(code), code).not.toBe('That could not be done.');
+    for (const code of ['ranked-leaves', 'ranked-members', 'room-ranked', 'claimed']) expect(failText(code), code).not.toBe('That could not be done.');
   });
 });
 

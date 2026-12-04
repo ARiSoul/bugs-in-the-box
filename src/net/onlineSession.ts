@@ -70,6 +70,8 @@ export class OnlineSession {
   countdown: number | null = null;
   /** The server's clock less this side's (ms). */
   offset = 0;
+  /** The server's limits and numbers, as `welcome` said them (how many rated games a day against one player, how long a ranked match waits). */
+  limits: Readonly<Record<string, number>> = {};
   private socket: Socket | null = null;
   /** Which socket is the live one (an older one's events are dropped). */
   private live = 0;
@@ -369,6 +371,7 @@ export class OnlineSession {
         this.greeted = true;
         const had = this.room?.state.code;
         this.you = m.you;
+        this.limits = m.limits ?? {};
         this.offset = m.time - this.now();
         this.link = 'on';
         this.stop = null;
