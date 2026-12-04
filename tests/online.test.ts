@@ -238,11 +238,11 @@ describe('online: rooms', () => {
     const w = world();
     const a = new Client(w);
     a.hello({ guest: guest('Rui', 'b') });
-    expect(a.ask({ t: 'room.create', options: { scenario: 'desk', teams: 3, bugs: 2, turnSeconds: 45, wind: 0.5, boxes: false, levels: false }, visibility: 'friends', ranked: false })).toBe('ok');
+    expect(a.ask({ t: 'room.create', options: { scenario: 'desk', teams: 3, bugs: 2, turnSeconds: 45, wind: 0.5, boxes: false, levels: false }, visibility: 'private', ranked: false })).toBe('ok');
     const room = a.got.find((m): m is ToClient2Of<'room'> => m.t === 'room');
     expect(room).toMatchObject({ t: 'room', rev: 1, you: 0 });
     expect(room?.token).toMatch(/^[A-Za-z0-9._-]{8,64}$/);
-    expect(a.state).toMatchObject({ state: 'lobby', host: 0, auto: false, ranked: false, rated: { on: false }, visibility: 'friends', locked: false, mode: 'ffa', options: { scenario: 'desk', seed: 100, bugs: 2, turnSeconds: 45, wind: 0.5, boxes: false, levels: false } });
+    expect(a.state).toMatchObject({ state: 'lobby', host: 0, auto: false, ranked: false, rated: { on: false }, visibility: 'private', locked: false, mode: 'ffa', options: { scenario: 'desk', seed: 100, bugs: 2, turnSeconds: 45, wind: 0.5, boxes: false, levels: false } });
     expect(a.state?.slots.map((s) => s.state)).toEqual(['player', 'open', 'open', 'closed']);
     expect(a.state?.members).toEqual([{ id: 0, name: 'Rui', guest: true, here: true, at: 'lobby', role: 'player' }]);
     // (options out of their lists never reach the lobby)

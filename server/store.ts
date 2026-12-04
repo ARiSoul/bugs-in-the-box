@@ -1,6 +1,13 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import type { ConfigStore } from './config';
+import { hasBadWord, isReserved, nameKey, spareKey } from './names';
+
+/** A session lasts this long (ms); used within its last `SESSION_SLIDE_MS`, it lasts that long again (§11.1). */
+export const SESSION_MS = 30 * 24 * 3600 * 1000;
+export const SESSION_SLIDE_MS = 15 * 24 * 3600 * 1000;
+/** The name a deleted account's rows in kept matches carry (§11.7). */
+export const DELETED_NAME = 'Deleted player';
 
 /** A player's account, as the server keeps it (never with its password). */
 export interface User {
@@ -65,6 +72,15 @@ export interface ReportRow {
   readonly reason: string;
   readonly created: number;
   readonly handled: boolean;
+}
+
+/** A ban as kept: the account, till when (null: for good), why, which admin, since when. */
+export interface BanRow {
+  readonly user: number;
+  readonly until: number | null;
+  readonly reason: string;
+  readonly by: number;
+  readonly created: number;
 }
 
 export interface Look {
@@ -132,10 +148,24 @@ export type LinkKind = 'confirm' | 'reset';
 export interface Store extends ConfigStore {
   /** Make an account an admin, or not (by its name). False: no such account. */
   setAdmin(name: string, on: boolean): boolean;
-  /** A new account (`pass`: its password's hash, none for one made by Discord). Null: the name, or the email, is taken. */
+  /** A new account (`pass`: its password's hash, none for one made by Discord). Null: the name (by its key, D48), or the email, is taken. */
   createUser(name: string, email: string | null, pass: string | null, discord: string | null, now: number): User | null;
   /** An account by its name (any case), with its password's hash. */
   userByName(name: string): (User & { readonly pass: string | null }) | null;
+  /** The account a name reads as (D48: by its folded key), if any: "ana l" finds "Ana_1". */
+  userByKey(name: string): User | null;
+  /** An account takes another name (an admin's doing): in its kept matches too. False: the name reads as another account's. */
+  renameUser(user: number, name: string): boolean;
+  /** Accounts whose name reads as an older account's (a file made before keys): for an admin to rename. */
+  nameClashes(): User[];
+  /**
+   * An account is deleted (§11.7): its email, password, sessions, links, profile, experience, goals, rewards, boons,
+   * friends, requests (`hash`: those sent to its email too), blocks, ratings and bans go, and the reports about it;
+   * its rows in kept matches keep their result under the name "Deleted player". Its number stays, with nothing by it.
+   */
+  deleteUser(user: number, hash: string | null, now: number): void;
+  /** What is kept of an account, table by table as rows (never a token, never a password): for its owner (§11.7). */
+  keptOf(user: number): Record<string, unknown[]>;
   userByEmail(email: string): User | null;
   userById(id: number): User | null;
   userByDiscord(discord: string): User | null;
@@ -143,7 +173,7 @@ export interface Store extends ConfigStore {
   setPassword(user: number, pass: string): void;
   /** A new session for a user, good till `expires` (ms): its token. */
   newSession(user: number, expires: number): string;
-  /** Whose session `token` is, if it is good at `now`. */
+  /** Whose session `token` is, if it is good at `now`. Used within its last 15 days, it is good for 30 more (§11.1). */
   session(token: string, now: number): number | null;
   endSession(token: string): void;
   /** Every session of a user ended (its password changed). */
@@ -218,6 +248,18 @@ export interface Store extends ConfigStore {
   /** A report is kept (one from an account about a name in a room and match: made again, it is the same one). */
   addReport(r: Omit<ReportRow, 'id' | 'handled'>): void;
   reports(limit: number): ReportRow[];
+  /** An admin dealt with a report (or not, after all). False: no such report. */
+  setReportHandled(id: number, on: boolean): boolean;
+  /** The accounts that `least` or more different accounts reported since `since`, in reports not dealt with: the most reported first. */
+  reportedOften(since: number, least: number): { user: number; by: number }[];
+  /** A ban (one an account: a new one takes the last one's place). `until` null: for good. */
+  setBan(user: number, until: number | null, reason: string, by: number, now: number): void;
+  endBan(user: number): void;
+  /** An account's ban, if it holds at `now`. */
+  banOf(user: number, now: number): BanRow | null;
+  bans(now: number): BanRow[];
+  /** What is out of date goes (§10.8): sessions, links, requests and bans whose time is over. How many rows went. */
+  sweep(now: number): number;
   /** When an account was last on the online side (null: never). */
   seenOf(user: number): number | null;
   setSeen(user: number, now: number): void;
@@ -232,6 +274,8 @@ const hashOf = (token: string): string => createHash('sha256').update(token).dig
 /** The store in one SQLite file (`:memory:` for tests). */
 export class SqliteStore implements Store {
   private readonly db: DatabaseSync;
+  /** What bringing an older file up to date found, for the server's log (names that clash, names the lists refuse now). */
+  readonly notes: string[] = [];
 
   constructor(path: string) {
     this.db = new DatabaseSync(path);
@@ -360,6 +404,125 @@ export class SqliteStore implements Store {
       );
     `);
     if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'seen')) this.db.exec('ALTER TABLE users ADD COLUMN seen INTEGER;');
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS bans (
+        user INTEGER PRIMARY KEY REFERENCES users(id),
+        until INTEGER, reason TEXT NOT NULL, by INTEGER NOT NULL, created INTEGER NOT NULL
+      );
+    `);
+    this.keys();
+  }
+
+  /**
+   * Names by their folded key (D48), and deleted accounts: the columns come into a file made before them, and every
+   * account with no key gets one, the oldest first. An account whose key an older one has keeps its name and takes a
+   * key of its own no name folds to: it is noted for an admin to rename, and nobody new can take either reading. A
+   * name the lists refuse now is noted too; nothing is renamed by itself.
+   */
+  private keys(): void {
+    if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'name_key')) this.db.exec('ALTER TABLE users ADD COLUMN name_key TEXT; ALTER TABLE users ADD COLUMN deleted INTEGER;');
+    const bare = this.db.prepare('SELECT id, name FROM users WHERE name_key IS NULL ORDER BY id').all() as { id: number; name: string }[];
+    const taken = this.db.prepare('SELECT id, name FROM users WHERE name_key = ?');
+    const set = this.db.prepare('UPDATE users SET name_key = ? WHERE id = ?');
+    for (const u of bare) {
+      const key = nameKey(u.name);
+      const older = taken.get(key) as { id: number; name: string } | undefined;
+      if (older) this.notes.push(`[names] account ${u.id} "${u.name}" reads as account ${older.id} "${older.name}": it keeps its name till an admin renames it`);
+      else if (isReserved(u.name) || hasBadWord(u.name)) this.notes.push(`[names] account ${u.id} "${u.name}" has a name the lists refuse now: for an admin to rename`);
+      set.run(older ? spareKey(Number(u.id)) : key, u.id);
+    }
+    this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_name_key ON users(name_key);');
+  }
+
+  userByKey(name: string): User | null {
+    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE name_key = ? AND deleted IS NULL`).get(nameKey(name)) as Row | undefined;
+    return r ? user(r) : null;
+  }
+
+  renameUser(u: number, name: string): boolean {
+    const has = this.userByKey(name);
+    if (has && has.id !== u) return false;
+    // (the name itself is unique too, whatever its case: an account whose key is a spare one may still hold it)
+    const same = this.userByName(name);
+    if (same && same.id !== u) return false;
+    this.db.prepare('UPDATE users SET name = ?, name_key = ? WHERE id = ? AND deleted IS NULL').run(name, nameKey(name), u);
+    this.db.prepare('UPDATE match_players SET name = ? WHERE user = ?').run(name, u);
+    return true;
+  }
+
+  nameClashes(): User[] {
+    return (this.db.prepare(`SELECT ${COLS} FROM users WHERE name_key LIKE '#%' AND deleted IS NULL ORDER BY id`).all() as unknown as Row[]).map(user);
+  }
+
+  deleteUser(u: number, hash: string | null, now: number): void {
+    this.db.exec('BEGIN');
+    try {
+      for (const t of ['sessions', 'links', 'profiles', 'growth', 'ratings', 'goal_slots', 'goal_progress', 'rerolls', 'rewards', 'boons', 'bans']) this.db.prepare(`DELETE FROM ${t} WHERE user = ?`).run(u);
+      this.db.prepare('DELETE FROM friends WHERE a = ? OR b = ?').run(u, u);
+      this.db.prepare('DELETE FROM friend_requests WHERE from_user = ? OR to_user = ? OR (to_email_hash IS NOT NULL AND to_email_hash = ?)').run(u, u, hash);
+      this.db.prepare('DELETE FROM blocks WHERE user = ? OR blocked = ?').run(u, u);
+      this.db.prepare('DELETE FROM pair_days WHERE a = ? OR b = ?').run(u, u);
+      this.db.prepare('DELETE FROM reports WHERE about_user = ?').run(u);
+      this.db.prepare('UPDATE match_players SET name = ? WHERE user = ?').run(DELETED_NAME, u);
+      this.db.prepare('UPDATE users SET name = ?, name_key = ?, pass = NULL, discord = NULL, email = NULL, confirmed = 0, admin = 0, seen = NULL, deleted = ? WHERE id = ?').run(`${DELETED_NAME} ${spareKey(u)}`, spareKey(u), now, u);
+      this.db.exec('COMMIT');
+    } catch (e) {
+      this.db.exec('ROLLBACK');
+      throw e;
+    }
+  }
+
+  keptOf(u: number): Record<string, unknown[]> {
+    const all = (sql: string, ...args: (number | string)[]): unknown[] => this.db.prepare(sql).all(...args) as unknown[];
+    return {
+      account: all('SELECT id, name, email, confirmed, created, seen, discord IS NOT NULL AS discord, pass IS NOT NULL AS password FROM users WHERE id = ?', u),
+      sessions: all('SELECT expires FROM sessions WHERE user = ? ORDER BY expires', u),
+      profile: all('SELECT json FROM profiles WHERE user = ?', u).map((r) => JSON.parse(String((r as { json: string }).json)) as unknown),
+      experience: all('SELECT species, xp FROM growth WHERE user = ? ORDER BY species', u),
+      ratings: all('SELECT scope, rating, rd, vol, games, wins, last FROM ratings WHERE user = ? ORDER BY scope', u),
+      goals: all('SELECT period, slot, goal FROM goal_slots WHERE user = ? ORDER BY period, slot', u),
+      goalProgress: all('SELECT key, value, done FROM goal_progress WHERE user = ? ORDER BY key', u),
+      goalSwaps: all('SELECT day, n FROM rerolls WHERE user = ? ORDER BY day', u),
+      rewards: all('SELECT kind, id, got FROM rewards WHERE user = ? ORDER BY got', u),
+      boons: all('SELECT id, games FROM boons WHERE user = ? ORDER BY id', u),
+      reportsMade: all('SELECT about_name AS about, room, match, reason, created FROM reports WHERE by_user = ? ORDER BY id', u),
+      ban: all('SELECT until, reason, created FROM bans WHERE user = ?', u),
+      matches: all('SELECT p.match, m.code, m.ranked, m.started, m.ended, m.scenario, p.seat, p.name, p.species, p.place, p.left, p.stats, p.ratings FROM match_players p JOIN matches m ON m.id = p.match WHERE p.user = ? ORDER BY p.match', u).map((r) => {
+        const q = r as Record<string, unknown>;
+        return { ...q, stats: JSON.parse(String(q.stats)) as unknown, ratings: JSON.parse(String(q.ratings)) as unknown };
+      }),
+    };
+  }
+
+  setReportHandled(id: number, on: boolean): boolean {
+    return Number(this.db.prepare('UPDATE reports SET handled = ? WHERE id = ?').run(on ? 1 : 0, id).changes) > 0;
+  }
+
+  reportedOften(since: number, least: number): { user: number; by: number }[] {
+    return (this.db.prepare('SELECT about_user, COUNT(DISTINCT by_user) AS n FROM reports WHERE about_user IS NOT NULL AND handled = 0 AND created >= ? GROUP BY about_user HAVING n >= ? ORDER BY n DESC, about_user').all(since, least) as Record<string, number>[]).map((r) => ({ user: Number(r.about_user), by: Number(r.n) }));
+  }
+
+  setBan(u: number, until: number | null, reason: string, by: number, now: number): void {
+    this.db.prepare('INSERT INTO bans (user, until, reason, by, created) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user) DO UPDATE SET until = excluded.until, reason = excluded.reason, by = excluded.by, created = excluded.created').run(u, until, reason, by, now);
+  }
+
+  endBan(u: number): void {
+    this.db.prepare('DELETE FROM bans WHERE user = ?').run(u);
+  }
+
+  banOf(u: number, now: number): BanRow | null {
+    const r = this.db.prepare('SELECT user, until, reason, by, created FROM bans WHERE user = ? AND (until IS NULL OR until > ?)').get(u, now) as Record<string, unknown> | undefined;
+    return r ? ban(r) : null;
+  }
+
+  bans(now: number): BanRow[] {
+    return (this.db.prepare('SELECT user, until, reason, by, created FROM bans WHERE until IS NULL OR until > ? ORDER BY created DESC').all(now) as Record<string, unknown>[]).map(ban);
+  }
+
+  sweep(now: number): number {
+    let n = 0;
+    for (const sql of ['DELETE FROM sessions WHERE expires <= ?', 'DELETE FROM links WHERE expires <= ?', 'DELETE FROM friend_requests WHERE expires <= ?', 'DELETE FROM bans WHERE until IS NOT NULL AND until <= ?']) n += Number(this.db.prepare(sql).run(now).changes);
+    return n;
   }
 
   friendsOf(u: number): FriendRow[] {
@@ -447,7 +610,7 @@ export class SqliteStore implements Store {
   }
 
   setAdmin(name: string, on: boolean): boolean {
-    return Number(this.db.prepare('UPDATE users SET admin = ? WHERE name = ? COLLATE NOCASE').run(on ? 1 : 0, name).changes) > 0;
+    return Number(this.db.prepare('UPDATE users SET admin = ? WHERE name = ? COLLATE NOCASE AND deleted IS NULL').run(on ? 1 : 0, name).changes) > 0;
   }
 
   configValues(): Record<string, number> {
@@ -462,29 +625,29 @@ export class SqliteStore implements Store {
   }
 
   createUser(name: string, email: string | null, pass: string | null, discord: string | null, now: number): User | null {
-    if (this.userByName(name) || (email && this.userByEmail(email))) return null;
+    if (this.userByName(name) || this.userByKey(name) || (email && this.userByEmail(email))) return null;
     const confirmed = discord !== null;
-    const r = this.db.prepare('INSERT INTO users (name, email, pass, discord, created, confirmed) VALUES (?, ?, ?, ?, ?, ?)').run(name, email, pass, discord, now, confirmed ? 1 : 0);
+    const r = this.db.prepare('INSERT INTO users (name, email, pass, discord, created, confirmed, name_key) VALUES (?, ?, ?, ?, ?, ?, ?)').run(name, email, pass, discord, now, confirmed ? 1 : 0, nameKey(name));
     return { id: Number(r.lastInsertRowid), name, created: now, discord, email, confirmed, admin: false };
   }
 
   userByName(name: string): (User & { pass: string | null }) | null {
-    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE name = ? COLLATE NOCASE`).get(name) as Row | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE name = ? COLLATE NOCASE AND deleted IS NULL`).get(name) as Row | undefined;
     return r ? { ...user(r), pass: r.pass } : null;
   }
 
   userByEmail(email: string): User | null {
-    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE email = ?`).get(email) as Row | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE email = ? AND deleted IS NULL`).get(email) as Row | undefined;
     return r ? user(r) : null;
   }
 
   userById(id: number): User | null {
-    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE id = ?`).get(id) as Row | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE id = ? AND deleted IS NULL`).get(id) as Row | undefined;
     return r ? user(r) : null;
   }
 
   userByDiscord(discord: string): User | null {
-    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE discord = ?`).get(discord) as Row | undefined;
+    const r = this.db.prepare(`SELECT ${COLS} FROM users WHERE discord = ? AND deleted IS NULL`).get(discord) as Row | undefined;
     return r ? user(r) : null;
   }
 
@@ -509,6 +672,8 @@ export class SqliteStore implements Store {
       this.endSession(token);
       return null;
     }
+    // (it slides: used in its last days, it is good for its whole time again)
+    if (Number(r.expires) - now < SESSION_SLIDE_MS) this.db.prepare('UPDATE sessions SET expires = ? WHERE token = ?').run(now + SESSION_MS, hashOf(token));
     return Number(r.user);
   }
 
@@ -672,6 +837,7 @@ export class SqliteStore implements Store {
 
 const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined';
 const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined) });
+const ban = (r: Record<string, unknown>): BanRow => ({ user: Number(r.user), until: r.until === null ? null : Number(r.until), reason: String(r.reason), by: Number(r.by), created: Number(r.created) });
 const COLS = 'id, name, pass, discord, created, email, confirmed, admin';
 interface Row {
   id: number;

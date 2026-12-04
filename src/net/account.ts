@@ -7,6 +7,8 @@ import type { FriendsData, InvitesFrom, ReportReason } from './social';
 export interface Me {
   readonly user: { readonly id: number; readonly name: string; readonly discord: boolean; readonly email: string | null; readonly confirmed: boolean };
   readonly profile: { readonly teams: Readonly<Record<string, readonly string[]>> };
+  /** The account may not play online: till when (ms; null: for good), and why. */
+  readonly ban?: { readonly until: number | null; readonly reason: string };
 }
 
 /** What a player shows by their name: a title, a name colour (CSS), badges (a sign and a name each). */
@@ -178,6 +180,27 @@ export class AccountClient {
   async signOut(): Promise<void> {
     if (this.token) await this.call('POST', '/api/logout').catch(() => null);
     this.set(null);
+  }
+
+  /** "Sign out everywhere": every session of the account ends, this one too. */
+  async signOutAll(): Promise<void> {
+    if (this.token) await this.call('POST', '/api/logout/all').catch(() => null);
+    this.set(null);
+  }
+
+  /** What the server keeps about the account (§11.7), as it gives it. */
+  exportData(): Promise<Answer<Record<string, unknown>>> {
+    return this.call('GET', '/api/me/export');
+  }
+
+  /**
+   * Delete the account, at once (§11.7): asked with its password again (`password`), or, for one made by Discord,
+   * which has none, with its own name typed (`name`). Done: nobody is signed in here.
+   */
+  async deleteAccount(proof: { password: string } | { name: string }): Promise<Answer<{ ok: true }>> {
+    const r = await this.call<{ ok: true }>('POST', '/api/me/delete', proof);
+    if (r.ok) this.set(null);
+    return r;
   }
 
   /** Who is signed in, and their profile (a session that no longer holds is dropped). */

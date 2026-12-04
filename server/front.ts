@@ -18,6 +18,17 @@ export function addressOf(req: IncomingMessage, trustProxy: boolean): string {
   return req.socket.remoteAddress ?? '';
 }
 
+/**
+ * Whether a WebSocket may open from a page of `origin` (§11.6): with the game's origins given (`GAME_ORIGINS`), only
+ * from one of them, and a tool that names none only if that is allowed (`ALLOW_NO_ORIGIN=1`); with none given
+ * (development), from anywhere.
+ */
+export function originOk(origin: string | undefined, origins: readonly string[], allowNone: boolean): boolean {
+  if (origins.length === 0) return true;
+  if (origin === undefined || origin === '') return allowNone;
+  return origins.includes(origin);
+}
+
 /** The first message of a connection that speaks protocol 1 (its `create` or `join`); anything else is protocol 2's. */
 function isProtocol1(raw: string): boolean {
   try {
@@ -35,8 +46,9 @@ function isProtocol1(raw: string): boolean {
  * which counts it from the moment it opens (its caps, its `hello` in time). Whatever one connection sends, the server
  * goes on: an error is its own, not everyone's.
  */
-export function attach(http: Server, rooms: Rooms, online: Online, options: { readonly trustProxy?: boolean } = {}): WebSocketServer {
-  const wss = new WebSocketServer({ server: http, maxPayload: MAX_BYTES });
+export function attach(http: Server, rooms: Rooms, online: Online, options: { readonly trustProxy?: boolean; readonly origins?: readonly string[]; readonly allowNoOrigin?: boolean } = {}): WebSocketServer {
+  // (a page that is not the game's gets no socket: refused at the upgrade, with 403)
+  const wss = new WebSocketServer({ server: http, maxPayload: MAX_BYTES, verifyClient: (info: { origin?: string }) => originOk(info.origin, options.origins ?? [], options.allowNoOrigin === true) });
   wss.on('connection', (ws: WebSocket, req: IncomingMessage) => {
     const send = (m: unknown): void => {
       if (ws.readyState !== ws.OPEN) return;

@@ -2,7 +2,7 @@ import type { AccountClient, GoalsPage as GoalsData, GoalView, Me } from '../../
 import type { OnlineSession } from '../../net/onlineSession';
 import { friendsLabel, inviteLine, type Friends, type InviteIn } from '../../online/friends';
 import { roomLine } from '../../online/lobbyView';
-import { failText } from '../../online/texts';
+import { drainLine, failText } from '../../online/texts';
 import type { AccountPane } from '../accountPane';
 import { GoalsPage, lookName } from '../goalsPage';
 import { RankingsPage } from '../rankingsPage';
@@ -51,6 +51,8 @@ export class Hub {
   private readonly menu = el('nav', 'hub-menu');
   private readonly slot = el('div', 'hub-page');
   private readonly lostBar = el('div', 'hub-bar lost');
+  /** The server is to restart (D45): said on every page of the hub till it does. */
+  private readonly drainBar = el('div', 'hub-bar drain');
   private readonly roomBar = el('div', 'hub-bar');
   private readonly toasts = el('div', 'hub-toasts');
   private readonly block = el('div', 'hub-block');
@@ -147,8 +149,10 @@ export class Hub {
     const right = el('div', 'hub-right');
     this.lostBar.setAttribute('role', 'status');
     this.lostBar.hidden = true;
+    this.drainBar.setAttribute('role', 'status');
+    this.drainBar.hidden = true;
     this.roomBar.hidden = true;
-    right.append(this.lostBar, this.roomBar, this.slot);
+    right.append(this.lostBar, this.drainBar, this.roomBar, this.slot);
     main.append(this.menu, right);
     this.toasts.setAttribute('role', 'status');
     this.block.hidden = true;
@@ -174,6 +178,7 @@ export class Hub {
     // (an invite lives two minutes: its notice goes with it)
     window.setInterval(() => {
       if (this.friends.invites.length > 0) this.friends.sweep(this.session.serverNow());
+      if (this.open) this.drawDrain();
     }, 1000);
   }
 
@@ -499,6 +504,21 @@ export class Hub {
     }
   }
 
+  /** The bar that says the server restarts, with the minutes left as they pass. */
+  private drawDrain(): void {
+    const at = this.session.draining;
+    const on = at !== null && this.session.link === 'on';
+    this.drainBar.hidden = !on;
+    const text = on ? drainLine(at - Date.now()) : '';
+    if (this.drainBar.textContent !== text) this.drainBar.textContent = text;
+  }
+
+  /** An admin gave the account another name: said, and who is signed in is asked anew. */
+  renamed(text: string): void {
+    this.notice(text);
+    this.askMe();
+  }
+
   /** The top bar, the bars under it and the side menu, as things stand. */
   private draw(): void {
     const guest = !this.signedIn;
@@ -511,6 +531,7 @@ export class Hub {
     this.light.title = link === 'on' ? 'connected to the game server' : link === 'unreachable' ? 'the game server does not answer' : link === 'stopped' ? failText(this.session.stop ?? 'offline') : 'reaching the game server';
     this.lostBar.hidden = link !== 'lost';
     this.lostBar.textContent = failText('lost');
+    this.drawDrain();
     // ---- the room, on every page but its own
     const room = this.session.room;
     this.roomBar.hidden = !room || this.page === 'room' || link === 'unreachable';
@@ -582,7 +603,7 @@ export class Hub {
       });
       return this.ended();
     }
-    if (code === 'name-taken') return this.guestForm(box, failText(code), 'Pick another name to play as a guest.');
+    if (code === 'name-taken' || code === 'name-refused') return this.guestForm(box, failText(code), 'Pick another name to play as a guest.');
     if (code === 'protocol' || code === 'build') {
       first = button('Reload', 'hub-go', () => this.hooks.onReload());
       row.append(first, home);
@@ -590,8 +611,11 @@ export class Hub {
     } else if (code === 'replaced') {
       first = button('Play here instead', 'hub-go', () => this.session.retry());
       row.append(first, home);
-    } else if (code === 'banned') row.append(home);
-    else {
+    } else if (code === 'banned') {
+      // (till when, and why, in the server's words; local play goes on)
+      more = [this.session.stopNote ? `${this.session.stopNote}.` : '', 'Local play goes on as it is: Home, then Play Local.'].filter(Boolean).join(' ');
+      row.append(home);
+    } else {
       first = button('Retry', 'hub-go', () => this.session.retry());
       row.append(first, home);
     }

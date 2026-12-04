@@ -2582,6 +2582,8 @@ session.on((m) => {
   else if (m.t === 'notice') {
     if (m.code === 'room-left') outOfRoom(failText('room-left'));
     else if (m.code === 'session') hub.signedOut();
+    // (an admin gave the account another name)
+    else if (m.code === 'renamed') hub.renamed(failText('renamed', m.message));
     else if (m.code === 'broken') {
       // (the match could not be made: the room is back in its lobby)
       if (entering) abandonMatch('', 'room');

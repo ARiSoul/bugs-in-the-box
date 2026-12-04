@@ -335,7 +335,7 @@ describe('the accounts API', () => {
       return new Response('{}', { status: 404 });
     }) as typeof fetch;
     const { call } = await api({ discordFetch: fake });
-    expect((await call('GET', '/api/info')).body).toEqual({ discord: true });
+    expect((await call('GET', '/api/info')).body).toMatchObject({ discord: true });
     const go = await call('GET', `/api/auth/discord?back=${encodeURIComponent(BACK)}`);
     expect(go.status).toBe(302);
     const to = new URL(go.location ?? '');

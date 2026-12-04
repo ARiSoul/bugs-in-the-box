@@ -225,6 +225,7 @@ export type LobbyCode =
   | 'ranked-leaves'
   | 'not-alone'
   | 'not-auto'
+  | 'friends-guest'
   | 'not-soloed';
 
 /** A refusal: `code` is a fixed word the client words; `message` is English, for logs; `slot`: the one it is about. */
@@ -473,6 +474,8 @@ export function createLobby(room: NewRoom, host: Identity, now: number, draw: Dr
   const teams = ranked ? TEAMS_LEAST : (asked.teams ?? TEAMS_LEAST);
   if (!isInt(teams, TEAMS_LEAST, TEAMS_MOST)) return no('teams', `a room has ${TEAMS_LEAST} to ${TEAMS_MOST} teams`);
   if (room.visibility !== undefined && !VISIBILITIES.includes(room.visibility)) return no('option', 'no such visibility');
+  // (a guest has no friends: a room for them needs an account, §11.2)
+  if (room.visibility === 'friends' && host.guest) return no('friends-guest', 'a room for friends needs an account');
   if (room.solo !== undefined && !SKILL_IDS.includes(room.solo)) return no('option', 'no such skill');
   const d: Draft = {
     code: room.code,
@@ -624,6 +627,7 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
         if (!isHost) return no('not-host', 'only the host says who may join');
         if (!inLobby) return no('state', 'who may join changes only in the lobby');
         if (a.visibility !== undefined && !VISIBILITIES.includes(a.visibility)) return no('option', 'no such visibility');
+        if (a.visibility === 'friends' && d.visibility !== 'friends' && me.guest) return no('friends-guest', 'a room for friends needs an account');
         const v = a.visibility ?? d.visibility;
         const locked = a.locked ?? d.hostLocked;
         const invites = a.invites ?? d.invites;

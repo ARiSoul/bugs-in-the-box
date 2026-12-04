@@ -57,6 +57,8 @@ export interface RoomHost {
   /** A guest played a match to its end: held for the account it may become (D65). */
   holdGuest(key: string, held: HeldMatch, now: number): void;
   log(line: string): void;
+  /** A match was made in so many ms (its map generated): what the server measures of itself. */
+  made(ms: number): void;
   /** Whether account `a` blocks account `b` (one way; the store's: §7.4). */
   blocks(a: number, b: number): boolean;
   /** Who an account is now (its levels, names and boons as the store has them). */
@@ -151,6 +153,11 @@ export class LobbyRoom {
   }
 
   // ---- who is in it ----
+
+  /** Made by Quick Match (its last Ready is its Start). */
+  get auto(): boolean {
+    return this.lobby.auto;
+  }
 
   get state(): Lobby['state'] {
     return this.lobby.state;
@@ -651,6 +658,7 @@ export class LobbyRoom {
       const wait = l.ranked ? { onceMs: cfg.get('rankedWait') * 1000, matchMs: cfg.get('rankedWaitMatch') * 1000, minTurns: cfg.get('rankedMinTurns') } : undefined;
       const run = new MatchRun({ code: this.code, ranked: l.ranked, seats, clock: () => this.host.clock(), ...(wait ? { wait } : {}) }, { ...built.setup, teams }, results);
       this.host.log(`[start] room ${this.code}: ${built.setup.scenario}, ${teams.length} teams${l.ranked ? ', ranked' : ''}, made in ${Date.now() - t0} ms`);
+      this.host.made(Date.now() - t0);
       run.onEnd = (): void => void (this.ending = true);
       run.onDesync = (seat): void => void this.outOfStep.push(seat);
       run.onWait = (seat, until): void => this.all({ t: 'waiting', seat, until });

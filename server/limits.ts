@@ -50,6 +50,11 @@ export class Window {
     return this.recent(key, now).length >= this.most;
   }
 
+  /** How many `key` has now. */
+  count(key: string, now: number): number {
+    return this.recent(key, now).length;
+  }
+
   /** One more for `key`. */
   add(key: string, now: number): void {
     const list = this.recent(key, now);
@@ -86,6 +91,9 @@ export const LIMITS = {
   /** A connection whose send buffer grows beyond this (bytes) is closed. */
   bufferMost: 1024 * 1024,
 } as const;
+
+/** Draining (D45): in the last so long before the server restarts, no room is made and no match starts (ms). */
+export const DRAIN_LAST_MS = 5 * 60_000;
 
 /** A room's own times (ms): §4.5, §4.8, §4.9, §10.8. */
 export const ROOM_MS = {

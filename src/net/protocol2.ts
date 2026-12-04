@@ -269,7 +269,8 @@ export type ToClient2 =
   | { readonly t: 'welcome'; readonly you: You; readonly time: number; readonly limits: Readonly<Record<string, number>>; readonly room?: { readonly rev: number; readonly state: RoomState; readonly you: number; readonly token: string }; readonly draining?: number }
   | { readonly t: 'bye'; readonly code: ByeCode; readonly message: string }
   | { readonly t: 'ping'; readonly n: number }
-  | { readonly t: 'notice'; readonly code: string; readonly message: string }
+  /** `until`: with `draining`, when the server restarts (server ms; none: not after all). */
+  | { readonly t: 'notice'; readonly code: string; readonly message: string; readonly until?: number }
   /** The answers to a request with `n`. `code`: a fixed word the client words; `message`: English, for logs. */
   | { readonly t: 'ok'; readonly n: number }
   | { readonly t: 'no'; readonly n: number; readonly code: string; readonly message: string; readonly slot?: number }
