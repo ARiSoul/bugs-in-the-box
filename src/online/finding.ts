@@ -128,7 +128,7 @@ export function alone(room: InRoom): Alone | null {
       ways: [
         { way: 'wait', label: 'Wait here', about: 'the room stays listed; you may look round the other pages meanwhile' },
         { way: 'casual', label: 'Switch to Casual', about: 'this room becomes a casual Quick Match room, in place' },
-        { way: 'invite', label: 'Invite a friend to a ranked match', about: "copies the room's link, to send to a friend" },
+        { way: 'invite', label: 'Invite a friend to a ranked match', about: "your friends who are online, a press each; with none, the room's link, to send" },
       ],
     };
   return {
@@ -137,7 +137,7 @@ export function alone(room: InRoom): Alone | null {
     line: 'You are the only one looking right now.',
     ways: [
       { way: 'solo', label: 'Play the computer now', about: SOLO_LINE },
-      { way: 'invite', label: 'Invite friends', about: "copies the room's link, to send to a friend" },
+      { way: 'invite', label: 'Invite friends', about: "your friends who are online, a press each; with none, the room's link, to send" },
       { way: 'wait', label: 'Keep waiting', about: 'the room stays listed; you may look round the other pages meanwhile' },
     ],
   };
@@ -161,45 +161,75 @@ export interface Kept {
 const BLOCKS_MOST = 200;
 
 /**
- * Who this player does not want to meet or hear, kept on the client until accounts keep theirs (§15, P2a): a block
- * list by name (Quick Match never puts the two in one room, and a blocked player's chat is never shown), mutes for
- * this visit (by name), and "mute all", remembered from match to match (§4.11).
+ * Who this player does not want to meet or hear (§7.4, §4.11). An account's blocks of accounts are the server's
+ * (`account`, as its friends page last said them: `online/friends.ts` tells them here). What is this client's own is a
+ * list by name for this visit: a guest's blocks, and the guests an account blocks; the server is told it on every
+ * connection (Quick Match never puts the two in one room, and a blocked player's chat is never shown). The list an
+ * older client kept between visits is read once, till an account takes it in (`kept`, `forget`). Mutes are for this
+ * visit (by name); "mute all" is remembered from match to match.
  */
 export class Social {
   private readonly muted = new Set<string>();
+  private list: string[];
+  private account: readonly string[] = [];
 
   constructor(
-    private readonly kept: Kept,
+    private readonly keptIn: Kept,
     private readonly changed: (blocks: readonly string[]) => void = () => {},
-  ) {}
+  ) {
+    this.list = [...this.kept];
+  }
 
-  /** The names blocked, as they were typed. */
-  get blocks(): readonly string[] {
-    const list = this.kept.get<unknown>('blocks');
+  /** The names an older client kept blocked between visits (none once an account took them in). */
+  get kept(): readonly string[] {
+    const list = this.keptIn.get<unknown>('blocks');
     return Array.isArray(list) ? list.filter((n): n is string => typeof n === 'string').slice(0, BLOCKS_MOST) : [];
+  }
+
+  /** The kept list is the account's now: this client keeps it no more. */
+  forget(): void {
+    if (this.kept.length > 0) this.keptIn.set('blocks', []);
+  }
+
+  /** The names blocked on this client for this visit, as they were typed. */
+  get blocks(): readonly string[] {
+    return this.list;
+  }
+
+  /** The accounts the signed-in account blocks, as the server last said (none: signed out). */
+  setAccount(names: readonly string[]): void {
+    this.account = [...names];
+    // (what the account blocks need not be said twice)
+    const had = this.list.length;
+    this.list = this.list.filter((b) => !names.some((n) => n.toLowerCase() === b.toLowerCase()));
+    if (this.list.length !== had) this.changed(this.list);
+  }
+
+  /** The accounts blocked by the account. */
+  get accountBlocks(): readonly string[] {
+    return this.account;
   }
 
   blocked(name: string): boolean {
     const n = name.toLowerCase();
-    return this.blocks.some((b) => b.toLowerCase() === n);
+    return this.list.some((b) => b.toLowerCase() === n) || this.account.some((b) => b.toLowerCase() === n);
   }
 
-  /** Block a name, or take the block back. */
+  /** Block a name on this client for this visit, or take that block back. */
   block(name: string, on: boolean): void {
     const n = name.toLowerCase();
-    const list = this.blocks.filter((b) => b.toLowerCase() !== n);
+    const list = this.list.filter((b) => b.toLowerCase() !== n);
     if (on) list.unshift(name);
-    const next = list.slice(0, BLOCKS_MOST);
-    this.kept.set('blocks', next);
-    this.changed(next);
+    this.list = list.slice(0, BLOCKS_MOST);
+    this.changed(this.list);
   }
 
   get muteAll(): boolean {
-    return this.kept.get<boolean>('chatMuteAll') === true;
+    return this.keptIn.get<boolean>('chatMuteAll') === true;
   }
 
   set muteAll(on: boolean) {
-    this.kept.set('chatMuteAll', on);
+    this.keptIn.set('chatMuteAll', on);
   }
 
   isMuted(name: string): boolean {

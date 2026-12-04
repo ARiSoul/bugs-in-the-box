@@ -6,16 +6,19 @@ export interface MakeRoomHooks {
   create(visibility: Visibility, solo: boolean, ranked: boolean): Promise<string>;
   /** Whether this player may make a ranked room: an account with a confirmed email (D39). */
   mayRank(): boolean;
+  /** Whether this player has friends to make a room for: an account (a guest has none). */
+  mayFriends(): boolean;
   /** To the Account page (where an account is made, and its email confirmed). */
   onAccount(): void;
   onPick(strong: boolean): void;
   onClose(): void;
 }
 
-/** Who may join a room made here (a room for friends comes with friends). */
-const WAYS: readonly (readonly [Visibility, string, string])[] = [
+/** Who may join a room made here (`friends`: an account's alone to choose, D23). */
+export const WAYS: readonly (readonly [Visibility, string, string])[] = [
   ['public', 'Public', 'in the list of rooms, till it is full'],
-  ['private', 'Private', 'only who has its code or its link'],
+  ['friends', 'Friends', 'not in the list: your friends see Join by your name; and by its code or its link'],
+  ['private', 'Private', 'only who has its code, its link or an invite'],
 ];
 
 /** What each kind of match is, in a line; why Ranked cannot be chosen. */
@@ -69,6 +72,7 @@ export class MakeRoomPane {
   private refresh(): void {
     this.joinBox.replaceChildren(el('em', '', 'Who may join'));
     for (const [id, name, about] of WAYS) {
+      if (id === 'friends' && !this.hooks.mayFriends()) continue;
       const b = button(name, this.visibility === id ? 'on' : '', () => {
         this.visibility = id;
         this.hooks.onPick(false);

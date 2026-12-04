@@ -256,6 +256,8 @@ export class EndScreen {
   private readonly gains = make('div', 'gains');
   private readonly rating = make('p', 'rated');
   private readonly maps = make('div', 'maps');
+  /** Online: a line for each other player (Add friend, Block, Report: §3.8). */
+  private readonly people = make('div', 'people');
   private readonly again = make('button', 'play');
   private readonly back = make('button', 'ghost');
   /** Online, after "Play the computer now": the room is listed again (§3.8). */
@@ -270,6 +272,7 @@ export class EndScreen {
     this.back.textContent = on ? 'Leave the room' : 'Change setup';
     this.maps.style.display = on ? 'none' : '';
     if (!on) this.look.hidden = true;
+    if (!on) this.players([]);
   }
 
   /** Whether "Look for a player again" is offered (the room's match was played against the computer for want of a player). */
@@ -300,13 +303,20 @@ export class EndScreen {
     );
     pick(false);
     maps.append(...of);
-    this.root.append(this.head, this.counts, this.rating, this.gains, maps, row);
+    this.people.hidden = true;
+    this.root.append(this.head, this.counts, this.rating, this.gains, this.people, maps, row);
     this.root.hidden = true;
     document.body.append(this.root);
     window.addEventListener('keydown', (e) => {
       if (this.root.hidden || e.code !== 'Enter' || e.target instanceof HTMLButtonElement) return;
       onAgain();
     });
+  }
+
+  /** The other players of an online match, a line each with what may be done about them (none: no lines). */
+  players(rows: readonly HTMLElement[]): void {
+    this.people.hidden = rows.length === 0;
+    this.people.replaceChildren(...rows);
   }
 
   /** A line of what the match was worth to the ratings (online, once the server says); '': none. */

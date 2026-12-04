@@ -6,11 +6,13 @@ import type { Answer, OnlineSession } from '../../net/onlineSession';
 import type { OptionsChange, RoomState, TeamPick, ToServer2 } from '../../net/protocol2';
 import { changeLines, lobbyView, nextSkill, pickNextClass, pickNextSpecial, pickSpecies, skillName, type LobbyView, type SeatView } from '../../online/lobbyView';
 import { alone, notStandard, quickRules, saidLine, SOLO_LINE, truthLine, type AloneWay, type Social } from '../../online/finding';
+import { inviteWord, type Friends } from '../../online/friends';
 import { failText, MAP_SOON } from '../../online/texts';
 import { OptionsPanel } from '../pickers/optionsPanel';
 import type { SetupChoice } from '../pickers/picks';
 import { TeamCard } from '../pickers/teamCard';
 import { button, el } from './dom';
+import { personActs } from './people';
 
 export interface LobbyHooks {
   /** The room's link, to send to someone. */
@@ -25,8 +27,16 @@ export interface LobbyHooks {
   result(): string;
   /** The open goals a match may move, for the player's own seat card (§8.4; none: a guest, or not known yet). */
   ahead?(): readonly GoalView[];
-  /** Who this player blocks and mutes (kept on this device). */
+  /** Whom this player mutes (for this visit). */
   social: Social;
+  /** The player's friends, blocks and reports. */
+  friends: Friends;
+  /** Whether this player has an account behind it. */
+  signedIn(): boolean;
+  /** To the Friends page. */
+  onFriends(): void;
+  /** Invite a friend into this room; what it resolves with says why not ('': sent). */
+  invite(name: string): Promise<string>;
   /** The controls, a line each (what, with which keys), with the player's own keys (§5). */
   controls(): readonly (readonly [string, string])[];
 }
@@ -60,6 +70,9 @@ export class LobbyPage {
   private readonly controlsBox = el('div', 'lobby-controls');
   private readonly chatBox = el('div', 'lobby-chat');
   private readonly chatLines = el('div', 'chat-lines');
+  /** Invite friends: the friends who are online, a press each, and how each invite stands (§7.3). */
+  private readonly inviteBox = el('div', 'lobby-invite');
+  private inviteOpen = false;
   private chatOpen = false;
   private readonly seatsBox = el('div', 'lobby-seats');
   private readonly joinBox = el('div', 'lobby-join');
@@ -98,7 +111,11 @@ export class LobbyPage {
     const top = el('div', 'lobby-top');
     const side = el('div', 'lobby-side');
     this.log.setAttribute('role', 'log');
-    side.append(el('em', '', 'In the room'), this.people, this.log, this.chatBox, this.controlsBox);
+    // (who is here and whom to invite are one part of the side: the rows under it stay where they were)
+    const who = el('div', 'lobby-who');
+    who.append(this.people, this.inviteBox);
+    side.append(el('em', '', 'In the room'), who, this.log, this.chatBox, this.controlsBox);
+    this.inviteBox.hidden = true;
     this.controlsBox.hidden = true;
     this.quickBox.hidden = true;
     this.quickBox.setAttribute('role', 'note');
@@ -135,6 +152,9 @@ export class LobbyPage {
     this.off = session.watch(() => {
       if (this.open_) this.refresh();
       else this.note();
+    });
+    hooks.friends.watch(() => {
+      if (this.open_) this.refresh();
     });
     session.on((m) => {
       if (m.t === 'notice' && m.code === 'room-idle') this.sayIdle();
@@ -221,13 +241,54 @@ export class LobbyPage {
     else if (way === 'wait') {
       this.waiting = code;
       this.refresh();
-    } else {
-      // (friends come later: for now, the room's link, to send to one)
-      void navigator.clipboard?.writeText(this.hooks.link(code)).then(
-        () => this.say("The room's link is copied: send it to a friend."),
-        () => this.say(`Send a friend the room's code: ${code}`),
-      );
-    }
+    } else this.inviting(true);
+  }
+
+  /** "Invite friends" is opened: the friends who are online, a press each; with none online (or for a guest), the room's link is copied, to send. */
+  private inviting(on: boolean): void {
+    this.inviteOpen = on;
+    this.refresh();
+    if (!on || this.mayInvite().length > 0) return;
+    const code = this.session.room?.state.code ?? '';
+    void navigator.clipboard?.writeText(this.hooks.link(code)).then(
+      () => this.say(`${this.hooks.signedIn() ? 'No friend of yours is online. ' : ''}The room's link is copied: send it to a friend.`),
+      () => this.say(`Send a friend the room's code: ${code}`),
+    );
+  }
+
+  /** The friends this player may invite now: those online, if it has an account and the room lets it invite. */
+  private mayInvite(): ReturnType<Friends['online']['slice']> {
+    const room = this.session.room;
+    if (!room || !this.hooks.signedIn()) return [];
+    const s = room.state;
+    if ((s.state !== 'lobby' && s.state !== 'countdown') || !(s.invites || s.host === room.me)) return [];
+    return this.hooks.friends.online.filter((f) => !s.members.some((m) => m.name === f.name));
+  }
+
+  private drawInvite(s: RoomState): void {
+    const friends = this.mayInvite();
+    const full = !s.slots.some((q) => q.state === 'open');
+    this.inviteBox.hidden = friends.length === 0 || (!this.inviteOpen && full);
+    if (this.inviteBox.hidden) return;
+    const f = this.hooks.friends;
+    this.inviteBox.replaceChildren(
+      el('em', '', 'Invite friends'),
+      ...friends.map((q) => {
+        const row = el('div', 'lobby-person');
+        const sent = f.inviteOf(q.id);
+        row.append(el('b', '', q.name), el('span', '', sent ? inviteWord(sent) : q.presence.status === 'online' ? 'in the menus' : q.presence.status === 'lobby' ? 'in a lobby' : 'in a match'));
+        const b = this.small(sent === 'expired' ? 'Invite again' : 'Invite', `Invite ${q.name} into this room`, () => {
+          b.disabled = true;
+          void this.hooks.invite(q.name).then((why) => {
+            if (why) this.say(why);
+            this.refresh();
+          });
+        });
+        b.disabled = sent === 'sent' || sent === 'seen' || sent === 'joined';
+        row.append(b);
+        return row;
+      }),
+    );
   }
 
   /** A Quick Match room's lines, or what a hosted room plays that is not the standard rules (§6.2). */
@@ -407,6 +468,7 @@ export class LobbyPage {
     if (v.ranked) this.rankedBox.replaceChildren(el('span', '', v.rules), el('b', s.rated.on ? '' : 'off', v.rated));
     this.drawQuick(s);
     this.drawControls(s);
+    this.drawInvite(s);
     this.drawChat();
     this.syncOptions(v, s.options);
     // ---- one who reads the results here (the page was loaded again on them): what the match was worth, and the way back
@@ -434,7 +496,7 @@ export class LobbyPage {
         if (may.host) row.append(this.small('Make host', `Make ${m.name} the host`, () => void this.ask({ t: 'lobby.host', member: m.id })));
         if (may.kick) row.append(this.small('Remove', `Remove ${m.name} from the room`, () => void this.ask({ t: 'lobby.kick', member: m.id })));
         if (!m.me) {
-          // (this player's own lists, kept on this device: whose chat is not shown, who Quick Match never puts them with)
+          // (whose chat is not shown for this visit; then Add friend, Block, Report: §7.4, §11.4)
           const social = this.hooks.social;
           const blocked = social.blocked(m.name);
           const muted = social.isMuted(m.name);
@@ -446,10 +508,13 @@ export class LobbyPage {
               }),
             );
           row.append(
-            this.small(blocked ? 'Unblock' : 'Block', blocked ? `Unblock ${m.name}` : `Block ${m.name}: no chat from them, and Quick Match never puts you together`, () => {
-              social.block(m.name, !blocked);
-              this.say(blocked ? `${m.name} is not blocked any more.` : `${m.name} is blocked: you do not see their chat, and Quick Match will not put you together.`);
-              this.refresh();
+            ...personActs(m.name, m.guest, 'lobby-small', {
+              friends: this.hooks.friends,
+              signedIn: () => this.hooks.signedIn(),
+              say: (text) => this.say(text),
+              redraw: () => this.refresh(),
+              where: () => ({ room: s.code, match: null }),
+              onPick: () => this.hooks.onPick(false),
             }),
           );
         }
@@ -464,7 +529,9 @@ export class LobbyPage {
     this.joinBox.setAttribute('aria-label', 'Who may join');
     this.joinBox.append(el('em', '', 'Who may join'));
     if (v.mayVisibility) {
-      for (const [id, name, about] of [['public', 'Public', 'in the list of rooms'], ['private', 'Private', 'only by its code or its link']] as const) {
+      for (const [id, name, about] of [['public', 'Public', 'in the list of rooms'], ['friends', 'Friends', 'not in the list: your friends see Join by your name; and by its code or its link'], ['private', 'Private', 'only by its code, its link or an invite']] as const) {
+        // (a room for friends is an account's to make: a guest has none)
+        if (id === 'friends' && s.visibility !== 'friends' && (!this.hooks.signedIn() || s.auto)) continue;
         const b = button(name, s.visibility === id ? 'on' : '', () => void this.ask({ t: 'lobby.visibility', visibility: id }));
         b.title = about;
         b.setAttribute('aria-pressed', String(s.visibility === id));
@@ -474,6 +541,10 @@ export class LobbyPage {
       lock.title = 'nobody new may join, not even with the code';
       lock.setAttribute('aria-pressed', String(s.locked));
       this.joinBox.append(lock);
+      const inv = button('Invites', s.invites ? 'on' : '', () => void this.ask({ t: 'lobby.visibility', invites: !s.invites }));
+      inv.title = s.invites ? 'the players of this room may invite their friends into it: press, and only you may' : 'only you may invite into this room: press, and its players may too';
+      inv.setAttribute('aria-pressed', String(s.invites));
+      this.joinBox.append(inv);
       // ---- casual or ranked (the host's, where the room may be either: two players with confirmed accounts, no computers)
       if (v.rankedSwitch.shown) {
         this.joinBox.append(el('em', 'kind', 'Match'));
@@ -558,6 +629,7 @@ export class LobbyPage {
     // (alone in a casual Quick Match room: the computer may take the open seat at once, D56)
     const room = this.session.room;
     if (q.state === 'open' && room && alone(room)?.kind === 'casual') seat.acts.append(this.small('Play the computer now', `Play the computer now. ${SOLO_LINE}`, () => this.way('solo')));
+    if (q.state === 'open' && this.mayInvite().length > 0 && !this.inviteOpen) seat.acts.append(this.small('Invite', `Invite a friend into the ${q.side} seat`, () => this.inviting(true)));
     if (q.may.sit) act('Sit here', `Sit in the ${q.side} seat`, { t: 'lobby.sit', slot: i });
     if (q.may.skill && q.skill) act(`Skill: ${skillName(q.skill)}`, `The computer's skill: ${skillName(q.skill)}. Another.`, { t: 'lobby.slot', slot: i, set: { computer: nextSkill(q.skill) } });
     if (q.may.computer) act('Computer', `Give the ${q.side} seat to the computer`, { t: 'lobby.slot', slot: i, set: { computer: 'normal' } });

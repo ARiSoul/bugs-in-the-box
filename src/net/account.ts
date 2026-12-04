@@ -1,6 +1,7 @@
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
 import type { RoomListed } from './protocol';
 import type { RoomRow } from './protocol2';
+import type { FriendsData, InvitesFrom, ReportReason } from './social';
 
 /** Who is signed in, as the server says. */
 export interface Me {
@@ -221,7 +222,42 @@ export class AccountClient {
     return this.call('GET', `/api/players/${encodeURIComponent(name)}`);
   }
 
-    private async signWith(path: string, body: Record<string, string>): Promise<Answer<Me>> {
+  // ---- friends, blocks, reports (docs/ONLINE_PLAN.md, §7): the signed-in account's own
+
+  /** The account's friends and how each stands, the requests in and out, whom it blocks, what it chose. */
+  friends(): Promise<Answer<FriendsData>> {
+    return this.call('GET', '/api/friends');
+  }
+
+  /** A friend request, to an account's name or to an email (then the answer is one sentence, whatever the email is). */
+  friendRequest(to: string): Promise<Answer<{ id?: number; friend?: boolean; message: string }>> {
+    return this.call('POST', '/api/friends/request', { to });
+  }
+
+  friendAnswer(id: number, how: 'accept' | 'decline' | 'block'): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/friends/answer', { id, how });
+  }
+
+  /** Block an account by its name, or take the block back. */
+  block(name: string, on: boolean): Promise<Answer<{ blocked: string[] }>> {
+    return this.call('POST', on ? '/api/blocks/add' : '/api/blocks/remove', { name });
+  }
+
+  /** The names this client blocked before accounts kept theirs: those that are accounts are blocked by the account. */
+  importBlocks(names: readonly string[]): Promise<Answer<{ blocked: string[] }>> {
+    return this.call('POST', '/api/blocks/import', { names });
+  }
+
+  report(name: string, reason: ReportReason, room: string, match: number | null): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/reports', { name, reason, room, ...(match === null ? {} : { match }) });
+  }
+
+  /** What the account chose: to appear offline, who may invite it. */
+  savePrefs(prefs: { offline?: boolean; invites?: InvitesFrom }): Promise<Answer<{ prefs: FriendsData['prefs'] }>> {
+    return this.call('PUT', '/api/prefs', prefs);
+  }
+
+  private async signWith(path: string, body: Record<string, string>): Promise<Answer<Me>> {
     const r = await this.call<{ token: string }>('POST', path, body);
     if (!r.ok) return r;
     this.set(r.value.token);
