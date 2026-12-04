@@ -224,6 +224,8 @@ describe('ranked rooms: a match, rated', () => {
     expect(again.ranked).toBe(true);
     expect(again.players.map((p) => [p.rated, p.why])).toEqual([[false, 'daily-cap'], [false, 'daily-cap']]);
     expect(again.players.every((p) => p.ratings.all.before === p.ratings.all.after)).toBe(true);
+    // (not rated: no ranked match to anybody's goals, whoever won it)
+    for (const c of [a, b]) expect((c.results[1].goals ?? []).filter((g) => g.id.includes('ranked'))).toEqual([]);
     expect(w.store.rating(w.users[0].id, 'all')).toEqual({ ...before, last: w.store.rating(w.users[0].id, 'all')?.last });
     expect(a.state?.options.scenario).toBe('microwave');
     // (with someone else in the room, the next one is rated again)
@@ -261,6 +263,10 @@ describe('ranked rooms: leaving a match (D64, D38)', () => {
     expect(kept?.players.map((p) => [p.user, p.left])).toEqual(a.seat === 0 ? [[w.users[0].id, false], [w.users[1].id, true]] : [[w.users[1].id, true], [w.users[0].id, false]]);
     // (the leaver gets no experience; the stayer does)
     expect([mine.xp > 0, theirs.xp]).toEqual([true, 0]);
+    // (and the stayer's win, not rated, is no ranked win to its goals: the others count it as any match)
+    const moved = (r.goals ?? []).map((g) => g.id);
+    expect(moved).toContain('a-first-win');
+    expect(moved.filter((id) => id.includes('ranked'))).toEqual([]);
     // (the room: on its results, the leaver's seat open, a new map)
     expect(a.state?.state).toBe('results');
     expect(a.state?.members.map((m) => m.name)).toEqual(['Ana']);
@@ -281,6 +287,8 @@ describe('ranked rooms: leaving a match (D64, D38)', () => {
     const mine = playerOf(b, b.seat);
     expect([mine.place, mine.rated, mine.why]).toEqual([1, true, undefined]);
     expect(mine.ratings.all.after).toBeGreaterThan(mine.ratings.all.before);
+    // (rated: a ranked win to its goals)
+    expect((b.results[0].goals ?? []).map((g) => g.id)).toEqual(expect.arrayContaining(['a-ranked-ten', 'a-ranked-colour']));
     // (the host left: the stayer is the host of the room)
     expect(b.state?.host).toBe(b.me);
   }, LONG);

@@ -133,8 +133,10 @@ export class Results {
     if (e.ranked && !e.unrated && e.seats.every((s) => s.user !== null)) rated = this.rate(e, ratings);
     const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));
     const id = this.store.addMatch({ code: e.code, ranked: e.ranked, started: e.started, ended: e.ended, scenario: e.scenario, players }, JSON.stringify(e.setup), JSON.stringify(e.inputs));
-    // (goals: every account that played to the end, solo matches too)
-    const goals = e.seats.map((s) => (s.user && !s.left ? this.goals.count(s.user, { species: s.species, scenario: e.scenario, ranked: e.ranked, won: s.place === 1, stats: s.stats }, e.ended) : []));
+    // (goals: every account that played to the end, solo matches too. The goals that ask for a ranked match count it
+    // only for a seat it was rated for: a win whose rating stays, D38, or one past the day's cap against the same
+    // player, is a match like any other to them, so that neither can be traded for what they give)
+    const goals = e.seats.map((s, i) => (s.user && !s.left ? this.goals.count(s.user, { species: s.species, scenario: e.scenario, ranked: e.ranked && rated[i].on, won: s.place === 1, stats: s.stats }, e.ended) : []));
     return { id, players, xp, goals, rated };
   }
 

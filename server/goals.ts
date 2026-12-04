@@ -199,6 +199,7 @@ export interface Ahead {
 export interface Played {
   readonly species: string;
   readonly scenario: string;
+  /** A ranked match that was rated for this seat (one that was not is, to the goals, a match like any other). */
   readonly ranked: boolean;
   readonly won: boolean;
   readonly stats: Readonly<Record<string, number>>;
