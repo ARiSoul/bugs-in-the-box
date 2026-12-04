@@ -587,6 +587,60 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
           renderer.setMRT((scenePass as unknown as { getMRT(): THREE.MRTNode | null }).getMRT());
           try {
             await renderer.compileAsync(g, camera, scene);
+            // (and the shadows of their see-through parts, a bee's wing: three draws such a shadow with the part's own
+            // colour nodes and blending, pipelines no other caster has. It hands them to the shadows' material as it lists
+            // a part and takes them back before it compiles, so here each such material has a copy of the shadows'
+            // material that keeps them, on a scene of its own: the world is drawn on meanwhile)
+            if (shadowPass) {
+              const lights: THREE.DirectionalLight[] = [];
+              scene.traverse((o) => {
+                const l = o as THREE.DirectionalLight;
+                if (l.isLight && l.castShadow && l.shadow?.map) lights.push(l);
+              });
+              const clear = new Map<THREE.Material, THREE.Mesh[]>();
+              const drawn: THREE.Object3D[] = [];
+              g.traverse((o) => {
+                const m = o as THREE.Mesh;
+                if (!o.visible || (!m.isMesh && !(o as THREE.Line).isLine && !(o as THREE.Points).isPoints && !(o as THREE.Sprite).isSprite)) return;
+                drawn.push(o);
+                const mat = m.material as THREE.Material;
+                if (!m.isMesh || !m.castShadow || Array.isArray(mat) || !mat.transparent) return;
+                const list = clear.get(mat);
+                if (list) list.push(m);
+                else clear.set(mat, [m]);
+              });
+              const shadowNodes = renderer as unknown as { _getShadowNodes(m: THREE.Material): Pick<THREE.NodeMaterial, 'colorNode' | 'depthNode' | 'positionNode'> };
+              for (const o of drawn) o.visible = false;
+              try {
+                for (const [mat, meshes] of clear) {
+                  const nodes = shadowNodes._getShadowNodes(mat);
+                  const material = shadowPass.clone() as THREE.NodeMaterial;
+                  (material as unknown as { isShadowPassMaterial: boolean }).isShadowPassMaterial = true;
+                  material.transparent = true;
+                  if (nodes.colorNode) material.colorNode = nodes.colorNode;
+                  if (nodes.depthNode) material.depthNode = nodes.depthNode;
+                  if (nodes.positionNode) material.positionNode = nodes.positionNode;
+                  const cast = new THREE.Scene();
+                  cast.overrideMaterial = material;
+                  cast.add(g);
+                  for (const m of meshes) m.visible = true;
+                  for (const l of lights) {
+                    const mask = l.shadow.camera.layers.mask;
+                    if ((mask & 0xfffffffe) === 0) l.shadow.camera.layers.mask = camera.layers.mask;
+                    renderer.setRenderTarget(l.shadow.map as THREE.RenderTarget);
+                    renderer.setMRT(null);
+                    // (three lists what to compile before its first wait: the light's mask is its own again by then)
+                    const done = renderer.compileAsync(cast, l.shadow.camera, scene);
+                    l.shadow.camera.layers.mask = mask;
+                    await done;
+                  }
+                  for (const m of meshes) m.visible = false;
+                  cast.remove(g);
+                }
+              } finally {
+                for (const o of drawn) o.visible = true;
+              }
+            }
           } finally {
             renderer.setRenderTarget(target);
             renderer.setMRT(mrt);
