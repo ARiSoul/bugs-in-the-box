@@ -89,6 +89,8 @@ export class AimView {
 
     const dot = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.9, depthTest: false });
     this.dots = new THREE.InstancedMesh(new THREE.SphereGeometry(0.13, 8, 6), dot, DOTS);
+    // (their own colours from the start, as the arc's: the first Burrow aimed gave them their colours, another shader, in a drawn frame)
+    for (let i = 0; i < DOTS; i++) this.dots.setColorAt(i, this.c.setRGB(1, 1, 1));
     this.dots.renderOrder = 10;
     this.dots.frustumCulled = false;
     this.dots.visible = false;

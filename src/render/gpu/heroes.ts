@@ -188,6 +188,40 @@ export class Heroes {
     this.pieces.visible = true;
   }
 
+  /**
+   * The shaders of every fighter and of every map's stage, made in the background once the menus are up (`warm`, at the
+   * start, makes only what the menus' camera sees from where it then stands: the rest was compiled when first shown, a
+   * score of pipelines in a drawn frame at each species picked and each map changed). All of it is there, un-culled,
+   * only for the instant the compile takes its list: no frame is drawn with it.
+   */
+  warmAll(maps: readonly string[]): Promise<void> {
+    return this.layer.later((start) => {
+      const undo: (() => void)[] = [];
+      const show = (o: THREE.Object3D): void => {
+        if (o.visible) return;
+        o.visible = true;
+        undo.push(() => (o.visible = false));
+      };
+      for (const k of this.made.values()) {
+        show(k.stand);
+        // (and what a face shows only when used: an open mouth, a cry, lids)
+        for (const o of k.face.hidden?.() ?? []) show(o);
+      }
+      this.stage.showAll(maps, show);
+      show(this.pieces);
+      this.layer.scene.traverse((o) => {
+        if (!o.frustumCulled) return;
+        o.frustumCulled = false;
+        undo.push(() => (o.frustumCulled = true));
+      });
+      try {
+        return start();
+      } finally {
+        for (const u of undo) u();
+      }
+    });
+  }
+
   rest(map: string): void {
     for (const k of this.made.values()) k.stand.visible = false;
     this.pieces.visible = false;

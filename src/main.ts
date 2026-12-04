@@ -63,7 +63,7 @@ import { Heroes } from './render/gpu/heroes';
 import { createGpuStage } from './render/gpu/gpuStage';
 import type { Stage, StageOptions } from './render/stage';
 import { createLayout } from './terrain/generators/types';
-import { scenarioById, type Scenario } from './terrain/scenarios';
+import { SCENARIOS, scenarioById, type Scenario } from './terrain/scenarios';
 import { Terrain } from './terrain/Terrain';
 import { HAND, Hud, type HudState } from './ui/hud';
 import { EndScreen, SetupScreen, type SetupChoice } from './ui/setup';
@@ -756,6 +756,44 @@ const bow = new BowScene(stage.scene, stage.fx);
 const lift = new LiftView(projectiles, stage.fx, bow.light, bow.targetLight, (x, y, z, n, r, g, b) => buildViews.crumbs(x, y, z, n, r, g, b), (x, y, z) => burrows.groundColor?.(x, y, z) ?? [0.3, 0.27, 0.24], stage.scene, new LiftBlock(stage.look.insideCore, stage.look.insideLine, stage.prepare, stage.epoch, stage.soften), groundMaterial);
 // (everything a Titan Lift shows is compiled with the map; and every bug whole, un-culled: on a narrow screen a part of
 // one is out of the warm-up's view, and its own material was compiled seconds later, when the view turned to it)
+/**
+ * A bug of every species on every side, dressed as a match dresses them and kept: whatever teams a match has, their
+ * shaders are made. (A species picked after the map's warm-up, in the setup or in a room, started its match on bugs that
+ * were never compiled: some thirty pipelines in the match's first frames.) They are made one at a time under a menu,
+ * and compiled in the background after each map's warm-up (`stage.prepare`): neither is waited for.
+ */
+const bugSamples: THREE.Object3D[] = [];
+let samplesMade: Promise<void> | null = null;
+const makeSamples = (): Promise<void> =>
+  (samplesMade ??= (async () => {
+    for (const q of SPECIES)
+      for (let side = 0; side < MAX_TEAMS; side++) {
+        // (one at a time, and only under a menu: each takes a tenth of a second where its species was not yet dressed,
+        // which a match would show as a stutter)
+        do await new Promise((r) => setTimeout(r, 40));
+        while (!menus.setup);
+        const view = new BugView(q);
+        const face = dress(view, side);
+        castLess(view);
+        // (what a face shows only when used is there too: a sample is never drawn)
+        for (const o of face.hidden?.() ?? []) o.visible = true;
+        bugSamples.push(view.root);
+      }
+  })());
+/** A map's warm-up, and after it, not waited for, every sample bug's shaders on that map. */
+const warmMap = (): Promise<void> =>
+  stage.warm().finally(() => {
+    const at = stage.epoch();
+    void makeSamples().then(() => stage.prepare(bugSamples, () => stage.epoch() !== at));
+  });
+// (one name is always there, of no size: the names' pipeline is not let go between matches, when every name of the
+// last one is disposed of, and made again in the next one's first frame)
+{
+  const keeper = new UnitLabel('', 0xffffff).sprite;
+  keeper.scale.setScalar(1e-6);
+  keeper.frustumCulled = false;
+  stage.hud.add(keeper);
+}
 stage.warmup.add(() => [...lift.warmables(), ...lift.block.samples(), ...projectiles.samples(), ...buildViews.hitWarmables(), ...flashes.warmables(), ...lines.warmables(), ...bugViews.flatMap((v) => v.face.hidden?.() ?? []), ...bugViews.map((v) => v.view.root), ...itemViews.warmables(), ...aim.warmables(), ...burrows.warmables(), ...swingView.warmables(), ...broodLings.warmables(), ...venomed.warmables(), ...scents.warmables(), ...dizzyStars.warmables(), ...balloons.warmables(), ...pollen.warmables(), ...gotcha.warmables(), ...gales.warmables()]);
 // (the shadow passes of what a lift shows are keyed apart from the warm-up's by three's shadow material: any that is still missing is made in the background, for two seconds)
 lift.onBegin = () => stage.soften(120);
@@ -921,9 +959,6 @@ function finishViews(): void {
 const mapWorker = params.get('mapworker') === '0' ? null : new MapWorker();
 /** Counts the menu's map changes: one that finds a newer number gives way. */
 let mapToken = 0;
-/** The teams whose bugs the map's last warm-up compiled: each side's species, and the map (a pipeline is one map's). */
-let warmedTeams = '';
-const teamsKey = (): string => `${scenario.id}:${seed}:${picked.slice(0, rules.teams).map((q) => q.id).join()}`;
 /** The menu's map change is going on: a frame draws only the menus. */
 let mapLoading = false;
 /** A frame of a map change goes on to the next step while it has used less than this. */
@@ -973,9 +1008,7 @@ async function loadMap(s: number): Promise<void> {
       } while (i < steps.length && performance.now() - from < STEP_BUDGET_MS);
     }
     if (import.meta.env.DEV) performance.mark('map:warm');
-    warmedTeams = teamsKey();
-    void stage
-      .warm()
+    void warmMap()
       .catch((e) => console.error(e))
       .finally(() => {
         if (token === mapToken) {
@@ -988,8 +1021,7 @@ async function loadMap(s: number): Promise<void> {
     console.error(e);
     if (token === mapToken) {
       newMatch(s);
-      warmedTeams = teamsKey();
-      void stage.warm().catch((err) => console.error(err)).finally(() => {
+        void warmMap().catch((err) => console.error(err)).finally(() => {
         menus.warm = true;
         menus.warming = false;
       });
@@ -2182,6 +2214,9 @@ function openSetup(to?: Screen, shown = true): void {
     menus.played = false;
     menus.meshed = workers === null;
     newMatch(seed);
+    // (the map made again lets go of the old one's pipelines with its parts, and its own ask for them anew: they are
+    // made in the background, under the menu, not in its first frames)
+    stage.soften(120);
   }
   Object.assign(choice, { scenario: scenario.id, teams: rules.teams, species: [...picked], specials: [...specials], members: members.map((m) => m ?? []), players: [...players], size: rules.size, seconds: rules.seconds, wind: rules.wind, seed, equal });
   menus.setup = true;
@@ -2372,22 +2407,6 @@ let roomWas: RoomState | null = null;
 let roomHeroes = '';
 /** The room's map as it was last wanted, and since when (a host that steps through the maps does not have each made). */
 const roomMap = { key: '', since: 0 };
-/** The room's match is told on a map that is there, with teams the map's warm-up did not have: they are made, and the map is warmed again with them (what it has compiled already is not compiled twice). */
-function warmRoomTeams(): void {
-  const token = mapToken;
-  menus.warm = false;
-  menus.warming = true;
-  newTeams(seed);
-  warmedTeams = teamsKey();
-  void stage
-    .warm()
-    .catch((e) => console.error(e))
-    .finally(() => {
-      if (token !== mapToken) return;
-      menus.warm = true;
-      menus.warming = false;
-    });
-}
 /** When this side last said its map is made (ms). */
 let warmSaid = 0;
 /** The tab's own title (a room that needs the player is said in it while the tab is hidden). */
@@ -2662,10 +2681,7 @@ function updateMenus(dt: number): void {
           layer.open.value = Math.min(layer.open.value, 0.9);
         }
       } else if (canStartMatch(menus, mapLoading)) {
-        // (the room's teams are known for sure only now: in a ranked room the other's pick and the seats come with
-        // `start`, and in any room a pick may be newer than the lobby's warm-up. Their bugs are made and compiled under
-        // the colours, the world held, before the match starts on them)
-        if (told && warmedTeams !== teamsKey()) return warmRoomTeams();
+        // (whatever teams the room's match has, the map's warm-up made their shaders: `bugSamples`)
         if (told) return startOnline(told);
         const mine = lobby?.state.slots.find((q) => q.state === 'player' && q.member === lobby.me);
         if (lobby && mine && !mine.warm && at - warmSaid > 1500) {
@@ -4205,9 +4221,8 @@ function frame(now: number): void {
 newMatch(seed);
 // (the map's shaders, side by side on the GPU's own threads, before anything is drawn)
 const takeAway = itemViews.samples();
-warmedTeams = teamsKey();
 try {
-  await stage.warm();
+  await warmMap();
 } catch (e) {
   console.error(e);
 }
@@ -4238,6 +4253,8 @@ if (!menuAtStart) {
     else {
       document.getElementById('loading')?.remove();
       openSetup();
+      // (and now, in the background: every fighter and every map's stage, whatever the camera saw at the start)
+      void heroes.warmAll(SCENARIOS.map((q) => q.id));
       // (a room's link, for whoever is known or has a seat there: into it now; anyone else, once through the gate)
 
     }

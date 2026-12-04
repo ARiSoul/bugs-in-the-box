@@ -72,6 +72,11 @@ export interface MenuLayer {
   show(on: boolean): void;
   /** Make the shaders of everything in its scene. */
   warm(): Promise<void>;
+  /**
+   * Make the shaders of what `shown` has in the scene when it calls `start`, in the background, the menus drawn on
+   * meanwhile. `start` takes its list of what to compile before it returns: `shown` may hide it all again at once.
+   */
+  later(shown: (start: () => Promise<void>) => Promise<void>): Promise<void>;
   /** How much the picture is tinted (0..1), and the colours left and right. */
   amount: { value: number };
   left: { value: THREE.Color };
@@ -141,7 +146,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   // (and for as long as one of those background pipelines is still being built: the same soft mode holds, so a second
   // object that needs it does not make it again on the spot)
   let softFrames = 0;
-  const pipelineStats = { sync: 0, async: 0, pending: 0 };
+  /** (`late`, dev only: what each pipeline made in a drawn frame was made for, to be looked at from the console) */
+  const pipelineStats = { sync: 0, async: 0, pending: 0, late: [] as { object: THREE.Object3D; material: THREE.Material; stack: string }[] };
   const softPromises: Promise<unknown>[] = [];
   softPromises.push = (...made: Promise<unknown>[]): number => {
     for (const p of made) {
@@ -182,6 +188,7 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       if (promises !== null) pipelineStats.async++;
       else if (syncAllowed === 0) {
         pipelineStats.sync++;
+        if (pipelineStats.late.length < 400) pipelineStats.late.push({ object: o.object, material: o.material, stack: new Error().stack ?? '' });
         const path: string[] = [];
         for (let n: THREE.Object3D | null = o.object; n !== null && path.length < 4; n = n.parent) path.push(n.name || n.type);
         const verts = (o.object as THREE.Mesh).geometry?.getAttribute('position')?.count;
@@ -206,7 +213,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   startPose(terrain, camera.position, center);
 
   const pmrem = new THREE.PMREMGenerator(renderer);
-  scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+  // (its own few pipelines, made here on purpose: nothing is drawn yet)
+  scene.environment = allowSync(() => pmrem.fromScene(new RoomEnvironment(), 0.04).texture);
   scene.environmentIntensity = 0.4;
   scene.add(new THREE.HemisphereLight(0x9fb4d8, 0x2a221c, 0.22));
   const [sun, sunTarget] = keyLight(terrain, SUN_OFFSET);
@@ -322,7 +330,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     p.outputColorTransform = false;
     const shown = fxaa(renderOutput(vec4(select(debugView.lessThan(0.5), final, select(debugView.lessThan(1.5), raysView, viewN)), 1)));
     // labels last: over the display image, untouched by heat shimmer, bloom and FXAA (no crawl)
-    const hudColor = pass(hud, camera).getTextureNode('output');
+    hudPass = pass(hud, camera);
+    const hudColor = hudPass.getTextureNode('output');
     const hudAlpha = hudColor.a;
     plain = vec4(mix((shown as unknown as THREE.Node<'vec4'>).rgb, sRGBTransferOETF(hudColor.rgb.div(max(hudAlpha, 0.001))) as THREE.Node<'vec3'>, hudAlpha), 1) as THREE.Node<'vec4'>;
     p.outputNode = plain;
@@ -367,6 +376,8 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
    * The shadows' pass's own material: three sets it on the scene while it draws the shadows, and keys its pipelines by
    * it (a material like it compiles the same shader but not the same pipelines); so it is taken as three sets it.
    */
+  /** The names' pass, over the picture (compiled with the map: the names are hidden while a menu is up). */
+  let hudPass: ReturnType<typeof pass> | null = null;
   let shadowPass: THREE.Material | null = null;
   {
     let over: THREE.Material | null = scene.overrideMaterial;
@@ -501,6 +512,16 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     try {
       warmSet.show(scene);
       await scenePass.compileAsync(renderer);
+      // (and what is drawn over the picture, hidden or not: a match's first frame made its pipeline)
+      if (hudPass) {
+        const shown = hud.visible;
+        hud.visible = true;
+        try {
+          await hudPass.compileAsync(renderer);
+        } finally {
+          hud.visible = shown;
+        }
+      }
       // (and the shadows' passes, which the scene's pass does not compile: else the first frame builds every caster's
       // shadow shader at once, on this thread, a second or two; the state is put back after it, as it leaves its own)
       const lights: THREE.DirectionalLight[] = [];
@@ -741,6 +762,13 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
             drawMenuOnly();
           })
           .then(() => undefined),
+      later: (shown) =>
+        jobs
+          .run('background', () => shown(() => menuPass.compileAsync(renderer)))
+          .then(() => undefined)
+          .catch((e) => {
+            if (import.meta.env.DEV) console.error('[warm] the later warm-up of the menus failed', e);
+          }),
       show(on: boolean) {
         if (on === menuOn) return;
         menuOn = on;

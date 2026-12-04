@@ -139,6 +139,24 @@ export class HeroStage {
     set.visible = true;
   }
 
+  /**
+   * Every map's floor and things, a ring and the sparks, each handed to `show` (which makes it seen, and knows how to
+   * hide it again): their shaders can be made ahead, all at once. The map that is shown stays the one shown.
+   */
+  showAll(ids: readonly string[], show: (o: THREE.Object3D) => void): void {
+    const now = [...this.sets].find(([, g]) => g.visible)?.[0];
+    for (const id of ids) if (!this.sets.has(id)) this.setMap(id);
+    if (now !== undefined) this.setMap(now);
+    for (const g of this.sets.values()) show(g);
+    if (this.rings.length === 0) {
+      this.ring(0, 0, 0xffffff);
+      this.rings[0].t = -1;
+      this.rings[0].mesh.visible = false;
+    }
+    for (const r of this.rings) show(r.mesh);
+    show(this.sparks);
+  }
+
   private floor(make: () => Floor): THREE.MeshStandardNodeMaterial {
     const m = new THREE.MeshStandardNodeMaterial({ transparent: true, envMapIntensity: 0.35 });
     const { base, rough, lines } = make();
