@@ -1,11 +1,13 @@
 import type { AccountClient, GoalsPage as GoalsData, GoalView, Me } from '../../net/account';
 import type { OnlineSession } from '../../net/onlineSession';
+import { friendsLabel, inviteLine, type Friends, type InviteIn } from '../../online/friends';
 import { roomLine } from '../../online/lobbyView';
 import { failText } from '../../online/texts';
 import type { AccountPane } from '../accountPane';
 import { GoalsPage, lookName } from '../goalsPage';
 import { RankingsPage } from '../rankingsPage';
 import { AccountPage } from './accountPage';
+import { FriendsPage } from './friendsPage';
 import { button, el } from './dom';
 import { GUEST_LINE, guestWhy } from './gate';
 import { LobbyPage, type LobbyHooks } from './lobby';
@@ -14,7 +16,7 @@ import { PlayPage, type PlayHooks } from './playPage';
 /** The hub's pages (`room`: the lobby of the room the player is in). */
 export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account';
 
-export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount' | 'computer' | 'first' | 'ratedCap' | 'serverNow'>, Omit<LobbyHooks, 'ahead'> {
+export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount' | 'computer' | 'first' | 'ratedCap' | 'serverNow' | 'mayFriends'>, Omit<LobbyHooks, 'ahead' | 'signedIn' | 'onFriends' | 'invite'> {
   /** The guest's name kept in the client's data ('': none). */
   guestName(): string;
   setGuest(name: string): void;
@@ -30,7 +32,7 @@ const PAGES: readonly (readonly [HubPage, string, string])[] = [
   ['play', 'Play', 'rooms, a code, the computer'],
   ['goals', 'Goals', "today's, this week's, quests, rewards"],
   ['rankings', 'Rankings', 'the best players, by creature'],
-  ['friends', 'Friends', 'to come'],
+  ['friends', 'Friends', 'who is online, requests, invites'],
   ['account', 'Account', 'your name, your email'],
 ];
 /** The pages a guest has no use for: they lead to signing in. */
@@ -60,7 +62,14 @@ export class Hub {
   private readonly goalsPage: GoalsPage;
   private readonly rankings: RankingsPage;
   private readonly account: AccountPage;
-  private readonly friends = el('div', 'hub-part');
+  private readonly friendsPage: FriendsPage;
+  private readonly friends: Friends;
+  private readonly friendsButton: HTMLButtonElement;
+  /** Over a match (the hub is away): how many invites and requests wait, a count and no more (§3.7). */
+  private readonly badge = el('div');
+  /** The notices of the invites that stand, by room and inviter; the requests already said. */
+  private readonly inviteToasts = new Map<string, HTMLElement>();
+  private readonly toldRequests = new Set<number>();
   private page: HubPage = 'play';
   private open = false;
   private me: Me | null = null;
@@ -97,20 +106,36 @@ export class Hub {
       room: () => (this.session.room ? { code: this.session.room.state.code, line: roomLine(this.session.room.state) } : null),
       onReturn: () => this.go('room'),
       mayRank: () => this.session.you?.confirmed ?? false,
+      mayFriends: () => this.signedIn,
       onAccount: () => this.go('account'),
     });
-    this.lobby = new LobbyPage(session, { ...hooks, ahead: () => this.ahead() });
+    this.friends = hooks.friends;
+    this.lobby = new LobbyPage(session, { ...hooks, ahead: () => this.ahead(), signedIn: () => this.signedIn, onFriends: () => this.go('friends'), invite: (name) => this.invite(name) });
     this.goalsPage = new GoalsPage(client);
     this.rankings = new RankingsPage(client, () => this.me?.user.name ?? null);
-    this.account = new AccountPage(pane, { guest: () => hooks.guestName(), setGuest: (n) => this.setGuest(n) });
-    this.friends.append(el('h3', '', 'Friends'), el('p', 'settings-note', 'To come: who is online, friend requests, invites to a room.'));
+    this.account = new AccountPage(pane, { guest: () => hooks.guestName(), setGuest: (n) => this.setGuest(n), setPrefs: (p) => this.friends.setPrefs(p) });
+    this.friendsPage = new FriendsPage(this.friends, {
+      signedIn: () => this.signedIn,
+      say: (text) => this.notice(text),
+      where: () => ({ room: this.session.room?.state.code ?? '', match: null }),
+      mapName: hooks.mapName,
+      join: (code) => {
+        // (in a room: leaving it is asked first, §7.3)
+        const room = this.session.room;
+        if (room && room.state.code !== code && !window.confirm(`Leave room ${room.state.code} and join your friend's room?`)) return;
+        void this.joinRoom(code);
+      },
+      mayInvite: () => this.mayInvite(),
+      invite: (name) => this.invite(name),
+      onPick: hooks.onPick,
+    });
     // ---- the top bar
     const top = el('div', 'hub-top');
     this.card.type = 'button';
     this.card.addEventListener('click', () => this.show_(this.signedIn ? 'goals' : 'account', 'rewards'));
     this.light.setAttribute('role', 'status');
     const friends = button('Friends', 'hub-friends', () => this.go('friends'));
-    friends.title = 'to come';
+    this.friendsButton = friends;
     top.append(
       button('‹ Home', 'hub-back', () => hooks.onBack()),
       this.card,
@@ -133,7 +158,10 @@ export class Hub {
     this.askBox.setAttribute('aria-label', 'Still there?');
     this.root.append(top, main, this.toasts, this.askBox, this.block);
     this.root.hidden = true;
-    document.body.append(this.root);
+    this.badge.id = 'social-badge';
+    this.badge.hidden = true;
+    this.badge.setAttribute('role', 'status');
+    document.body.append(this.root, this.badge);
     window.addEventListener('keydown', (e) => {
       if (!this.open || e.code !== 'Escape' || e.defaultPrevented || !this.block.hidden || document.querySelector('.page:not([hidden])')) return;
       e.preventDefault();
@@ -142,6 +170,99 @@ export class Hub {
       hooks.onBack();
     });
     session.watch(() => this.heard());
+    this.friends.watch(() => this.social());
+    // (an invite lives two minutes: its notice goes with it)
+    window.setInterval(() => {
+      if (this.friends.invites.length > 0) this.friends.sweep(this.session.serverNow());
+    }, 1000);
+  }
+
+  // ---- friends: the button, the notices, the invites ----
+
+  /** Whether this player may invite into the room it is in: an account, in a lobby whose host lets players invite. */
+  private mayInvite(): boolean {
+    const r = this.session.room;
+    return !!r && this.signedIn && (r.state.state === 'lobby' || r.state.state === 'countdown') && (r.state.invites || r.state.host === r.me);
+  }
+
+  /** A friend is invited into this room; '': sent, else why not. */
+  private async invite(name: string): Promise<string> {
+    const a = await this.session.request({ t: 'lobby.invite', user: name });
+    return a.ok ? '' : failText(a.code, a.message);
+  }
+
+  /** Into a room by its code (an invite's, a friend's): out of the room the player is in first, which was asked. */
+  private async joinRoom(code: string): Promise<void> {
+    const room = this.session.room;
+    if (room?.state.code === code) return this.go('room');
+    if (room) this.hooks.onLeave();
+    this.friends.dropInvite(code);
+    const why = await this.hooks.join(code);
+    if (why) this.notice(why);
+  }
+
+  /** The friends changed (a request, an invite, how a friend stands): the button, the notices, the badge over a match. */
+  private social(): void {
+    const f = this.friends;
+    const pending = f.pending;
+    this.friendsButton.textContent = friendsLabel(f.online.length);
+    this.friendsButton.classList.toggle('dot', pending > 0);
+    this.friendsButton.title = pending > 0 ? `${pending} waiting: requests and invites` : 'who is online, requests, invites';
+    // ---- over a match: a count, never a notice
+    const away = !this.open && this.session.link === 'on' && this.session.room !== null;
+    this.badge.hidden = !away || pending === 0;
+    this.badge.textContent = pending > 0 ? `${pending} waiting in Friends` : '';
+    // ---- the notices of invites that stand no more go
+    for (const [key, t] of this.inviteToasts) {
+      if (f.invites.some((i) => `${i.code} ${i.from}` === key)) continue;
+      t.remove();
+      this.inviteToasts.delete(key);
+    }
+    if (!this.open) return;
+    for (const i of f.invites) {
+      // (the room the player is in already needs no invite)
+      if (this.session.room?.state.code === i.code) {
+        f.dropInvite(i.code);
+        return;
+      }
+      if (!this.inviteToasts.has(`${i.code} ${i.from}`)) this.inviteToast(i);
+    }
+    for (const r of f.data?.incoming ?? []) {
+      if (this.toldRequests.has(r.id)) continue;
+      this.toldRequests.add(r.id);
+      if (this.page !== 'friends') this.notice(`${r.name} sent you a friend request.`, ['See it', () => this.go('friends')]);
+    }
+  }
+
+  /** An invite's notice: the room in a line, Join and Dismiss (§7.3). The inviter is told it was shown. */
+  private inviteToast(i: InviteIn): void {
+    const key = `${i.code} ${i.from}`;
+    const t = el('div', 'hub-toast invite');
+    const row = el('div', 'toast-row');
+    const dismiss = button('Dismiss', 'hub-small', () => {
+      void this.session.request({ t: 'invite.seen', code: i.code, how: 'dismissed' });
+      this.friends.dropInvite(i.code);
+    });
+    const join = button('Join', 'hub-go', () => {
+      const room = this.session.room;
+      // (in a room: leaving it is asked first)
+      if (room && room.state.code !== i.code && join.textContent === 'Join') {
+        text.textContent = `Leave room ${room.state.code} and join ${i.from}?`;
+        join.textContent = 'Leave and join';
+        dismiss.textContent = 'Stay';
+        return;
+      }
+      void this.joinRoom(i.code);
+    });
+    const text = el('span', '', inviteLine(i, this.hooks.mapName));
+    row.append(join, dismiss);
+    t.append(text, row);
+    this.toasts.append(t);
+    this.inviteToasts.set(key, t);
+    if (!i.shown) {
+      i.shown = true;
+      void this.session.request({ t: 'invite.seen', code: i.code, how: 'seen' });
+    }
   }
 
   /** The signed-in player's open goals that a match may move (§8.4): today's first, then the week's, then the rest. */
@@ -171,6 +292,7 @@ export class Hub {
     this.wasLink = this.session.link;
     this.wasRoom = this.session.room?.state.code ?? '';
     this.show_(page);
+    this.social();
     this.blockFor(this.session.link === 'stopped' ? (this.session.stop ?? '') : '');
     if (this.session.link === 'on') this.askMe();
   }
@@ -182,11 +304,24 @@ export class Hub {
     this.asked++;
     this.play.close();
     this.lobby.close();
+    this.friendsPage.close();
+    this.social();
   }
 
-  /** A notice at the bottom right, for a few seconds. */
-  notice(text: string): void {
+  /** A notice at the bottom right, for a few seconds; `act`: a button on it (its words, what it does). */
+  notice(text: string, act?: readonly [string, () => void]): void {
     const t = el('div', 'hub-toast', text);
+    if (act) {
+      t.classList.add('invite');
+      const row = el('div', 'toast-row');
+      row.append(
+        button(act[0], 'hub-small', () => {
+          t.remove();
+          act[1]();
+        }),
+      );
+      t.append(row);
+    }
     this.toasts.append(t);
     window.setTimeout(() => t.remove(), 9000);
   }
@@ -226,6 +361,9 @@ export class Hub {
     const was = this.me?.user.id ?? null;
     this.me = me;
     if (!me) this.goals = null;
+    // (the friends are an account's: asked for anew, or forgotten)
+    if (!me) this.friends.clear();
+    else if (me.user.id !== was) void this.friends.load();
     if (!this.open) return;
     this.draw();
     this.account.signed(me !== null);
@@ -246,7 +384,10 @@ export class Hub {
       if (!r || link !== 'on' || r.state.state !== 'lobby' || (this.asking === 'host' ? r.state.host !== r.me : !mine || mine.ready)) this.awayOff();
     }
     if (!this.open) return;
+    if (link !== wasLink || room !== wasRoom) this.social();
     if (link !== wasLink) {
+      // (how the friends stand was told to the connection that is gone: asked anew on the next)
+      if (link === 'on' && this.client.signedIn) void this.friends.load();
       this.blockFor(link === 'stopped' ? (this.session.stop ?? '') : '');
       if (link === 'on') this.askMe();
       // (the page that says the server does not answer comes, and goes)
@@ -267,6 +408,7 @@ export class Hub {
       if (r.ok) {
         const fresh = this.me?.user.id !== r.value.user.id || this.goals === null;
         this.me = r.value;
+        if (this.friends.data === null) void this.friends.load();
         this.draw();
         if (fresh) this.askGoals();
         if (r.value.user.email && !r.value.user.confirmed && !this.toldUnconfirmed) {
@@ -281,6 +423,7 @@ export class Hub {
   signedOut(): void {
     this.me = null;
     this.goals = null;
+    this.friends.clear();
     this.pane.forget();
     if (!this.open) return;
     this.draw();
@@ -315,11 +458,13 @@ export class Hub {
     if (page === 'room' && !this.session.room) page = 'play';
     if (this.page === 'play' && page !== 'play') this.play.close();
     if (this.page === 'room' && page !== 'room') this.lobby.close();
+    if (this.page === 'friends' && page !== 'friends') this.friendsPage.close();
     this.page = page;
     this.draw();
     if (this.session.link === 'unreachable') {
       this.play.close();
       this.lobby.close();
+      this.friendsPage.close();
       const box = el('div', 'hub-part hub-offline');
       box.append(el('h3', '', failText('offline')));
       if (this.hooks.dev) box.append(el('p', 'settings-note', 'Start it with: npm run server'));
@@ -344,10 +489,13 @@ export class Hub {
     } else if (page === 'rankings') {
       this.slot.replaceChildren(this.rankings.root);
       this.rankings.open();
-    } else if (page === 'friends') this.slot.replaceChildren(this.friends);
-    else {
+    } else if (page === 'friends') {
+      this.slot.replaceChildren(this.friendsPage.root);
+      this.friendsPage.open();
+    } else {
       this.slot.replaceChildren(this.account.root);
       this.account.open(this.signedIn);
+      this.account.prefs(this.signedIn ? (this.friends.data?.prefs ?? null) : null);
     }
   }
 
@@ -428,6 +576,7 @@ export class Hub {
         if (this.client.signedIn) return;
         this.me = null;
         this.goals = null;
+        this.friends.clear();
         this.pane.forget();
         if (this.open) this.draw();
       });

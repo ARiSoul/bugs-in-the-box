@@ -27,6 +27,12 @@
  * to its end against the server's computer, the results must say it is not ranked and offer "Look for a player
  * again", and pressing it must list the room again (public, `auto`, the seat open). Its scratch server is given a
  * short Quick Match by its settings (`quick.bugs` 1, `quick.turnSeconds` 15), in a file of its own that is removed.
+ *
+ * `FRIENDS=1` has two accounts made as for a ranked room (once, whatever maps are named): the first opens its Friends
+ * page and asks the other by its name, the other accepts on its own Friends page, each must then see the other online;
+ * the first makes a private room and presses Invite on the friend in its lobby, the other presses Join on the notice
+ * that comes, the first must see the invite "joined"; then they play, and each end screen must have a line for the
+ * other player, who is a friend (Block and Report, no Add friend).
  */
 import { spawn } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -42,7 +48,9 @@ const only = process.argv[3] && process.argv[3] !== 'all' ? process.argv[3].spli
 /** Quick Match: two pages meet by it; or a lone page plays the computer now. */
 const QUICK = process.env.QUICK === '1';
 const SOLO = process.env.SOLO === '1';
-const teams = QUICK || SOLO ? 2 : Number(process.argv[4] ?? 2);
+/** Two accounts become friends, and one invites the other into its room. */
+const FRIENDS = process.env.FRIENDS === '1';
+const teams = QUICK || SOLO || FRIENDS ? 2 : Number(process.argv[4] ?? 2);
 /** How many pages play: every team's, but for the lone page against the server's computer. */
 const seats = SOLO ? 1 : teams;
 const TURNS = Number(process.argv[5] ?? 12);
@@ -160,10 +168,51 @@ async function signUp(p: Page, n: number, address: string): Promise<string> {
   return '';
 }
 
+/** The hub's Friends page, by the top bar's button: 'ok', or what was missing. */
+const toFriends = async (p: Page | null | undefined): Promise<string> => String(await p?.run("(()=>{const b=document.querySelector('#hub .hub-friends');if(!b||b.offsetParent===null)return 'no Friends button';b.click();return document.querySelector('#hub .friends-add input')?'ok':'no Friends page'})()"));
+/**
+ * Page `a` asks page `b` to be its friend by its name, on its Friends page; `b` accepts on its own; each then sees the
+ * other online, on its page and in the count of its Friends button. '': done.
+ */
+async function befriend(a: Page, b: Page): Promise<string> {
+  const [nameA, nameB] = [String(await a.run('__debug.session.you.name')), String(await b.run('__debug.session.you.name'))];
+  let did = await toFriends(a);
+  if (did !== 'ok') return `FRIENDS-PAGE ${did}`;
+  // (a name nobody has is said so: names are public)
+  did = String(await a.run(`(()=>{const i=document.querySelector('#hub .friends-add input');i.value='Nobody${Date.now() % 100000}';i.form.requestSubmit();return 'ok'})()`));
+  if (!(await until(a, "document.querySelector('#hub .friends .hub-note').textContent==='No player with that name'", 10000))) return 'NO-SUCH-NAME not said';
+  await a.run(`(()=>{const i=document.querySelector('#hub .friends-add input');i.value=${JSON.stringify(nameB)};i.form.requestSubmit()})()`);
+  if (!(await until(a, `[...document.querySelectorAll('#hub .friend-row.request.out b')].some((q)=>q.textContent===${JSON.stringify(nameB)})`, 10000))) return 'REQUEST not listed';
+  // (the other is told there is a request, without asking: the dot on its Friends button)
+  if (!(await until(b, "document.querySelector('#hub .hub-friends').classList.contains('dot')", 15000))) return 'NO-DOT';
+  did = await toFriends(b);
+  if (did !== 'ok') return `FRIENDS-PAGE ${did}`;
+  if (!(await until(b, `[...document.querySelectorAll('#hub .friend-row.request b')].some((q)=>q.textContent===${JSON.stringify(nameA)})`, 10000))) return 'REQUEST not shown';
+  did = await press(b, '#hub .friend-row.request button', 'Accept');
+  if (did !== 'ok') return `ACCEPT ${did}`;
+  for (const [p, other] of [[a, nameB], [b, nameA]] as const) {
+    if (!(await until(p, `[...document.querySelectorAll('#hub .friend-row.online b')].some((q)=>q.textContent===${JSON.stringify(other)})&&document.querySelector('#hub .hub-friends').textContent==='Friends · 1'`, 20000))) return `NOT-ONLINE (${other} on the other's page)`;
+  }
+  return '';
+}
+/** Page `a`, in its room's lobby, invites its friend `b` with the lobby's own button; `b` presses Join on the notice; `a` sees the invite joined. '': done. */
+async function inviteIn(a: Page, b: Page, code: string): Promise<string> {
+  if (!(await until(a, "!!document.querySelector('#hub .lobby-invite button')", 20000))) return 'NO-INVITE-LIST';
+  const did = await press(a, '#hub .lobby-invite button', 'Invite');
+  if (did !== 'ok') return `INVITE ${did}`;
+  if (!(await until(b, "!!document.querySelector('#hub .hub-toast.invite .hub-go')", 15000))) return 'NO-INVITE-NOTICE';
+  if (!(await until(a, "/invite seen/.test(document.querySelector('#hub .lobby-invite')?.textContent??'')", 10000))) return 'NOT-SEEN';
+  const joined = await press(b, '#hub .hub-toast.invite .hub-go', 'Join');
+  if (joined !== 'ok') return `JOIN ${joined}`;
+  if (!(await until(b, `__debug.session.room&&__debug.session.room.state.code===${JSON.stringify(code)}`, 15000))) return 'NOT-IN-ROOM';
+  if (!(await until(a, "Object.values(__debug.friends.data.friends).length===1&&__debug.friends.inviteOf(__debug.friends.data.friends[0].id)==='joined'", 10000))) return 'NOT-JOINED-STATE';
+  return '';
+}
+
 let failed = 0;
 /** The variants that play once, on the map their room has. */
-const once = RANKED || QUICK || SOLO;
-const variant = RANKED ? 'ranked' : QUICK ? 'quick' : 'solo';
+const once = RANKED || QUICK || SOLO || FRIENDS;
+const variant = RANKED ? 'ranked' : QUICK ? 'quick' : FRIENDS ? 'friends' : 'solo';
 for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
   if (!once && only && !only.includes(sc.id)) continue;
   const pages: (Page | null)[] = [];
@@ -183,7 +232,7 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
     for (const p of pages) p?.close();
     continue;
   }
-  if (RANKED) {
+  if (RANKED || FRIENDS) {
     const why = teams !== 2 ? 'TEAMS (a ranked room has two)' : await signUp(pages[0] as Page, 0, `${game}?${query}&menu=online`);
     if (why) {
       fail(why);
@@ -191,7 +240,18 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
       continue;
     }
   }
-  const options = (round: number): Record<string, unknown> => ({ scenario: sc.id, bugs: round < ROUNDS - 1 ? 1 : 2, turnSeconds: 15 });
+  if (FRIENDS) {
+    // (the other account, in the hub too; they become friends before there is a room)
+    const p = await page(`${game}?${query}&menu=online`);
+    pages.push(p);
+    const why = ((await until(p, "__debug.session.link==='on'")) ? await signUp(p, 1, `${game}?${query}&menu=online`) : 'NO-HUB') || (await befriend(pages[0] as Page, p));
+    if (why) {
+      fail(why);
+      closeAll();
+      continue;
+    }
+  }
+  const options = (round: number): Record<string, unknown> => ({ scenario: sc.id, bugs: round < ROUNDS - 1 || FRIENDS ? 1 : 2, turnSeconds: 15 });
   let made = '';
   let code = '';
   if (QUICK || SOLO) {
@@ -215,6 +275,13 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
     pages.push(p);
     const found = (await until(p, "__debug.session.link==='on'")) ? await find(p) : { code: '', why: 'NO-HUB' };
     const why = found.why || (found.code === code ? '' : `NOT-TOGETHER ${code} ${found.code}`);
+    if (why) {
+      fail(why);
+      closeAll();
+      continue;
+    }
+  } else if (FRIENDS) {
+    const why = await inviteIn(pages[0] as Page, pages[1] as Page, code);
     if (why) {
       fail(why);
       closeAll();
@@ -294,8 +361,8 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
       break;
     }
     const t0 = Date.now();
-    /** (the lone page's match is played to its end: what follows it is looked at) */
-    const lastRound = round === ROUNDS - 1 && !SOLO;
+    /** (the lone page's match, and the friends', are played to their end: what follows is looked at) */
+    const lastRound = round === ROUNDS - 1 && !SOLO && !FRIENDS;
     let left: { token: string; at: number } | null = null;
     let stoodIn = false;
     // (each page's match moves on, or the match's time is up)
@@ -352,6 +419,12 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
         else if (RANKED && !/rating \d+ → \d+ \([+-]\d+\)/.test(String(result))) verdict = `NOT-RATED (seat ${s}: ${String(result).split('\n')[0]})`;
         else if (SOLO && !/not ranked/.test(String(result))) verdict = `RANKED? (${String(result).split('\n')[0]})`;
         else if (process.env.VERBOSE) console.log(`  seat ${s}: ${String(result).split('\n')[0]}`);
+        // (a line for the other player, who is a friend: Block and Report, no Add friend)
+        if (verdict === 'ok' && FRIENDS) {
+          const other = String(await pages[1 - s]?.run('__debug.session.you.name'));
+          const line = String(await pages[s]?.run("[...document.querySelectorAll('#ending .people > div')].map((d)=>d.querySelector('b').textContent+':'+[...d.querySelectorAll('button')].map((b)=>b.textContent).join(',')).join('|')"));
+          if (line !== `${other}:Block,Report`) verdict = `END-LINE (seat ${s}: ${line})`;
+        }
       }
       if (verdict === 'ok' && SOLO) {
         // (the results' own "Look for a player again": the same room, listed again as Quick Match makes it)

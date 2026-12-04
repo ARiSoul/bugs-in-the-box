@@ -84,6 +84,8 @@ import type { RoomState, ToClient2Of } from './net/protocol2';
 import { GoalToasts } from './ui/goalToast';
 import { isCode, type HoldWhy } from './net/protocol';
 import { saidLine, Social } from './online/finding';
+import { Friends } from './online/friends';
+import { personActs } from './ui/screens/people';
 import { OnlineMatch, resultText, seen, teamOf, type Lost } from './online/onlineMatch';
 import { OnlineStatus } from './online/status';
 import { failText } from './online/texts';
@@ -2070,9 +2072,50 @@ const gate = new GateScreen(account, accountPane, {
   setGuest: (name) => data.settings.set('name', name),
   dev: import.meta.env.DEV,
 });
-/** Who this player blocks and mutes, kept on this device (the server is told the block list on every connection). */
+/** Whom this player blocks by name for this visit, and mutes (the server is told that block list on every connection). */
 const social = new Social(data.settings, (names) => session.setBlocks(names));
 session.setBlocks(social.blocks);
+/** The account's friends, requests, blocks and invites (§7); the players met in the last online matches. */
+const friends = new Friends(account, data.settings, social);
+/** The match whose players were last kept as recent ones (its room and seed). */
+let metKey = '';
+/** The id of the room's last match, as its result said (a report names it; null: none yet). */
+let lastMatchId: number | null = null;
+/** The end screen's line for each other player of the room: Add friend, Block, Report (§3.8). */
+function endPeople(): void {
+  const room = session.room;
+  if (!online || !room) return ending.players([]);
+  ending.players(
+    room.state.members
+      .filter((m) => m.id !== room.me)
+      .map((m) => {
+        const row = document.createElement('div');
+        const name = document.createElement('b');
+        name.textContent = m.name;
+        const said = document.createElement('span');
+        row.append(
+          name,
+          ...personActs(m.name, m.guest, 'person-act', {
+            friends,
+            signedIn: () => account.signedIn,
+            say: (text) => (said.textContent = text),
+            redraw: () => {
+              const text = said.textContent;
+              endPeople();
+              const again = ending.root.querySelector('.people span.said');
+              if (again && text) again.textContent = text;
+            },
+            where: () => ({ room: room.state.code, match: lastMatchId }),
+            onPick: () => sound.play('tick'),
+          }),
+        );
+        said.className = 'said';
+        said.setAttribute('role', 'status');
+        row.append(said);
+        return row;
+      }),
+  );
+}
 /** Quick chat over an online match. */
 const matchChat = new MatchChat((line) => {
   void session.request({ t: 'say', line }).then((a) => {
@@ -2093,6 +2136,7 @@ const hub = new Hub(
     quick: (ranked) => session.request({ t: 'room.quick', ranked }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
     join: (code) => session.request({ t: 'room.join', code }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
     social,
+    friends,
     controls: () => controlLines(controls),
     mapName: (id) => scenarioById(id).name,
     onPick: (strong) => sound.play(strong ? 'select' : 'tick'),
@@ -2494,6 +2538,8 @@ session.watch(() => {
   }
 });
 session.on((m) => {
+  // (a friend's presence, an invite, how a sent one stands, a nudge to ask for the friends again)
+  if (friends.hear(m)) return;
   if (m.t === 'welcome') {
     const code = pendingRoom;
     pendingRoom = null;
@@ -2512,6 +2558,8 @@ session.on((m) => {
     const state = session.room?.state;
     const seat = online?.seat ?? (state && session.room ? teamOf(state, session.room.me) : -1);
     resultLine = resultText(m, seat, online?.names) ?? '';
+    lastMatchId = m.id;
+    if (online) endPeople();
     if (online) ending.rated(resultLine);
     if (online) ending.looking((state?.soloed ?? false) && state?.host === session.room?.me);
     // (a ranked match ended by a leave, D64: the game on this side is not over, and the end screen comes on the server's word)
@@ -2589,6 +2637,15 @@ function startOnline(o: OnlineMatch): void {
   leftEnd = null;
   ending.rated('');
   ending.online(true);
+  // (the accounts met in this match are kept as recent players, once a match: §7.6; the end screen has a line for each)
+  const room = session.room;
+  const key = `${o.code}:${seed}`;
+  if (room && key !== metKey) {
+    metKey = key;
+    lastMatchId = null;
+    if (account.signedIn) friends.met(room.state.members.filter((m) => m.id !== room.me && !m.guest).map((m) => m.name));
+  }
+  endPeople();
   o.onGoal = (goal) => goalToasts.show(goal);
   onlineStatus.show(`Room ${o.code}`);
   onlineStatus.root.hidden = false;
@@ -4424,6 +4481,8 @@ const debugApi = {
   leaveRoom,
   /** The player's account on the room server (to sign in from a script). */
   account,
+  /** The account's friends, requests, blocks and invites, as the game's side holds them. */
+  friends,
   newMatch,
   views: () => views,
   /** The bugs as they are drawn (their views). */

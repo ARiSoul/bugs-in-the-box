@@ -6,6 +6,7 @@ import type { InputChange, MatchSetup } from '../sim/record';
 import { SCENARIOS } from '../terrain/scenarios';
 import { BUG_NAME_RULE, NAME_RULE, TEAM_MOST } from './accounts';
 import { isCode, readInputs, type GoalMoved, type Hold, type Inputs, type ToClient } from './protocol';
+import type { InviteState, Presence } from './social';
 
 /**
  * Protocol 2: what clients and the room server say to each other once a room has a lobby (docs/ONLINE_PLAN.md, §10).
@@ -286,7 +287,12 @@ export type ToClient2 =
   | { readonly t: 'kicked' }
   | { readonly t: 'said'; readonly member: number; readonly line: string }
   | { readonly t: 'invite'; readonly from: { readonly name: string; readonly look?: Look }; readonly code: string; readonly room: RoomRow; readonly until: number }
-  | { readonly t: 'invite.state'; readonly friend: number; readonly state: string }
+  /** To the inviter: how its invite to a friend (by the friendship's id) stands (§7.3). */
+  | { readonly t: 'invite.state'; readonly friend: number; readonly state: InviteState }
+  /** To a friend only: how a friend (by the friendship's id) stands now (§7.2). */
+  | { readonly t: 'presence'; readonly friend: number; readonly p: Presence }
+  /** The account's own friends' lists changed (a request came, a friendship began or ended): to be asked for anew. It says nothing else. */
+  | { readonly t: 'social'; readonly what: 'request' | 'friends' }
   | { readonly t: 'away'; readonly ask: 'host' | 'ready' }
   /** A guest's held match was counted for the account this connection is now (D65): its experience, the goals it moved. */
   | { readonly t: 'claimed'; readonly xp: number; readonly goals: readonly GoalMoved[] }
@@ -601,7 +607,7 @@ export function readRoomState(v: unknown): RoomState | null {
 }
 
 // (`goal` is protocol 1's, where it has it)
-const TO_CLIENT: readonly string[] = ['welcome', 'bye', 'ping', 'notice', 'ok', 'no', 'rooms', 'room', 'room.changed', 'countdown', 'start', 'closed', 'kicked', 'said', 'invite', 'invite.state', 'away', 'claimed', 'waiting', 'inputs', 'held', 'standIn', 'desync', 'goal', 'refused', 'result', 'fault'];
+const TO_CLIENT: readonly string[] = ['welcome', 'bye', 'ping', 'notice', 'ok', 'no', 'rooms', 'room', 'room.changed', 'countdown', 'start', 'closed', 'kicked', 'said', 'invite', 'invite.state', 'presence', 'social', 'away', 'claimed', 'waiting', 'inputs', 'held', 'standIn', 'desync', 'goal', 'refused', 'result', 'fault'];
 
 /**
  * What the server sent, if it is a message of this protocol: its type known, and a room's state in it (`room`,

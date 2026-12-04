@@ -59,6 +59,11 @@ const TEXTS: Readonly<Record<string, string>> = {
   'not-alone': 'Someone else is in the room.',
   'not-soloed': 'Only after a match against the computer in a Quick Match room.',
   'chat-fast': 'One line each 2 seconds, ten a minute.',
+  guest: 'Invites need an account.',
+  'no-invites': 'The host does not let players invite into this room.',
+  'not-friend': 'Only friends are invited. For anyone else: copy the link.',
+  'invite-fast': 'That friend was invited a moment ago.',
+  'invite-limit': 'Enough invites for this hour.',
   bad: 'The server did not understand that.',
 };
 

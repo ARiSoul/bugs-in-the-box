@@ -27,12 +27,13 @@ const discord = process.env.DISCORD_ID && process.env.DISCORD_SECRET && process.
 // (emails by Resend, with `RESEND_API_KEY` and `MAIL_FROM`; else in this log; links back only to `GAME_ORIGINS`, by commas)
 const mailer = process.env.RESEND_API_KEY && process.env.MAIL_FROM ? new ResendMailer(process.env.RESEND_API_KEY, process.env.MAIL_FROM) : undefined;
 const origins = (process.env.GAME_ORIGINS ?? '').split(',').map((o) => o.trim()).filter(Boolean);
-const api = new Api(store, { discord, mailer, origins });
+// (`EMAIL_SECRET`: the key the emails of friend requests are hashed with; none: one the store makes once and keeps)
+const api = new Api(store, { discord, mailer, origins, emailSecret: process.env.EMAIL_SECRET });
 /** The rooms: matches that end are kept, and the ranked ones rated. */
 const results = new Results(store, api.config);
 const rooms = new Rooms(results);
 /** The rooms with a lobby (protocol 2): one connection for the whole online side, which says who it is once. */
-const online = new Online(store, results, { log: (line) => console.log(line), taken: (code) => rooms.byCode.has(code) });
+const online = new Online(store, results, { log: (line) => console.log(line), taken: (code) => rooms.byCode.has(code), social: api.social });
 api.rooms = () => rooms.open();
 api.rows = () => online.listed();
 /** Plain HTTP: a word for a browser that opens the address, and `/health` for whoever watches the server. */

@@ -149,7 +149,7 @@ describe('quick chat and the lists kept on the client (§4.11)', () => {
     expect(saidLine(s, 1, '<script>', 0)).toBe('');
   });
 
-  it('a block list by name, kept, and told whenever it changes; a blocked player is not heard', () => {
+  it('a block list by name for this visit, told whenever it changes; a blocked player is not heard', () => {
     const k = kept();
     const told: string[][] = [];
     const social = new Social(k, (names) => told.push([...names]));
@@ -161,8 +161,16 @@ describe('quick chat and the lists kept on the client (§4.11)', () => {
     expect([social.blocked('RUI'), social.hears('Rui'), social.hears('Ana')]).toEqual([true, false, true]);
     social.block('Zed', false);
     expect(told[told.length - 1]).toEqual(['rui']);
-    // (kept: another visit has it)
-    expect(new Social(k).blocked('Rui')).toBe(true);
+    // (for this visit: another one starts without it; what an older client kept is read, till an account takes it in)
+    expect(new Social(k).blocked('Rui')).toBe(false);
+    k.set('blocks', ['Rui']);
+    const old = new Social(k);
+    expect([old.blocked('rui'), old.kept]).toEqual([true, ['Rui']]);
+    old.forget();
+    expect([k.get('blocks'), new Social(k).blocks]).toEqual([[], []]);
+    // (what the account blocks counts too, and is not said twice)
+    social.setAccount(['Rui', 'Eva']);
+    expect([social.blocks, social.blocked('eva'), social.hears('Eva'), told[told.length - 1]]).toEqual([[], true, false, []]);
     // (what is kept is not trusted to be a list of names)
     k.set('blocks', 'nonsense');
     expect(new Social(k).blocks).toEqual([]);

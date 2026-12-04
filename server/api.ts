@@ -9,6 +9,7 @@ import { Config } from './config';
 import { Goals, playerLevel } from './goals';
 import { computerXp } from './results';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
+import { Social, type Reply } from './social';
 import type { MatchRecordRow, Store, User } from './store';
 
 /** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
@@ -105,6 +106,8 @@ export interface ApiOptions {
   readonly wait?: (ms: number) => Promise<void>;
   /** What fetches from Discord (a test gives its own). */
   readonly fetcher?: typeof fetch;
+  /** The key the emails of friend requests are hashed with (none: one the store makes and keeps). */
+  readonly emailSecret?: string;
 }
 
 /**
@@ -119,6 +122,11 @@ export interface ApiOptions {
  * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
  * - `GET /api/goals`: the player's goals page (with what they own, their boons, their level); `POST /api/goals/reroll`
  *   `{ slot }`: a daily goal swapped; `PUT /api/look` `{ title, colour, badges }`: what they show by their name;
+ * - friends (docs/ONLINE_PLAN.md, §7; `server/social.ts`): `GET /api/friends`: the account's own friends, requests in
+ *   and out, blocks and choices; `POST /api/friends/request` `{ to }` (a name, or an email: then one sentence whatever
+ *   the email is); `POST /api/friends/answer` `{ id, how: accept | decline | block }`; `POST /api/blocks/add`,
+ *   `/api/blocks/remove` `{ name }`, `/api/blocks/import` `{ names }`; `POST /api/reports` `{ name, reason, room,
+ *   match }`; `PUT /api/prefs` `{ offline, invites }`;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
  *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
@@ -152,6 +160,8 @@ export class Api {
   rows: () => readonly RoomRow[] = () => [];
   /** A player's goals (daily, weekly, quests, achievements). */
   readonly goals: Goals;
+  /** Friends, requests, blocks and reports. */
+  readonly social: Social;
 
   constructor(
     private readonly store: Store,
@@ -166,6 +176,7 @@ export class Api {
     this.wait = o.wait ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.config = new Config(store);
     this.goals = new Goals(store, this.config);
+    this.social = new Social(store, this.clock, o.emailSecret);
   }
 
   /** Whether this request is the API's: then it answers it. */
@@ -281,6 +292,20 @@ export class Api {
       const body = (await readBody(req)) ?? {};
       const why = this.goals.reroll(user.id, typeof body.slot === 'number' ? body.slot : -1, this.clock());
       return why ? send(res, 400, { error: why }) : send(res, 200, this.goalsPage(user.id));
+    }
+    // ---- friends, blocks, reports (an account's own; what each may say is `Social`'s to keep)
+    if (route === 'GET /api/friends') return send(res, 200, this.social.page(user));
+    if (route === 'POST /api/friends/request' || route === 'POST /api/friends/answer' || route === 'POST /api/blocks/add' || route === 'POST /api/blocks/remove' || route === 'POST /api/blocks/import' || route === 'POST /api/reports' || route === 'PUT /api/prefs') {
+      const body = (await readBody(req)) ?? {};
+      const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
+      const reply = (r: Reply): void => (r.ok ? send(res, 200, r.body) : send(res, r.status, { error: r.error }));
+      if (route === 'POST /api/friends/request') return reply(this.social.request(user, str('to')));
+      if (route === 'POST /api/friends/answer') return reply(this.social.answer(user, typeof body.id === 'number' ? body.id : -1, str('how')));
+      if (route === 'POST /api/blocks/add') return reply(this.social.block(user, str('name'), true));
+      if (route === 'POST /api/blocks/remove') return reply(this.social.block(user, str('name'), false));
+      if (route === 'POST /api/blocks/import') return reply(this.social.importBlocks(user, Array.isArray(body.names) ? body.names : []));
+      if (route === 'POST /api/reports') return reply(this.social.report(user, body));
+      return reply(this.social.setPrefs(user, body));
     }
     if (route === 'PUT /api/profile') {
       const body = await readBody(req);
