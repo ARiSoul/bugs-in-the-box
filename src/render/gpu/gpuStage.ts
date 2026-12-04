@@ -256,6 +256,10 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
   const fxScene = new THREE.Scene();
   const fxPass = pass(fxScene, camera, { samples: 4 });
   let pipeline: THREE.RenderPipeline | null = null;
+  /** The same picture with the menus over it (see `buildPipeline`). */
+  let menuPipeline: THREE.RenderPipeline | null = null;
+  /** Both were drawn once: each one's own pipelines are made (in a warm-up's soft frames, in the background). */
+  let bothDrawn = false;
   let bloomRef: ReturnType<typeof bloom> | null = null;
   const buildPipeline = (): THREE.RenderPipeline => {
     const rays = godrays(sceneDepth, camera, sun);
@@ -321,7 +325,14 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
     const hudColor = pass(hud, camera).getTextureNode('output');
     const hudAlpha = hudColor.a;
     plain = vec4(mix((shown as unknown as THREE.Node<'vec4'>).rgb, sRGBTransferOETF(hudColor.rgb.div(max(hudAlpha, 0.001))) as THREE.Node<'vec3'>, hudAlpha), 1) as THREE.Node<'vec4'>;
-    p.outputNode = menuOn ? withMenu(plain) : plain;
+    p.outputNode = plain;
+    // (the same picture under the menus: a pipeline of its own over the same passes, so a menu that comes or goes only
+    // picks which of the two is drawn; one pipeline with its output changed was built again each time, seven pipelines
+    // in a drawn frame)
+    const m = new THREE.RenderPipeline(renderer);
+    m.outputColorTransform = false;
+    m.outputNode = withMenu(plain);
+    menuPipeline = m;
     return p;
   };
   /** The pipeline, once the key light has its shadow map: one small lit thing is drawn for that, alone (the map itself would be compiled twice). */
@@ -702,7 +713,15 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       renderer.setMRT(null);
       renderer.contextNode = baseContext;
       try {
-        (pipeline ?? firstPipeline()).render();
+        const world = pipeline ?? firstPipeline();
+        const shown = menuOn && menuPipeline ? menuPipeline : world;
+        // (the one not shown is drawn once too, under the other, while a warm-up's missing pipelines are still made in
+        // the background: the passes they share make their materials as each is set up, the last time here)
+        if (!bothDrawn && softFrames > 0 && menuPipeline) {
+          bothDrawn = true;
+          (shown === world ? menuPipeline : world).render();
+        }
+        shown.render();
       } finally {
         renderer.setRenderTarget(target);
         renderer.setMRT(mrt);
@@ -725,9 +744,6 @@ export async function createGpuStage(canvas: HTMLCanvasElement, terrain: Terrain
       show(on: boolean) {
         if (on === menuOn) return;
         menuOn = on;
-        if (!pipeline || !plain) return;
-        pipeline.outputNode = on ? withMenu(plain) : plain;
-        pipeline.needsUpdate = true;
       },
     },
     fx,
