@@ -17,6 +17,24 @@ export interface SeatEnd {
   readonly stats: Readonly<Record<string, number>>;
   /** Whether it played with boons (they are spent: one game less). */
   readonly boons?: boolean;
+  /** Its rating does not move, whatever the others' do (who stayed when a ranked match was left early: D38). */
+  readonly still?: boolean;
+}
+
+/** Whether a seat's match was rated, and why not (`daily-cap`, `early-leave`, `no-result`). */
+export interface Rated {
+  readonly on: boolean;
+  readonly why?: string;
+}
+
+/** A match a guest played to its end, as it is held for the account that may claim it (D65): what goals and experience read. */
+export interface HeldMatch {
+  readonly species: string;
+  readonly scenario: string;
+  readonly won: boolean;
+  readonly stats: Readonly<Record<string, number>>;
+  /** The experience it is worth. */
+  readonly xp: number;
 }
 
 /** A match that ended, as its room has it. */
@@ -29,6 +47,8 @@ export interface Ended {
   readonly setup: unknown;
   readonly inputs: unknown;
   readonly seats: readonly SeatEnd[];
+  /** Kept, and rated for nobody: why (`no-result`: a ranked match both players left). */
+  readonly unrated?: string;
 }
 
 /**
@@ -82,25 +102,43 @@ export class Results {
     return { level: l.level, passives, items: {}, ...(boons.length > 0 ? { boons } : {}) };
   }
 
-  /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, the experience each account got, and its goals that moved. */
-  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][] } {
+  /** Whether a match between two accounts would be rated now: against the same player only the first games of a day are. */
+  wouldRate(a: number, b: number, now: number): boolean {
+    const cap = this.config.get('sameOpponentDaily');
+    return a !== b && (cap <= 0 || this.store.pairGames(a, b, Math.floor(now / DAY)) < cap);
+  }
+
+  /** The experience a seat's match is worth to whoever played it to the end (it depends only on the match). */
+  worthOf(s: Pick<SeatEnd, 'stats' | 'place'>): number {
+    return worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp;
+  }
+
+  /** A guest's held match is counted, now, for the account that claims it (D65): its experience, and that account's open goals it moves. Never a rating. */
+  claim(user: User, held: HeldMatch, now: number): { xp: number; goals: GoalView[] } {
+    if (held.xp > 0) this.store.addXp(user.id, held.species, held.xp);
+    return { xp: held.xp, goals: this.goals.count(user, { species: held.species, scenario: held.scenario, ranked: false, won: held.won, stats: held.stats }, now) };
+  }
+
+  /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, whether each was rated, the experience each account got, and its goals that moved. */
+  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][]; rated: Rated[] } {
     // (experience, as the game counts it, for every account that played to the end)
-    const xp = e.seats.map((s) => (s.user && !s.left ? worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp : 0));
+    const xp = e.seats.map((s) => (s.user && !s.left ? this.worthOf(s) : 0));
     e.seats.forEach((s, i) => {
       if (s.user && xp[i] > 0) this.store.addXp(s.user.id, s.species, xp[i]);
     });
     // (a match not ranked was played with the boons each account had: one game less of each, before its goals give any)
     if (!e.ranked) for (const s of e.seats) if (s.user && s.boons) this.store.spendBoons(s.user.id);
     const ratings: Record<string, { before: number; after: number }>[] = e.seats.map(() => ({}));
-    if (e.ranked && e.seats.every((s) => s.user !== null)) this.rate(e, ratings);
+    let rated: Rated[] = e.seats.map(() => (e.unrated ? { on: false, why: e.unrated } : { on: false }));
+    if (e.ranked && !e.unrated && e.seats.every((s) => s.user !== null)) rated = this.rate(e, ratings);
     const players: PlayerRecord[] = e.seats.map((s, i) => ({ seat: s.seat, user: s.user?.id ?? null, name: s.name, species: s.species, place: s.place, left: s.left, stats: s.stats, ratings: ratings[i] }));
     const id = this.store.addMatch({ code: e.code, ranked: e.ranked, started: e.started, ended: e.ended, scenario: e.scenario, players }, JSON.stringify(e.setup), JSON.stringify(e.inputs));
     // (goals: every account that played to the end, solo matches too)
     const goals = e.seats.map((s) => (s.user && !s.left ? this.goals.count(s.user, { species: s.species, scenario: e.scenario, ranked: e.ranked, won: s.place === 1, stats: s.stats }, e.ended) : []));
-    return { id, players, xp, goals };
+    return { id, players, xp, goals, rated };
   }
 
-  private rate(e: Ended, out: Record<string, { before: number; after: number }>[]): void {
+  private rate(e: Ended, out: Record<string, { before: number; after: number }>[]): Rated[] {
     const users = e.seats.map((s) => (s.user as User).id);
     const day = Math.floor(e.ended / DAY);
     const cap = this.config.get('sameOpponentDaily');
@@ -112,7 +150,8 @@ export class Results {
     for (const scopeOf of [(): string => 'all', (i: number): string => e.seats[i].species]) {
       const before = e.seats.map((_, i) => this.current(users[i], scopeOf(i), e.ended));
       e.seats.forEach((s, i) => {
-        const games = e.seats.flatMap((_, j) => (counts[i][j] ? [{ rating: before[j].rating, rd: before[j].rd, score: score[i][j] }] : []));
+        // (one whose rating stays: no game of this match is its own, though it is the others': D38)
+        const games = s.still ? [] : e.seats.flatMap((_, j) => (counts[i][j] ? [{ rating: before[j].rating, rd: before[j].rd, score: score[i][j] }] : []));
         const b = before[i];
         const r: Rating = games.length > 0 ? rate(b, games, tau) : b;
         const after: Kept = { ...r, games: b.games + (games.length > 0 ? 1 : 0), wins: b.wins + (games.length > 0 && s.place === 1 ? 1 : 0), last: e.ended };
@@ -121,5 +160,6 @@ export class Results {
       });
     }
     for (let i = 0; i < users.length; i++) for (let j = i + 1; j < users.length; j++) if (counts[i][j]) this.store.addPairGame(users[i], users[j], day);
+    return e.seats.map((s, i): Rated => (!counts[i].some(Boolean) ? { on: false, why: 'daily-cap' } : s.still ? { on: false, why: 'early-leave' } : { on: true }));
   }
 }

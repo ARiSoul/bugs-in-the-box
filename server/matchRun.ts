@@ -4,7 +4,7 @@ import { TICK_RATE } from '../src/game/bug';
 import { Lockstep } from '../src/net/lockstep';
 import type { InputChange } from '../src/sim/record';
 import type { MatchEvent } from '../src/game/match';
-import type { Results } from './results';
+import type { Rated, Results, SeatEnd } from './results';
 import type { Ahead } from './goals';
 import { WEAPONS } from '../src/game/weapons';
 import type { Inputs, ToClient, ToServer } from '../src/net/protocol';
@@ -26,6 +26,34 @@ const SERVE_MOST = 30;
 /** One that holds too long is told so once. */
 const HOLD_SPENT = 'no time left to hold the match';
 
+/**
+ * A match the computer never stands in for a player in (a ranked room's, D64): it waits for a player who is gone or
+ * silent, `onceMs` at a time and `matchMs` in all for each player, and ends as that player's leave when the wait runs
+ * out. A leave before `minTurns` turns leaves the stayer's rating as it was (D38).
+ */
+export interface WaitRules {
+  readonly onceMs: number;
+  readonly matchMs: number;
+  readonly minTurns: number;
+}
+
+/** Why a seat's player is out of a match that ended by it: it said so, it was gone or silent too long, its game went out of step twice. */
+export type QuitWhy = 'leave' | 'gone' | 'desync';
+
+/** How a match ended, as its room reads it once it is over. */
+export interface Outcome {
+  /** `left`: ended by a leave, not by the game (D64). */
+  readonly ended: 'over' | 'left';
+  /** Each seat as it ended (what goals and experience read). */
+  readonly seats: readonly SeatEnd[];
+  /** Whether each seat's match was rated, and why not. */
+  readonly rated: readonly Rated[];
+  /** The seats whose players are out of it, and why. */
+  readonly quit: ReadonlyMap<number, QuitWhy>;
+  /** Left before the turns a leave must come after for the stayer to gain (D38). */
+  readonly early: boolean;
+}
+
 /** What a match sees of the room it is played in: who sits where (and is there), and what the room is. */
 export interface RunRoom {
   readonly code: string;
@@ -33,6 +61,8 @@ export interface RunRoom {
   readonly seats: readonly (Seat | null)[];
   /** The time now (ms), as the room has it. */
   clock: () => number;
+  /** No stand-in for a player: the match waits, then ends as a leave (absent: the computer stands in). */
+  readonly wait?: WaitRules;
 }
 
 /**
@@ -78,6 +108,15 @@ export class MatchRun {
   /** When it began (ms). */
   readonly startedAt: number;
   private ended = false;
+  /** Seats whose players are out of the match for good, in a match that ends by it (`wait`), and why. */
+  private readonly quit = new Map<number, QuitWhy>();
+  /** A match with `wait`: what each seat may still be waited for (ms), and who is waited for now (since when, until when, why). */
+  private readonly waitLeft: number[];
+  private readonly waits = new Map<number, { since: number; until: number; why: 'gone' | 'silent' }>();
+  /** How it ended (null: it has not). */
+  outcome: Outcome | null = null;
+  /** Called when a seat begins to be waited for (`until`: ms, the room's clock), and when it is back (null). */
+  onWait: ((seat: number, until: number | null) => void) | null = null;
   /** Seats whose match is made (they said so), and since when each has been loading. */
   private readonly ready = new Set<number>();
   private readonly loading = new Map<number, number>();
@@ -101,6 +140,7 @@ export class MatchRun {
     private readonly results: Results | null = null,
   ) {
     this.shots = setup.teams.map(() => 0);
+    this.waitLeft = setup.teams.map(() => room.wait?.matchMs ?? 0);
     this.best = setup.teams.map(() => 0);
     this.outAt = setup.teams.map(() => -1);
     this.counts = setup.teams.map(() => ({ balloons: 0, sneezes: 0, gotchas: 0, specials: 0, builds: 0, offMap: 0 }));
@@ -160,8 +200,10 @@ export class MatchRun {
    * A seat's player left the match for good (it said so, or the room took it out): the computer plays its turns from
    * now on, not only once its turn comes and it is found gone. The room has taken its connection from the seat.
    */
-  leave(seat: number): void {
+  leave(seat: number, why: QuitWhy = 'leave'): void {
     if (this.ended || this.stand.has(seat) || !this.room.seats[seat]) return;
+    // (no stand-in: the match ends at once, the stayer wins, D64)
+    if (this.room.wait) return this.forfeit([seat], why);
     this.flush();
     this.stand.set(seat, new Brain(SKILLS[1], 7919 + seat));
     if (this.hold?.seat === seat) this.hold = null;
@@ -171,6 +213,8 @@ export class MatchRun {
 
   /** What a seat sent that is the match's: inputs, a checkpoint, a hold, its match made. */
   hear(seat: number, m: ToServer): void {
+    // (ended by a leave: the game itself is not over, and nothing more of it is taken)
+    if (this.outcome?.ended === 'left') return;
     const peer = this.room.seats[seat]?.peer;
     if (m.t === 'inputs') this.inputs(seat, m);
     else if (m.t === 'check') this.check(seat, m.tick, m.digest);
@@ -188,7 +232,27 @@ export class MatchRun {
 
   /** Whether a seat's player left and did not come back (the computer plays it; not a computer's own seat). */
   private left(seat: number): boolean {
-    return this.stand.has(seat) && !this.room.seats[seat]?.computer && !this.room.seats[seat]?.peer;
+    return this.quit.has(seat) || (this.stand.has(seat) && !this.room.seats[seat]?.computer && !this.room.seats[seat]?.peer);
+  }
+
+  /** Who a seat is waited for till (ms; null: it is not waited for). */
+  waitingFor(seat: number): number | null {
+    return this.waits.get(seat)?.until ?? null;
+  }
+
+  /**
+   * The match ends here, by the leave of `seats`' players (D64): they lose, whoever stayed wins; every player out of
+   * it, it has no result. The game itself is not over: the kept record ends as left.
+   */
+  private forfeit(seats: readonly number[], why: QuitWhy): void {
+    if (this.ended) return;
+    this.flush();
+    for (const s of seats) this.quit.set(s, why);
+    this.waits.clear();
+    this.hold = null;
+    this.ended = true;
+    this.finish();
+    this.onEnd?.();
   }
 
   /** After every tick: who shot, the best blow of the side whose turn it was, which side is out; the end. */
@@ -264,11 +328,27 @@ export class MatchRun {
   /** The match ended: kept (rated, a ranked one), and every seat told where it finished. */
   private finish(): void {
     const r = this.results;
-    if (!r) return;
     const l = this.lock;
     const seats = this.room.seats;
-    const places = this.places();
-    const { id, players, xp, goals } = r.finish({
+    const byLeave = this.quit.size > 0;
+    // (every player out of it: no result, nobody won; a leave before its turns: the stayer's rating stays, D38)
+    const nobody = byLeave && seats.every((q, i) => !q || q.computer || this.quit.has(i));
+    const early = byLeave && l.match.turnNumber < (this.room.wait?.minTurns ?? 0);
+    const places = nobody ? this.setup.teams.map(() => this.setup.teams.length) : this.places();
+    const ends = this.setup.teams.map((t, i): SeatEnd => ({
+      seat: i,
+      user: seats[i]?.user ?? null,
+      name: seats[i]?.name ?? t.name,
+      species: t.species,
+      place: places[i],
+      left: this.left(i),
+      boons: (this.setup.teams[i].growth?.boons?.length ?? 0) > 0,
+      stats: this.statsOf(i),
+      ...(early && !this.quit.has(i) ? { still: true } : {}),
+    }));
+    this.outcome = { ended: byLeave ? 'left' : 'over', seats: ends, rated: ends.map(() => ({ on: false })), quit: this.quit, early };
+    if (!r) return;
+    const { id, players, xp, goals, rated } = r.finish({
       code: this.room.code,
       ranked: this.room.ranked,
       started: this.startedAt,
@@ -276,17 +356,10 @@ export class MatchRun {
       scenario: this.setup.scenario,
       setup: this.setup,
       inputs: l.history,
-      seats: this.setup.teams.map((t, i) => ({
-        seat: i,
-        user: seats[i]?.user ?? null,
-        name: seats[i]?.name ?? t.name,
-        species: t.species,
-        place: places[i],
-        left: this.left(i),
-        boons: (this.setup.teams[i].growth?.boons?.length ?? 0) > 0,
-        stats: this.statsOf(i),
-      })),
+      seats: ends,
+      ...(nobody ? { unrated: 'no-result' } : {}),
     });
+    this.outcome = { ...this.outcome, rated };
     const said = { t: 'result' as const, id, ranked: this.room.ranked, players: players.map((p, i) => ({ seat: p.seat, place: p.place, xp: xp[i], ratings: p.ratings })) };
     // (each seat its own goals that moved)
     seats.forEach((s, i) => s?.peer?.send({ ...said, goals: goals[i] ?? [] }));
@@ -335,7 +408,7 @@ export class MatchRun {
    */
   pulse(now = this.room.clock()): void {
     const l = this.lock;
-    if (l.match.phase === 'over') return;
+    if (l.match.phase === 'over' || this.ended) return;
     const seats = this.room.seats;
     const s = l.source;
     if (s !== this.turnOf) {
@@ -345,6 +418,7 @@ export class MatchRun {
       this.servedAt = now;
       if (this.hold && this.hold.seat !== s) this.hold = null;
     }
+    if (this.room.wait && !this.stand.has(s)) return this.pulseWait(now, this.room.wait);
     // (the computer's seats wait for every player's map to be made, as long as it may take)
     const loading = seats.some((q, i) => q && !q.computer && !this.ready.has(i) && now - (this.loading.get(i) ?? now) < LOAD_MS);
     if (this.stand.has(s) && seats[s]?.computer && loading) {
@@ -365,6 +439,46 @@ export class MatchRun {
       this.all({ t: 'standIn', seat: s, on: true });
       this.serve(now);
     }
+  }
+
+  /**
+   * The clock of a match nobody stands in for (D64): a player whose connection is gone, or who is there and gives no
+   * tick on its turn beyond what it may hold the match for, is waited for (`onWait`), so long at a time and so long in
+   * all; back in time (there again and its match made; or giving its ticks again), the match goes on; not back, it
+   * ends as that player's leave. Every player gone when a wait runs out: it ends with no result.
+   */
+  private pulseWait(now: number, w: WaitRules): void {
+    const seats = this.room.seats;
+    const s = this.lock.source;
+    // (the seat whose turn it is: what it may hold the match for, and its map still loading, as in any match)
+    if (this.spend(now)) this.lastTick = now;
+    if (!this.ready.has(s) && now - (this.loading.get(s) ?? now) < LOAD_MS) this.lastTick = now;
+    const out: number[] = [];
+    for (let i = 0; i < seats.length; i++) {
+      const q = seats[i];
+      if (!q || q.computer) continue;
+      const gone = !q.peer;
+      let wait = this.waits.get(i);
+      if (!wait) {
+        if (!gone && !(i === s && now - this.lastTick > STALL_MS)) continue;
+        wait = { since: now, until: now + Math.max(0, Math.min(w.onceMs, this.waitLeft[i])), why: gone ? 'gone' : 'silent' };
+        this.waits.set(i, wait);
+        if (this.hold?.seat === i) this.hold = null;
+        this.onWait?.(i, wait.until);
+      } else if (gone) wait.why = 'gone';
+      const back = wait.why === 'gone' ? !gone && this.ready.has(i) : i !== s || this.lastTick > wait.since;
+      if (back) {
+        this.waitLeft[i] = Math.max(0, this.waitLeft[i] - (now - wait.since));
+        this.waits.delete(i);
+        if (i === s) this.lastTick = now;
+        this.onWait?.(i, null);
+      } else if (now >= wait.until) out.push(i);
+    }
+    if (out.length === 0) return;
+    // (nobody there at all: no result, and no leave is anyone's, §10.8)
+    const players = seats.flatMap((q, i) => (q && !q.computer ? [i] : []));
+    const nobody = players.every((i) => this.waits.get(i)?.why === 'gone');
+    this.forfeit(nobody ? players : out, 'gone');
   }
 
   /** The hold going on, counted against what its seat may hold for. True: it may still hold (the clock waits). */

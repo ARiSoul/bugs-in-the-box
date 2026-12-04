@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type { Growth } from '../src/game/progress';
-import { buildSetup, reduce, SYSTEM, viewOf, type Identity, type Lobby, type LobbyAction, type LobbyEvent, type LobbyResult, type Refusal } from '../src/net/lobby';
+import { buildSetup, reduce, startWhy, SYSTEM, viewOf, type Draw, type Identity, type Lobby, type LobbyAction, type LobbyEvent, type LobbyResult, type Refusal } from '../src/net/lobby';
 import type { ToClient } from '../src/net/protocol';
 import type { Result2, RoomRow, RoomState, ToClient2, ToServer2 } from '../src/net/protocol2';
+import type { Config } from './config';
 import { ROOM_MS } from './limits';
 import { MatchRun } from './matchRun';
-import type { Results } from './results';
+import type { HeldMatch, Results } from './results';
 import type { Peer, Seat } from './room';
 import type { Store, User } from './store';
 
@@ -35,10 +36,22 @@ export interface RoomConn {
 export interface RoomHost {
   readonly results: Results;
   readonly store: Store;
+  /** The server's settings. */
+  readonly config: Config;
   /** The time now (ms). */
   clock(): number;
   /** A seed, drawn by the server (D33). */
   seed(): number;
+  /** A map, drawn by the server for a ranked room (D35); `not`: another than this one. */
+  scenario(not?: string): string;
+  /** Any number: who sits where in a ranked match (D37). */
+  seats(): number;
+  /** Why an account may not play ranked now (null: it may): it left too many ranked matches today (§11.4). */
+  stopped(user: number, now: number): Refusal | null;
+  /** An account left a ranked match (it said so, or it was waited for and did not come back). */
+  leftRanked(user: number, now: number): void;
+  /** A guest played a match to its end: held for the account it may become (D65). */
+  holdGuest(key: string, held: HeldMatch, now: number): void;
   log(line: string): void;
   /** Who an account is now (its levels, names and boons as the store has them). */
   whoOf(user: User): Who;
@@ -104,6 +117,15 @@ export class LobbyRoom {
   private endedAt: number | null = null;
   /** Guests the host removed, by the address they came from (§4.6). */
   private readonly kickedGuests = new Map<string, number>();
+  /**
+   * The two person-timers (D66; public rooms only, one person at a time, no number shown to anyone): since when Start
+   * has been the host's to press, and when the host last did anything; since when each seated player has not been
+   * ready in a room that is full; who was asked, and when.
+   */
+  private startable: number | null = null;
+  private readonly actedAt = new Map<number, number>();
+  private readonly unready = new Map<number, number>();
+  private asked: { member: number; ask: 'host' | 'ready'; at: number } | null = null;
 
   /** A room, made: `lobby` as `createLobby` gave it, `maker` its first member. */
   constructor(
@@ -173,6 +195,9 @@ export class LobbyRoom {
     const back = this.has(who.identity.key);
     // (guests the host removed who came back from one address with new keys, twice: that address, no more: §4.6)
     if (!back && who.identity.guest && (this.kickedGuests.get(c.wire.address) ?? 0) >= 2) return { ok: false, code: 'kicked', message: 'the host removed you from the room' };
+    // (one who left too many ranked matches today plays no ranked for a while: §11.4)
+    const stop = !back && this.lobby.ranked && who.user ? this.host.stopped(who.user.id, now) : null;
+    if (stop) return stop;
     const r = reduce(this.lobby, SYSTEM, { t: 'join', who: who.identity }, now);
     if (!r.ok) return r;
     const member = r.member as number;
@@ -185,8 +210,14 @@ export class LobbyRoom {
 
   /** What a member that came back needs beyond the room's state: the match with every input so far, or the last result. */
   catchUp(c: RoomConn): void {
-    if (this.state === 'match') this.sendStart(c);
-    else {
+    if (this.state === 'match') {
+      this.sendStart(c);
+      // (who the match waits for now)
+      this.seats.forEach((_, seat) => {
+        const until = this.run?.waitingFor(seat) ?? null;
+        if (until !== null) c.wire.send({ t: 'waiting', seat, until });
+      });
+    } else {
       const last = this.lastResults.get(c.member);
       if (last && this.lobby.members.find((m) => m.id === c.member)?.at === 'results') c.wire.send(last);
     }
@@ -225,7 +256,16 @@ export class LobbyRoom {
   /** A request of the lobby's, from a member: refused (why), or taken: `taken` is called (the answer goes first), then everyone is told. */
   act(c: RoomConn, action: LobbyAction, now: number, taken: () => void = () => {}): Refusal | null {
     this.heard(now);
-    const r = reduce(this.lobby, c.member, action, now, { seed: this.host.seed() });
+    this.actedAt.set(c.member, now);
+    if (this.asked?.member === c.member) this.asked = null;
+    // (a room turns ranked only if none of its members is stopped from it)
+    if (action.t === 'ranked' && action.on && !this.lobby.ranked) {
+      for (const m of this.lobby.members) {
+        const user = this.users.get(m.id);
+        if (user && this.host.stopped(user.id, now)) return { ok: false, code: 'ranked-members', message: 'a member may not play ranked now' };
+      }
+    }
+    const r = reduce(this.lobby, c.member, action, now, this.draw());
     if (!r.ok) return r;
     taken();
     this.commit(r, now);
@@ -238,12 +278,91 @@ export class LobbyRoom {
     this.idleAsked = false;
   }
 
+  /** A member said it is here (the answer to `away`, or to "Is anyone here?"): its own timer starts again. */
+  here_(c: RoomConn, now: number): void {
+    this.heard(now);
+    this.actedAt.set(c.member, now);
+    if (this.unready.has(c.member)) this.unready.set(c.member, now);
+    if (this.asked?.member === c.member) this.asked = null;
+  }
+
+  /** What the server draws for an action: a seed, and a map (a ranked room's: D35). */
+  private draw(another = false): Draw {
+    return { seed: this.host.seed(), scenario: this.host.scenario(another ? this.lobby.options.scenario : undefined) };
+  }
+
+  /**
+   * Whether the next match will be rated, and why not, as the lobby says it before Start (§4.9): against the same
+   * player only the first games of a day are. Kept in the room's state whenever who is in it changes.
+   */
+  private rated(now: number): Lobby['rated'] {
+    const l = this.lobby;
+    if (!l.ranked) return { on: false };
+    const users = l.slots.flatMap((s) => (s.state === 'player' ? [this.users.get(s.member)?.id ?? -1] : []));
+    if (users.length === 2 && users[0] >= 0 && users[1] >= 0 && !this.host.results.wouldRate(users[0], users[1], now)) return { on: false, why: 'daily-cap' };
+    return { on: true };
+  }
+
+  /** The person-timers' own clocks, kept as the room changes (D66). */
+  private track(now: number): void {
+    const l = this.lobby;
+    const inLobby = l.state === 'lobby' && l.closed === null;
+    const others = l.slots.some((s) => s.state === 'player' && s.member !== l.host);
+    const can = inLobby && l.visibility === 'public' && others && startWhy(l) === null;
+    if (!can) this.startable = null;
+    else if (this.startable === null) this.startable = now;
+    // (a public ranked room that is full: who is seated, not the host, and not ready)
+    const full = inLobby && l.visibility === 'public' && l.ranked && l.slots.every((s) => s.state !== 'open');
+    const waited = new Set<number>();
+    if (full) for (const s of l.slots) if (s.state === 'player' && s.member !== l.host && !s.ready) waited.add(s.member);
+    for (const m of [...this.unready.keys()]) if (!waited.has(m)) this.unready.delete(m);
+    for (const m of waited) if (!this.unready.has(m)) this.unready.set(m, now);
+    const a = this.asked;
+    if (a && (a.ask === 'host' ? this.startable === null || l.host !== a.member : !this.unready.has(a.member))) this.asked = null;
+  }
+
+  /**
+   * The two person-timers (D66, O13): in a public room where everyone else is ready, a host who does nothing is asked
+   * once, alone, and then loses the role; in a full public ranked room (which has no kick), a player who is not ready
+   * is asked "Still there?", alone, and then moved out. Neither starts a match; neither shows a number to anyone.
+   */
+  private timers(now: number, system: (a: LobbyAction) => void): void {
+    const cfg = this.host.config;
+    const answer = cfg.get('awayAnswer') * 1000;
+    const a = this.asked;
+    if (a) {
+      if (now - a.at < answer) return;
+      this.asked = null;
+      if (a.ask === 'host') {
+        this.actedAt.set(a.member, now);
+        this.startable = null;
+        system({ t: 'pass' });
+      } else system({ t: 'remove', member: a.member, why: 'away' });
+      return;
+    }
+    const ask = (member: number, what: 'host' | 'ready'): void => {
+      const c = this.conns.get(member);
+      // (one whose connection is gone is not asked: the room's other clocks take it)
+      if (!c) return;
+      this.asked = { member, ask: what, at: now };
+      c.wire.send({ t: 'away', ask: what });
+    };
+    const host = this.lobby.host;
+    if (this.startable !== null && now - Math.max(this.startable, this.actedAt.get(host) ?? 0) >= cfg.get('awayHost') * 1000) return ask(host, 'host');
+    for (const [member, since] of this.unready) {
+      // (only when everyone else is ready, and only one person at a time)
+      const others = this.lobby.slots.every((s) => s.state !== 'player' || s.member === member || s.member === host || s.ready);
+      if (others && now - since >= cfg.get('awayReady') * 1000) return ask(member, 'ready');
+    }
+  }
+
   /** What a member sent that is the match's. */
   hearMatch(c: RoomConn, m: MatchMessage, now: number): void {
     const run = this.run;
     const seat = this.seatMembers.indexOf(c.member);
     if (this.state !== 'match' || !run || seat < 0 || this.seats[seat].peer === null) {
-      if (m.t === 'inputs') c.wire.send({ t: 'refused', why: this.state === 'match' ? 'no seat in this match' : 'the match has not started' });
+      // (a match that has just ended, by a leave too: what was on its way is nobody's, and nothing to complain of)
+      if (m.t === 'inputs' && this.state !== 'results') c.wire.send({ t: 'refused', why: this.state === 'match' ? 'no seat in this match' : 'the match has not started' });
       return;
     }
     if (m.t === 'loaded') run.hear(seat, { t: 'ready' });
@@ -259,7 +378,8 @@ export class LobbyRoom {
   pulse(now: number): void {
     const closed = (): boolean => this.lobby.closed !== null;
     const system = (a: LobbyAction): void => {
-      const r = reduce(this.lobby, SYSTEM, a, now, { seed: this.host.seed() });
+      // (a ranked match: who sits where is drawn as it starts, D37)
+      const r = reduce(this.lobby, SYSTEM, a, now, a.t === 'tick' ? { seats: this.host.seats() } : { seed: this.host.seed() });
       if (r.ok) this.commit(r, now);
     };
     if (this.state === 'countdown' && this.lobby.countdown !== null && now >= this.lobby.countdown) system({ t: 'tick' });
@@ -286,7 +406,8 @@ export class LobbyRoom {
       if (!this.idleAsked && now - this.heardAt >= ROOM_MS.idle) {
         this.idleAsked = true;
         this.all({ t: 'notice', code: 'room-idle', message: 'is anyone here?' });
-      } else if (this.idleAsked && now - this.heardAt >= ROOM_MS.idle + ROOM_MS.idleAnswer) system({ t: 'close', code: 'idle' });
+      } else if (this.idleAsked && now - this.heardAt >= ROOM_MS.idle + ROOM_MS.idleAnswer) return system({ t: 'close', code: 'idle' });
+      this.timers(now, system);
     }
   }
 
@@ -314,6 +435,13 @@ export class LobbyRoom {
   private commit(r: Ok, now: number, but?: RoomConn): void {
     const changed = r.lobby !== this.lobby;
     this.lobby = r.lobby;
+    // (whether the next match will be rated: said in the room's state, §4.9)
+    if (this.lobby.closed === null) {
+      const rated = this.rated(now);
+      const q = reduce(this.lobby, SYSTEM, { t: 'rated', on: rated.on, ...(rated.why ? { why: rated.why } : {}) }, now);
+      if (q.ok) this.lobby = q.lobby;
+    }
+    this.track(now);
     let what: readonly string[] | undefined;
     let start = false;
     const after: ToClient2[] = [];
@@ -337,6 +465,11 @@ export class LobbyRoom {
     for (const c of this.conns.values()) if (c !== but) c.wire.send({ t: 'room.changed', rev: this.lobby.rev, state: viewOf(this.lobby, c.member), ...(what ? { what } : {}) });
     for (const m of after) this.all(m);
     if (start) this.startMatch(now);
+    // (a leave that ended the match, D64: its results now)
+    if (this.ending) {
+      this.ending = false;
+      this.matchOver(now);
+    }
   }
 
   private memberLeft(e: Extract<LobbyEvent, { e: 'left' }>, now: number): void {
@@ -359,7 +492,9 @@ export class LobbyRoom {
     this.addresses.delete(e.member);
     this.goneAt.delete(e.member);
     this.lastResults.delete(e.member);
-    // (out of a match that is on: the computer plays its team from now)
+    this.actedAt.delete(e.member);
+    this.unready.delete(e.member);
+    // (out of a match that is on: the computer plays its team from now; a ranked one ends here, and the stayer wins: D64)
     const seat = this.seatMembers.indexOf(e.member);
     if (e.inMatch && seat >= 0 && this.run) {
       this.seats[seat].peer = null;
@@ -417,10 +552,14 @@ export class LobbyRoom {
         if (member !== null && this.conns.has(member)) s.peer = this.peerOf(i);
       });
       const t0 = Date.now();
-      const run = new MatchRun({ code: this.code, ranked: l.ranked, seats, clock: () => this.host.clock() }, { ...built.setup, teams }, results);
-      this.host.log(`[start] room ${this.code}: ${built.setup.scenario}, ${teams.length} teams, made in ${Date.now() - t0} ms`);
+      // (a ranked match is never played against a stand-in: it waits, then ends as a leave, D64)
+      const cfg = this.host.config;
+      const wait = l.ranked ? { onceMs: cfg.get('rankedWait') * 1000, matchMs: cfg.get('rankedWaitMatch') * 1000, minTurns: cfg.get('rankedMinTurns') } : undefined;
+      const run = new MatchRun({ code: this.code, ranked: l.ranked, seats, clock: () => this.host.clock(), ...(wait ? { wait } : {}) }, { ...built.setup, teams }, results);
+      this.host.log(`[start] room ${this.code}: ${built.setup.scenario}, ${teams.length} teams${l.ranked ? ', ranked' : ''}, made in ${Date.now() - t0} ms`);
       run.onEnd = (): void => void (this.ending = true);
       run.onDesync = (seat): void => void this.outOfStep.push(seat);
+      run.onWait = (seat, until): void => this.all({ t: 'waiting', seat, until });
       this.run = run;
     } catch (e) {
       // (a lobby that makes no match: everyone told, and back to the lobby, which stays open: §12, `broken`)
@@ -430,7 +569,7 @@ export class LobbyRoom {
       this.seatMembers = [];
       this.all({ t: 'notice', code: 'broken', message: `this match could not be made: ${why}` });
       for (const a of [{ t: 'over' }, { t: 'lobby' }] as const) {
-        const r = reduce(this.lobby, SYSTEM, a, now, { seed: this.host.seed() });
+        const r = reduce(this.lobby, SYSTEM, a, now, this.draw());
         if (r.ok) this.commit(r, now);
       }
       return;
@@ -473,9 +612,9 @@ export class LobbyRoom {
         run.back(seat);
         this.sendStart(c);
       } else {
-        // (again: its seat is taken for gone, and the computer plays it)
+        // (again: its seat is taken for gone, and the computer plays it; a ranked match ends as its leave, D36)
         this.seats[seat].peer = null;
-        run.leave(seat);
+        run.leave(seat, 'desync');
       }
     }
     if (this.ending) {
@@ -486,11 +625,25 @@ export class LobbyRoom {
 
   /** The match is over (and kept): the results, the next seed, and every member told. */
   private matchOver(now: number): void {
-    const r = reduce(this.lobby, SYSTEM, { t: 'over' }, now, { seed: this.host.seed() });
+    const ranked = this.lobby.ranked;
+    // (the next match's seed; a ranked room's next map too, another one: D25, D35)
+    const r = reduce(this.lobby, SYSTEM, { t: 'over' }, now, this.draw(true));
     if (!r.ok) return;
     this.lobby = r.lobby;
     this.resultsAt = now;
     this.endedAt = now;
+    const out = this.run?.outcome ?? null;
+    if (out) {
+      out.seats.forEach((s, seat) => {
+        const member = this.seatMembers[seat];
+        const why = out.quit.get(seat);
+        // (a ranked match left: it counts for its player's leaves of the day, unless nobody was there at all, §11.4)
+        if (ranked && s.user && (why === 'leave' || why === 'gone') && out.rated[seat]?.why !== 'no-result') this.host.leftRanked(s.user.id, now);
+        // (a guest who played to the end: its match is held for the account it may become, D65)
+        const m = member === null ? undefined : this.lobby.members.find((q) => q.id === member);
+        if (m?.guest && !s.left) this.host.holdGuest(m.key, { species: s.species, scenario: this.run?.setup.scenario ?? '', won: s.place === 1, stats: s.stats, xp: this.host.results.worthOf(s) }, now);
+      });
+    }
     // (what the match gave an account, experience and boons, shows in the lobby that comes next)
     for (const m of this.lobby.members) {
       const user = this.users.get(m.id);
@@ -506,12 +659,33 @@ export class LobbyRoom {
       for (const m of this.lobby.members) {
         const seat = this.seatMembers.indexOf(m.id);
         const own = this.held.get(seat) ?? { ...any, goals: [] };
-        const said: Result2 = { ...own, players: own.players.map((p) => ({ ...p, rated: own.ranked && Object.keys(p.ratings).length > 0 })), ended: 'over', next: this.lobby.rev };
+        const said: Result2 = {
+          ...own,
+          players: own.players.map((p) => {
+            const end = out?.seats[p.seat];
+            const rated = out?.rated[p.seat] ?? { on: false };
+            const why = out?.quit.get(p.seat);
+            // (a seat nobody has an account for: what its match would give one, D65)
+            const would = end && !end.user && !end.left && this.seatMembers[p.seat] !== null ? { would: { xp: this.host.results.worthOf(end) } } : {};
+            return { ...p, rated: rated.on, ...(rated.why ? { why: rated.why } : {}), ...(why ? { left: why } : {}), ...would };
+          }),
+          ended: out?.ended ?? 'over',
+          next: this.lobby.rev,
+        };
         this.lastResults.set(m.id, said);
         this.conns.get(m.id)?.wire.send(said);
       }
     }
     this.held.clear();
+    const rated = this.rated(now);
+    const q = reduce(this.lobby, SYSTEM, { t: 'rated', on: rated.on, ...(rated.why ? { why: rated.why } : {}) }, now);
+    if (q.ok) this.lobby = q.lobby;
+    this.track(now);
     for (const c of this.conns.values()) c.wire.send({ t: 'room.changed', rev: this.lobby.rev, state: viewOf(this.lobby, c.member) });
+    // (a ranked match nobody was there to end: no result, and the room closes, §10.8)
+    if (ranked && out?.rated.every((x) => x.why === 'no-result')) {
+      const c = reduce(this.lobby, SYSTEM, { t: 'close', code: 'empty' }, now);
+      if (c.ok) this.commit(c, now);
+    }
   }
 }

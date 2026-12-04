@@ -5,7 +5,7 @@ import { specialsOf } from '../game/weapons';
 import type { InputChange, MatchSetup } from '../sim/record';
 import { SCENARIOS } from '../terrain/scenarios';
 import { BUG_NAME_RULE, NAME_RULE, TEAM_MOST } from './accounts';
-import { isCode, readInputs, type Hold, type Inputs, type ToClient } from './protocol';
+import { isCode, readInputs, type GoalMoved, type Hold, type Inputs, type ToClient } from './protocol';
 
 /**
  * Protocol 2: what clients and the room server say to each other once a room has a lobby (docs/ONLINE_PLAN.md, §10).
@@ -237,9 +237,15 @@ export type ByeCode = 'protocol' | 'build' | 'full' | 'banned' | 'replaced' | 'i
 export type ClosedCode = 'empty' | 'idle' | 'restart' | 'broken';
 
 type Result1 = Extract<ToClient, { readonly t: 'result' }>;
-/** Protocol 1's result, and: whether each player's match was rated, how it ended, what a guest's would give, the next lobby's revision. */
+/**
+ * Protocol 1's result, and, for each player: whether its match was rated and why not (`daily-cap`: the day's rated
+ * games against that player are played; `early-leave`: the other left before the match was worth a gain, D38;
+ * `no-result`: nobody was there to end it), whether it is out of the match and how (`leave`: it said so; `gone`: it
+ * was waited for and did not come back; `desync`: its game went out of step twice), what a guest's would give an
+ * account (D65); how the match ended (`left`: by a leave, D64); the next lobby's revision.
+ */
 export type Result2 = Omit<Result1, 'players'> & {
-  readonly players: readonly (Result1['players'][number] & { readonly rated: boolean; readonly why?: string; readonly would?: { readonly xp: number } })[];
+  readonly players: readonly (Result1['players'][number] & { readonly rated: boolean; readonly why?: string; readonly left?: 'leave' | 'gone' | 'desync'; readonly would?: { readonly xp: number } })[];
   readonly ended: 'over' | 'left';
   readonly next: number;
 };
@@ -269,6 +275,10 @@ export type ToClient2 =
   | { readonly t: 'invite'; readonly from: { readonly name: string; readonly look?: Look }; readonly code: string; readonly room: RoomRow; readonly until: number }
   | { readonly t: 'invite.state'; readonly friend: number; readonly state: string }
   | { readonly t: 'away'; readonly ask: 'host' | 'ready' }
+  /** A guest's held match was counted for the account this connection is now (D65): its experience, the goals it moved. */
+  | { readonly t: 'claimed'; readonly xp: number; readonly goals: readonly GoalMoved[] }
+  /** A ranked match waits for `seat`'s player, gone or silent, until `until` (server ms); null: it is back (D64). */
+  | { readonly t: 'waiting'; readonly seat: number; readonly until: number | null }
   // the match (protocol 1's)
   | Extract<ToClient, { readonly t: 'inputs' | 'held' | 'standIn' | 'desync' | 'goal' | 'refused' }>
   | Result2
@@ -574,7 +584,7 @@ export function readRoomState(v: unknown): RoomState | null {
 }
 
 // (`goal` is protocol 1's, where it has it)
-const TO_CLIENT: readonly string[] = ['welcome', 'bye', 'ping', 'notice', 'ok', 'no', 'rooms', 'room', 'room.changed', 'countdown', 'start', 'closed', 'kicked', 'said', 'invite', 'invite.state', 'away', 'inputs', 'held', 'standIn', 'desync', 'goal', 'refused', 'result', 'fault'];
+const TO_CLIENT: readonly string[] = ['welcome', 'bye', 'ping', 'notice', 'ok', 'no', 'rooms', 'room', 'room.changed', 'countdown', 'start', 'closed', 'kicked', 'said', 'invite', 'invite.state', 'away', 'claimed', 'waiting', 'inputs', 'held', 'standIn', 'desync', 'goal', 'refused', 'result', 'fault'];
 
 /**
  * What the server sent, if it is a message of this protocol: its type known, and a room's state in it (`room`,
