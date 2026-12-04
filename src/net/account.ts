@@ -45,6 +45,12 @@ export interface GoalsPage {
   readonly rerolls: number;
   readonly dayEnds: number;
   readonly weekEnds: number;
+  /** The ids of the open goals a match may move while it is played (§8.4). */
+  readonly ahead?: readonly string[];
+  /** Experience against the computer alone today, and the day's cap (O7). */
+  readonly computer?: { readonly today: number; readonly cap: number };
+  /** Whether the account has played an online match. */
+  readonly played?: boolean;
   readonly owned: readonly (RewardView & { got: number })[];
   readonly boons: readonly (RewardView & { games: number })[];
   readonly level: { readonly level: number; readonly into: number; readonly next: number };

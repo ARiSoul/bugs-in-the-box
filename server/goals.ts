@@ -373,7 +373,7 @@ export class Goals {
   }
 
   /** A player's goals page: its daily and weekly ones (and when they change), every quest step, every achievement, the swaps left. */
-  page(user: number, now: number): { daily: GoalView[]; weekly: GoalView[]; quests: GoalView[]; achievements: GoalView[]; rerolls: number; dayEnds: number; weekEnds: number } {
+  page(user: number, now: number): { daily: GoalView[]; weekly: GoalView[]; quests: GoalView[]; achievements: GoalView[]; rerolls: number; dayEnds: number; weekEnds: number; ahead: string[] } {
     const show = (q: Goal, slot?: number): GoalView => {
       const p = this.store.goalProgress(user, keyOf(q, now));
       return this.view(q, p.value, p.done !== null, slot);
@@ -386,6 +386,8 @@ export class Goals {
       rerolls: Math.max(0, this.config.get('dailyRerolls') - this.store.rerolls(user, dayOf(now))),
       dayEnds: dayEnds(now),
       weekEnds: weekEnds(now),
+      // (the open goals a match may move while it is played: what a lobby shows on a seat card, §8.4)
+      ahead: this.ahead(user, now).map((a) => a.goal.id),
     };
   }
 }

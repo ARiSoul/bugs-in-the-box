@@ -560,6 +560,32 @@ describe('lobby: Ready, Start and the countdown', () => {
     expect(tryIt(make({ auto: true, ranked: true }), 0, { t: 'solo' })).toBe('not-auto');
   });
 
+  it('after it, the host may look for a player again: public, a Quick Match room, its seat open, the Quick Match rules (§3.8)', () => {
+    let l = ok(reduce(make({ auto: true }), 0, { t: 'solo' }, NOW)).lobby;
+    expect(l.soloed).toBe(true);
+    // (not while the countdown runs or the match is on)
+    expect(tryIt(l, 0, { t: 'again' })).toBe('state');
+    l = ok(reduce(l, SYSTEM, { t: 'tick' }, NOW + 5000)).lobby;
+    expect(tryIt(l, 0, { t: 'again' })).toBe('state');
+    l = ok(reduce(l, SYSTEM, { t: 'over' }, NOW + 9000, { seed: 77 })).lobby;
+    expect(l.state).toBe('results');
+    // (from the results: back in the lobby at once)
+    const r = ok(reduce(l, 0, { t: 'again' }, NOW + 9500));
+    expect(r.lobby).toMatchObject({ state: 'lobby', visibility: 'public', auto: true, soloed: false, hostLocked: false });
+    expect(r.lobby.slots.map((s) => s.state)).toEqual(['player', 'open', 'closed', 'closed']);
+    expect(r.lobby.members[0].at).toBe('lobby');
+    expect(lobbyProblem(r.lobby)).toBeNull();
+    expect(tryIt(r.lobby, 0, { t: 'again' })).toBe('not-soloed');
+    // (from the lobby too, whatever the host changed meanwhile: the rules it was made with)
+    let back = ok(reduce(l, 0, { t: 'back' }, NOW + 9500)).lobby;
+    back = ok(reduce(back, 0, { t: 'options', options: { bugs: 5, levels: true } }, NOW + 9600)).lobby;
+    const again = ok(reduce(back, 0, { t: 'again' }, NOW + 9700)).lobby;
+    expect(again).toMatchObject({ auto: true, visibility: 'public', options: { bugs: 3, levels: false } });
+    // (a room that never was one, and anyone but its host)
+    expect(tryIt(make(), 0, { t: 'again' })).toBe('not-soloed');
+    expect(tryIt(l, 5, { t: 'again' })).toBe('not-member');
+  });
+
   it('warm: only shown, never needed; a new map is cold again', () => {
     let l = three();
     l = act(l, 1, { t: 'warm', rev: l.rev });
@@ -889,7 +915,7 @@ function someAction(rng: () => number, l: Lobby): [number, LobbyAction, Draw | u
     const waiting = l.slots.find((s) => s.state === 'player' && !s.ready && s.member !== l.host);
     if (l.state === 'countdown') return rng() < 0.3 ? [l.host, { t: 'cancel' }, draw] : [SYSTEM, { t: 'tick' }, draw];
     if (l.state === 'match') return [SYSTEM, { t: 'over' }, draw];
-    if (l.state === 'results') return [who, { t: 'back' }, draw];
+    if (l.state === 'results') return l.soloed && rng() < 0.5 ? [l.host, { t: 'again' }, draw] : [who, { t: 'back' }, draw];
     if (l.auto && l.members.length === 1 && rng() < 0.5) return [l.host, { t: l.ranked ? 'casual' : 'solo' }, draw];
     if (open >= 0) return rng() < 0.6 ? [SYSTEM, { t: 'join', who: pick(PEOPLE) }, draw] : [l.host, { t: 'slot', slot: open, set: pick(['closed', { computer: 'normal' }] as const) }, draw];
     if (waiting) return [waiting.member, { t: 'ready', on: true }, draw];

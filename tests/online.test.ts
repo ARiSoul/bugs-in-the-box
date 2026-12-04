@@ -44,7 +44,7 @@ describe('online: the connection', () => {
     expect(welcome).not.toHaveProperty('room');
     const a = new Client(w);
     expect(a.hello({ session: w.sessions[0] })).toBe('ok');
-    expect(a.you).toEqual({ kind: 'account', id: w.users[0].id, name: 'Ana', level: 1, confirmed: true });
+    expect(a.you).toEqual({ first: true, kind: 'account', id: w.users[0].id, name: 'Ana', level: 1, confirmed: true });
     // (once: who it is does not change by saying hello again)
     expect(a.hello({ guest: guest('Zed', 'c') })).toBe('state');
   });
@@ -320,7 +320,7 @@ describe('online: the lobby', () => {
     // (what only a member may)
     for (const m of [{ t: 'lobby.ready', on: true }, { t: 'room.leave' }, { t: 'here' }, { t: 'lobby.back' }, { t: 'lobby.pick', species: 'ant' }] as const) expect(c.ask(m), m.t).toBe('not-member');
     // (what this server does not do yet)
-    for (const m of [{ t: 'room.quick', ranked: false }, { t: 'rooms.watch', on: true }, { t: 'lobby.invite', user: 'Eva' }, { t: 'invite.seen', code, how: 'seen' }, { t: 'say', line: 'gg' }] as const) expect(c.ask(m), m.t).toBe(UNAVAILABLE);
+    for (const m of [{ t: 'lobby.invite', user: 'Eva' }, { t: 'invite.seen', code, how: 'seen' }] as const) expect(c.ask(m), m.t).toBe(UNAVAILABLE);
     // (a ranked room is not a guest's to make, nor one with a guest in it to turn into)
     expect(c.ask({ t: 'room.create', options: {}, visibility: 'public', ranked: true })).toBe('room-ranked');
     expect(a.ask({ t: 'lobby.ranked', on: true })).toBe('ranked-teams');

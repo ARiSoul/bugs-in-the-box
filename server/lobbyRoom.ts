@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { Growth } from '../src/game/progress';
 import { buildSetup, reduce, startWhy, SYSTEM, viewOf, type Draw, type Identity, type Lobby, type LobbyAction, type LobbyEvent, type LobbyResult, type Refusal } from '../src/net/lobby';
+import { ChatLimit } from '../src/net/chat';
 import type { ToClient } from '../src/net/protocol';
 import type { Result2, RoomRow, RoomState, ToClient2, ToServer2 } from '../src/net/protocol2';
 import type { Config } from './config';
@@ -30,6 +31,8 @@ export interface RoomConn {
   who: Who | null;
   room: LobbyRoom | null;
   member: number;
+  /** The names it blocks, in lower case (the client's own list, until accounts keep theirs). */
+  blocks: ReadonlySet<string>;
 }
 
 /** What a room needs of the server around it. */
@@ -126,6 +129,9 @@ export class LobbyRoom {
   private readonly actedAt = new Map<number, number>();
   private readonly unready = new Map<number, number>();
   private asked: { member: number; ask: 'host' | 'ready'; at: number } | null = null;
+  /** When each identity (by its key) last left the room; each member's chat limits (§4.11). */
+  private readonly leftAt = new Map<string, number>();
+  private readonly chat = new Map<number, ChatLimit>();
 
   /** A room, made: `lobby` as `createLobby` gave it, `maker` its first member. */
   constructor(
@@ -179,6 +185,40 @@ export class LobbyRoom {
   /** The connection of a member, if it is there. */
   connOf(member: number): RoomConn | undefined {
     return this.conns.get(member);
+  }
+
+  /** Whether `key` left this room less than `ms` ago (Quick Match does not put it back: §6.2). */
+  leftSince(key: string, now: number, ms: number): boolean {
+    const at = this.leftAt.get(key);
+    return at !== undefined && now - at < ms;
+  }
+
+  /** Whether the host removed `key` from this room. */
+  kicked(key: string): boolean {
+    return this.lobby.kicked.includes(key);
+  }
+
+  /** Whether `c` blocks a member of this room, or a member that is connected blocks `c` (by name). */
+  blockedWith(c: RoomConn): boolean {
+    const name = (c.who as Who).identity.name.toLowerCase();
+    if (this.lobby.members.some((m) => c.blocks.has(m.name.toLowerCase()))) return true;
+    for (const other of this.conns.values()) if (other.blocks.has(name)) return true;
+    return false;
+  }
+
+  /** Its host's account (null: a guest, or gone). */
+  hostUser(): User | null {
+    return this.users.get(this.lobby.host) ?? null;
+  }
+
+  /** A member says a quick chat line: everyone connected is told, but those who block it. False: too soon, or too many (§4.11). */
+  say(c: RoomConn, line: string, now: number): boolean {
+    let limit = this.chat.get(c.member);
+    if (!limit) this.chat.set(c.member, (limit = new ChatLimit()));
+    if (!limit.take(now)) return false;
+    const name = (c.who as Who).identity.name.toLowerCase();
+    for (const other of this.conns.values()) if (other === c || !other.blocks.has(name)) other.wire.send({ t: 'said', member: c.member, line });
+    return true;
   }
 
   /** Whether an identity is a member. */
@@ -487,6 +527,8 @@ export class LobbyRoom {
       this.host.log(`[kick] room ${this.code}: host ${this.lobby.host} removed member ${e.member} (${e.name})`);
     }
     this.host.left(this, e.key, c ?? null);
+    this.leftAt.set(e.key, now);
+    this.chat.delete(e.member);
     this.tokens.delete(e.member);
     this.users.delete(e.member);
     this.addresses.delete(e.member);
@@ -641,7 +683,8 @@ export class LobbyRoom {
         if (ranked && s.user && (why === 'leave' || why === 'gone') && out.rated[seat]?.why !== 'no-result') this.host.leftRanked(s.user.id, now);
         // (a guest who played to the end: its match is held for the account it may become, D65)
         const m = member === null ? undefined : this.lobby.members.find((q) => q.id === member);
-        if (m?.guest && !s.left) this.host.holdGuest(m.key, { species: s.species, scenario: this.run?.setup.scenario ?? '', won: s.place === 1, stats: s.stats, xp: this.host.results.worthOf(s) }, now);
+        const versus = this.host.results.versusOf(out.seats, seat);
+        if (m?.guest && !s.left) this.host.holdGuest(m.key, { species: s.species, scenario: this.run?.setup.scenario ?? '', won: s.place === 1, stats: s.stats, xp: this.host.results.worthOf(s, versus), ...(versus === 'human' ? {} : { computer: true }) }, now);
       });
     }
     // (what the match gave an account, experience and boons, shows in the lobby that comes next)
@@ -658,6 +701,7 @@ export class LobbyRoom {
     if (any) {
       for (const m of this.lobby.members) {
         const seat = this.seatMembers.indexOf(m.id);
+        const user = this.users.get(m.id);
         const own = this.held.get(seat) ?? { ...any, goals: [] };
         const said: Result2 = {
           ...own,
@@ -666,11 +710,13 @@ export class LobbyRoom {
             const rated = out?.rated[p.seat] ?? { on: false };
             const why = out?.quit.get(p.seat);
             // (a seat nobody has an account for: what its match would give one, D65)
-            const would = end && !end.user && !end.left && this.seatMembers[p.seat] !== null ? { would: { xp: this.host.results.worthOf(end) } } : {};
+            const would = end && !end.user && !end.left && this.seatMembers[p.seat] !== null && out ? { would: { xp: this.host.results.worthOf(end, this.host.results.versusOf(out.seats, p.seat)) } } : {};
             return { ...p, rated: rated.on, ...(rated.why ? { why: rated.why } : {}), ...(why ? { left: why } : {}), ...would };
           }),
           ended: out?.ended ?? 'over',
           next: this.lobby.rev,
+          // (against the computer alone: how much of the day's experience of that kind is had, O7)
+          ...(user && out && seat >= 0 && this.host.results.versusOf(out.seats, seat) !== 'human' ? { computer: this.host.results.computerXp(user.id, now) } : {}),
         };
         this.lastResults.set(m.id, said);
         this.conns.get(m.id)?.wire.send(said);

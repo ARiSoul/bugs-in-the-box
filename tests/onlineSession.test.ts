@@ -157,7 +157,7 @@ describe("the online side's connection", () => {
     expect(tab.getItem(`room:http://game.test:8787:${code}`)).toMatch(/.+/);
     expect(await ask(net, s.request({ t: 'lobby.options', options: { turnSeconds: 45 } }))).toEqual({ ok: true });
     expect(s.room?.state.options.turnSeconds).toBe(45);
-    expect(await ask(net, s.request({ t: 'say', line: 'hello' }))).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(await ask(net, s.request({ t: 'lobby.invite', user: 'Eva' }))).toMatchObject({ ok: false, code: 'unavailable' });
   });
 
   it('with no connection a request is refused at once; one that gets no answer has none after ten seconds', async () => {

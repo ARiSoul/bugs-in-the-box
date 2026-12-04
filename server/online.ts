@@ -2,7 +2,8 @@ import { randomBytes, randomInt } from 'node:crypto';
 import { BOONS, levelOf } from '../src/game/progress';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
-import { actionOf, createLobby, DEFAULT_CONFIG, type Identity, type LobbyConfig, type Refusal } from '../src/net/lobby';
+import { chatLine } from '../src/net/chat';
+import { actionOf, createLobby, mayRank, DEFAULT_CONFIG, type Identity, type LobbyConfig, type Refusal } from '../src/net/lobby';
 import { CODE_CHARS } from '../src/net/protocol';
 import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, TURN_SECONDS, WINDS, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
 import { SCENARIOS } from '../src/terrain/scenarios';
@@ -31,6 +32,10 @@ interface Conn extends RoomConn {
   readonly bucket: Bucket;
   readonly lobbyBucket: Bucket;
   closed: boolean;
+  /** It watches the list of rooms (the Play page is open): what it was last sent, and when. */
+  watching: boolean;
+  roomsKey: string;
+  roomsAt: number;
 }
 
 export interface OnlineOptions {
@@ -86,6 +91,8 @@ export class Online implements RoomHost {
   private readonly madeHour = new Window(LIMITS.createHour, 60 * MINUTE);
   private readonly joinFails = new Window(LIMITS.joinFails, MINUTE);
   private sweptAt = 0;
+  /** The list of rooms as made for those that watch it, in one turn of the clock (null: to be made). */
+  private rows: { list: RoomRow[]; waiting: number; key: string } | null = null;
 
   constructor(
     readonly store: Store,
@@ -132,7 +139,7 @@ export class Online implements RoomHost {
       wire.close();
       return false;
     }
-    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
+    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
     return true;
   }
 
@@ -194,7 +201,7 @@ export class Online implements RoomHost {
 
   private youOf(who: Who): You {
     const i = who.identity;
-    return { kind: who.user ? 'account' : 'guest', id: who.user?.id ?? 0, name: i.name, ...(i.look ? { look: i.look } : {}), ...(i.level === undefined ? {} : { level: i.level }), confirmed: i.confirmed };
+    return { kind: who.user ? 'account' : 'guest', id: who.user?.id ?? 0, name: i.name, ...(i.look ? { look: i.look } : {}), ...(i.level === undefined ? {} : { level: i.level }), confirmed: i.confirmed, ...(who.user && !this.results.played(who.user.id) ? { first: true } : {}) };
   }
 
   /**
@@ -222,7 +229,8 @@ export class Online implements RoomHost {
   private lobbyNow(): LobbyConfig {
     const c = this.config;
     const bugs = Math.max(1, Math.min(5, Math.round(c.get('rankedBugs'))));
-    return { ...this.lobbyConfig, ranked: { ...this.lobbyConfig.ranked, bugs, turnSeconds: nearest(TURN_SECONDS, c.get('rankedTurnSeconds')), wind: nearest(WINDS, c.get('rankedWind')), boxes: c.get('rankedBoxes') >= 0.5 } };
+    const quick = { bugs: Math.max(1, Math.min(5, Math.round(c.get('quickBugs')))), turnSeconds: nearest(TURN_SECONDS, c.get('quickTurnSeconds')), wind: nearest(WINDS, c.get('quickWind')), boxes: c.get('quickBoxes') >= 0.5, levels: c.get('quickLevels') >= 0.5 };
+    return { ...this.lobbyConfig, quick, ranked: { ...this.lobbyConfig.ranked, bugs, turnSeconds: nearest(TURN_SECONDS, c.get('rankedTurnSeconds')), wind: nearest(WINDS, c.get('rankedWind')), boxes: c.get('rankedBoxes') >= 0.5 } };
   }
 
   // ---- ranked: who left too often (§11.4) ----
@@ -385,12 +393,27 @@ export class Online implements RoomHost {
         return this.create(c, m, now);
       case 'room.join':
         return this.join(c, m, now);
-      // (not in this server yet: ranked and Quick Match, the pushed list, friends' invites, chat)
       case 'room.quick':
+        return this.quick(c, m, now);
       case 'rooms.watch':
+        c.watching = m.on;
+        c.roomsKey = '';
+        this.ok(c, m.n);
+        this.rows = null;
+        if (m.on) this.pushRooms(c, now);
+        this.rows = null;
+        return;
+      case 'blocks':
+        c.blocks = new Set(m.names.map((q) => q.toLowerCase()));
+        return this.ok(c, m.n);
+      case 'say':
+        if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
+        if (!chatLine(m.line)) return this.no(c, m.n, 'bad', 'no such line');
+        if (!c.room.say(c, m.line, now)) return this.no(c, m.n, 'chat-fast', 'one line each 2 s, 10 a minute');
+        return this.ok(c, m.n);
+      // (not in this server yet: friends' invites)
       case 'lobby.invite':
       case 'invite.seen':
-      case 'say':
         return this.no(c, m.n, UNAVAILABLE, 'not on this server yet');
       case 'here':
         if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
@@ -412,6 +435,51 @@ export class Online implements RoomHost {
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
     // (a ranked room: the preset and the map are the server's, D34 and D35)
     const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: m.ranked, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed(), ...(m.ranked ? { scenario: this.scenario() } : {}) }, this.lobbyNow());
+    if (!r.ok) return this.no(c, m.n, r.code, r.message, r.slot);
+    for (const k of keys) {
+      this.madeMinute.add(k, now);
+      this.madeHour.add(k, now);
+    }
+    const room = new LobbyRoom(this, r.lobby, c, now);
+    this.rooms.set(room.code, room);
+    this.ok(c, m.n);
+    c.wire.send({ t: 'room', ...room.entry(c) });
+  }
+
+  /**
+   * Quick Match (§6.2), in one step: the best room of that kind that waits (public, in its lobby, not locked, with an
+   * open seat, nobody in it blocked by or blocking this player, not one this player was removed from or left a moment
+   * ago): the fullest, then the oldest; ranked: the one whose host's rating is nearest. None: a public room made here,
+   * `auto`, with the Quick Match rules (ranked: the preset), this player its host. Either way it ends in a lobby.
+   */
+  private quick(c: Conn, m: ToServer2Of<'room.quick'>, now: number): void {
+    const who = c.who as Who;
+    if (c.room) return this.no(c, m.n, 'in-room', 'already in a room');
+    if (m.ranked && !mayRank(who.identity)) return this.no(c, m.n, 'room-ranked', 'ranked needs an account with a confirmed email');
+    const stop = m.ranked && who.user ? this.stopped(who.user.id, now) : null;
+    if (stop) return this.no(c, m.n, stop.code, stop.message);
+    const key = who.identity.key;
+    const leftMs = this.config.get('quickLeft') * MINUTE;
+    const mine = m.ranked && who.user ? this.results.current(who.user.id, 'all', now).rating : 0;
+    const found: { room: LobbyRoom; open: number; far: number }[] = [];
+    for (const room of this.rooms.values()) {
+      const row = room.row();
+      if (!row || row.ranked !== m.ranked || room.kicked(key) || room.leftSince(key, now, leftMs) || room.blockedWith(c)) continue;
+      const host = m.ranked ? room.hostUser() : null;
+      found.push({ room, open: row.players[1] - row.players[0], far: host ? Math.abs(this.results.current(host.id, 'all', now).rating - mine) : 0 });
+    }
+    found.sort((a, b) => (m.ranked ? a.far - b.far : 0) || a.open - b.open || a.room.madeAt - b.room.madeAt || (a.room.code < b.room.code ? -1 : 1));
+    for (const q of found) {
+      if (q.room.join(c, now) !== null) continue;
+      this.ok(c, m.n);
+      c.wire.send({ t: 'room', ...q.room.entry(c) });
+      return q.room.catchUp(c);
+    }
+    const keys = [`addr:${c.wire.address}`, key];
+    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
+    // (the map is the server's draw, D16)
+    const r = createLobby({ code: this.newCode(), visibility: 'public', ranked: m.ranked, auto: true }, who.identity, now, { seed: this.seed(), scenario: this.scenario() }, this.lobbyNow());
     if (!r.ok) return this.no(c, m.n, r.code, r.message, r.slot);
     for (const k of keys) {
       this.madeMinute.add(k, now);
@@ -467,6 +535,9 @@ export class Online implements RoomHost {
       }
     }
     for (const r of [...this.rooms.values()]) r.pulse(now);
+    this.rows = null;
+    for (const c of this.conns.values()) if (c.watching) this.pushRooms(c, now);
+    this.rows = null;
     if (now - this.sweptAt >= MINUTE) {
       this.sweptAt = now;
       this.madeMinute.sweep(now);
@@ -479,15 +550,64 @@ export class Online implements RoomHost {
 
   // ---- the list of rooms ----
 
-  /** The public rooms that wait for players in their lobby, the newest first (at most `max`). */
+  /** The public rooms that wait for players in their lobby: the fullest first, then the newest (at most `max`; §6.3). */
   listed(max = 50): RoomRow[] {
+    return this.waitingRows().slice(0, max);
+  }
+
+  private waitingRows(): RoomRow[] {
     const out: RoomRow[] = [];
-    for (const r of [...this.rooms.values()].reverse()) {
+    for (const r of this.rooms.values()) {
       const row = r.row();
       if (row) out.push(row);
-      if (out.length >= max) break;
     }
-    return out;
+    const open = (r: RoomRow): number => r.players[1] - r.players[0];
+    return out.sort((a, b) => open(a) - open(b) || b.since - a.since || (a.code < b.code ? -1 : 1));
+  }
+
+  /** How many connections are on the online side (they said who they are), and how many public rooms wait (D55). */
+  counts(): { online: number; waiting: number } {
+    let online = 0;
+    for (const c of this.conns.values()) if (c.who) online++;
+    return { online, waiting: this.waitingRows().length };
+  }
+
+  /**
+   * Whether a rated opponent is there for an account today (§3.4): someone else online who may play ranked and against
+   * whom a match would still be rated. Undefined: not an account that may play ranked, or nobody else of the kind is there.
+   */
+  private ratedFor(c: Conn, now: number): boolean | undefined {
+    const user = c.who?.user;
+    if (!user || !c.who || !mayRank(c.who.identity)) return undefined;
+    let any = false;
+    for (const other of this.conns.values()) {
+      const u = other.who?.user;
+      if (!u || u.id === user.id || !other.who || !mayRank(other.who.identity)) continue;
+      if (this.results.wouldRate(user.id, u.id, now)) return true;
+      any = true;
+    }
+    return any ? false : undefined;
+  }
+
+  /**
+   * The list of rooms, with how many are online and how many rooms wait, to a connection that watches it: only when it
+   * differs from what that connection was last sent, and at most once in a while (§6.3).
+   */
+  private pushRooms(c: Conn, now: number): void {
+    if (!c.who || now - c.roomsAt < LIMITS.roomsEveryMs) return;
+    if (!this.rows) {
+      const all = this.waitingRows();
+      const list = all.slice(0, 50);
+      this.rows = { list, waiting: all.length, key: JSON.stringify(list) };
+    }
+    let online = 0;
+    for (const q of this.conns.values()) if (q.who) online++;
+    const rated = this.ratedFor(c, now);
+    const key = `${online}|${this.rows.waiting}|${rated}|${this.rows.key}`;
+    if (key === c.roomsKey) return;
+    c.roomsKey = key;
+    c.roomsAt = now;
+    c.wire.send({ t: 'rooms', list: this.rows.list, online, waiting: this.rows.waiting, ...(rated === undefined ? {} : { rated }) });
   }
 
   private newCode(): string {

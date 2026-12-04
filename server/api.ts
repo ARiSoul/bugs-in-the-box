@@ -7,6 +7,7 @@ import type { RoomListed } from '../src/net/protocol';
 import type { RoomRow } from '../src/net/protocol2';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
+import { computerXp } from './results';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
 import type { MatchRecordRow, Store, User } from './store';
 
@@ -420,7 +421,7 @@ export class Api {
 
   /** A player's goals page: its goals, what it owns and shows, its boons, its level. */
   private goalsPage(user: number): Record<string, unknown> {
-    return { ...this.goals.page(user, this.clock()), ...this.goals.rewards(user, this.xpOf(user)), look: this.store.profile(user).look ?? {}, shown: this.goals.lookOf(user) };
+    return { ...this.goals.page(user, this.clock()), computer: computerXp(this.store, this.config, user, this.clock()), played: this.store.matchesOf(user, 1).length > 0, ...this.goals.rewards(user, this.xpOf(user)), look: this.store.profile(user).look ?? {}, shown: this.goals.lookOf(user) };
   }
 
   private signedIn(u: User): { token: string; user: ReturnType<typeof ownUser> } {

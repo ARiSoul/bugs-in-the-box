@@ -81,6 +81,8 @@ export const LIMITS = {
   createHour: 30,
   /** Joins that failed: a minute, per connection and per address; then refused for a minute (D46). */
   joinFails: 10,
+  /** The list of rooms is pushed to a connection that watches it at most once in this long (§6.3). */
+  roomsEveryMs: 2_000,
   /** A connection whose send buffer grows beyond this (bytes) is closed. */
   bufferMost: 1024 * 1024,
 } as const;
