@@ -1,18 +1,23 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomInt } from 'node:crypto';
 import { BOONS, levelOf } from '../src/game/progress';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
-import { actionOf, createLobby, DEFAULT_CONFIG, type Identity, type LobbyConfig } from '../src/net/lobby';
+import { actionOf, createLobby, DEFAULT_CONFIG, type Identity, type LobbyConfig, type Refusal } from '../src/net/lobby';
 import { CODE_CHARS } from '../src/net/protocol';
-import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
+import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, TURN_SECONDS, WINDS, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
+import { SCENARIOS } from '../src/terrain/scenarios';
 import { Config } from './config';
 import { playerLevel } from './goals';
 import { Bucket, LIMITS, Window } from './limits';
 import { LobbyRoom, type Entered, type RoomConn, type RoomHost, type Who, type Wire } from './lobbyRoom';
-import type { Results } from './results';
+import type { HeldMatch, Results } from './results';
 import type { Store, User } from './store';
 
 export type { Wire } from './lobbyRoom';
+
+const DAY = 24 * 3600 * 1000;
+/** The value of `list` nearest to `v` (a setting an admin typed, taken as one the game has). */
+const nearest = (list: readonly number[], v: number): number => list.reduce((best, x) => (Math.abs(x - v) < Math.abs(best - v) ? x : best), list[0]);
 
 /** A connection on protocol 2: who it is (once it said `hello`), the room it is in, and its own limits. */
 interface Conn extends RoomConn {
@@ -33,6 +38,10 @@ export interface OnlineOptions {
   readonly clock?: () => number;
   /** A seed for a map (the server's draw, D33). */
   readonly seed?: () => number;
+  /** A map for a ranked room (the server's draw, D35); `not`: another than this one. */
+  readonly scenario?: (not?: string) => string;
+  /** Any number, for who sits where in a ranked match (the server's draw, D37). */
+  readonly seats?: () => number;
   readonly log?: (line: string) => void;
   /** The lobby's own settings (the countdown, the rooms' defaults). */
   readonly lobby?: LobbyConfig;
@@ -41,7 +50,7 @@ export interface OnlineOptions {
 }
 
 const MINUTE = 60_000;
-/** The code a request is refused with when it asks for what this server does not do yet (ranked rooms, Quick Match, friends, chat). */
+/** The code a request is refused with when it asks for what this server does not do yet (Quick Match, friends, chat). */
 export const UNAVAILABLE = 'unavailable';
 /** How an identity's key is made: an account's by its id, a guest's by its own key. Never sent to anyone. */
 const accountKey = (user: number): string => `a:${user}`;
@@ -63,7 +72,13 @@ export class Online implements RoomHost {
   readonly config: Config;
   clock: () => number;
   seed: () => number;
+  scenario: (not?: string) => string;
+  seats: () => number;
   log: (line: string) => void;
+  /** When each account left a ranked match, in the last day (§11.4). In memory, as the rooms are. */
+  private readonly leaves = new Map<number, number[]>();
+  /** A guest's last match, held for the account it may become on that connection (D65): by the guest's key. */
+  private readonly heldGuests = new Map<string, { held: HeldMatch; until: number }>();
   private readonly lobbyConfig: LobbyConfig;
   private readonly taken: (code: string) => boolean;
   private nextConn = 1;
@@ -80,6 +95,13 @@ export class Online implements RoomHost {
     this.config = new Config(store);
     this.clock = options.clock ?? ((): number => Date.now());
     this.seed = options.seed ?? ((): number => randomBytes(4).readUInt32BE(0));
+    this.scenario =
+      options.scenario ??
+      ((not?: string): string => {
+        const from = SCENARIOS.filter((s) => s.id !== not);
+        return (from.length > 0 ? from : SCENARIOS)[randomInt((from.length > 0 ? from : SCENARIOS).length)].id;
+      });
+    this.seats = options.seats ?? ((): number => randomBytes(4).readUInt32BE(0));
     this.log = options.log ?? ((): void => {});
     this.lobbyConfig = options.lobby ?? DEFAULT_CONFIG;
     this.taken = options.taken ?? ((): boolean => false);
@@ -193,7 +215,61 @@ export class Online implements RoomHost {
   }
 
   private welcome(c: Conn, now: number, room?: Entered): void {
-    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs }, ...(room ? { room } : {}) });
+    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs, sameOpponentDaily: this.config.get('sameOpponentDaily'), rankedWaitMs: this.config.get('rankedWait') * 1000 }, ...(room ? { room } : {}) });
+  }
+
+  /** The lobby's settings as a room is made with them: the ranked preset is the server's settings' (D34). */
+  private lobbyNow(): LobbyConfig {
+    const c = this.config;
+    const bugs = Math.max(1, Math.min(5, Math.round(c.get('rankedBugs'))));
+    return { ...this.lobbyConfig, ranked: { ...this.lobbyConfig.ranked, bugs, turnSeconds: nearest(TURN_SECONDS, c.get('rankedTurnSeconds')), wind: nearest(WINDS, c.get('rankedWind')), boxes: c.get('rankedBoxes') >= 0.5 } };
+  }
+
+  // ---- ranked: who left too often (§11.4) ----
+
+  private leavesToday(user: number, now: number): number[] {
+    const day = Math.floor(now / DAY);
+    const list = (this.leaves.get(user) ?? []).filter((t) => Math.floor(t / DAY) === day);
+    if (list.length > 0) this.leaves.set(user, list);
+    else this.leaves.delete(user);
+    return list;
+  }
+
+  leftRanked(user: number, now: number): void {
+    this.leaves.set(user, [...this.leavesToday(user, now), now]);
+    this.log(`[leave] account ${user} left a ranked match (${this.leavesToday(user, now).length} today)`);
+  }
+
+  /** Why an account plays no ranked now (null: it may): so many ranked matches left this UTC day, the last one less than the stop ago. */
+  stopped(user: number, now: number): Refusal | null {
+    const most = this.config.get('rankedLeaves');
+    const list = this.leavesToday(user, now);
+    if (most <= 0 || list.length < most || now - list[list.length - 1] >= this.config.get('rankedLeaveStop') * MINUTE) return null;
+    return { ok: false, code: 'ranked-leaves', message: `${list.length} ranked matches left today: no ranked for a while` };
+  }
+
+  // ---- a guest's held match (D65) ----
+
+  holdGuest(key: string, held: HeldMatch, now: number): void {
+    const ms = this.config.get('guestHold') * MINUTE;
+    if (ms > 0) this.heldGuests.set(key, { held, until: now + ms });
+  }
+
+  /**
+   * A connection that was a guest is an account now: the match held for that guest is counted for the account, now
+   * (its experience, and whatever of the account's open goals it moves), once, and the account is told.
+   */
+  private claim(c: Conn, was: Who | null, now: number): void {
+    const who = c.who;
+    if (!was || was.user || !who?.user) return;
+    const kept = this.heldGuests.get(was.identity.key);
+    this.heldGuests.delete(was.identity.key);
+    if (!kept || now >= kept.until) return;
+    const got = this.results.claim(who.user, kept.held, now);
+    this.log(`[claim] account ${who.user.id} takes a guest's match: ${got.xp} xp, ${got.goals.length} goals moved`);
+    c.wire.send({ t: 'claimed', xp: got.xp, goals: got.goals });
+    // (who it is, with what the match gave: its levels)
+    c.who = this.whoOf(who.user);
   }
 
   /** A connection is `who` from now: the older connection of that identity is replaced, and its room is this one's. */
@@ -247,7 +323,9 @@ export class Online implements RoomHost {
       const why = c.room.identify(c.member, who, now);
       if (why) return this.no(c, m.n, why.code, why.message);
     }
+    const was = c.who;
     this.become(c, who, now);
+    this.claim(c, was, now);
     const entered = !c.room && theirs && theirs.join(c, now) === null ? theirs : undefined;
     this.ok(c, m.n);
     this.welcome(c, now, entered?.entry(c));
@@ -316,7 +394,7 @@ export class Online implements RoomHost {
         return this.no(c, m.n, UNAVAILABLE, 'not on this server yet');
       case 'here':
         if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
-        c.room.heard(now);
+        c.room.here_(c, now);
         return this.ok(c, m.n);
       default:
         return this.lobby(c, m, now);
@@ -326,11 +404,14 @@ export class Online implements RoomHost {
   private create(c: Conn, m: ToServer2Of<'room.create'>, now: number): void {
     const who = c.who as Who;
     if (c.room) return this.no(c, m.n, 'in-room', 'already in a room');
-    if (m.ranked) return this.no(c, m.n, UNAVAILABLE, 'ranked rooms are not on this server yet');
+    // (one who left too many ranked matches today makes no ranked room for a while: §11.4)
+    const stop = m.ranked && who.user ? this.stopped(who.user.id, now) : null;
+    if (stop) return this.no(c, m.n, stop.code, stop.message);
     const keys = [`addr:${c.wire.address}`, who.identity.key];
     if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
-    const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: false, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed() }, this.lobbyConfig);
+    // (a ranked room: the preset and the map are the server's, D34 and D35)
+    const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: m.ranked, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed(), ...(m.ranked ? { scenario: this.scenario() } : {}) }, this.lobbyNow());
     if (!r.ok) return this.no(c, m.n, r.code, r.message, r.slot);
     for (const k of keys) {
       this.madeMinute.add(k, now);
@@ -366,7 +447,6 @@ export class Online implements RoomHost {
     const a = actionOf(m);
     if (!a) return this.no(c, m.n, 'bad', 'not understood');
     if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
-    if (a.t === 'ranked' && a.on) return this.no(c, m.n, UNAVAILABLE, 'ranked rooms are not on this server yet');
     if (a.t === 'start' && this.matches >= this.config.get('matches')) return this.no(c, m.n, 'full', 'the server is full: try in a moment');
     // (the answer first, then the room as it is now)
     const why = c.room.act(c, a, now, () => this.ok(c, m.n));
@@ -392,6 +472,8 @@ export class Online implements RoomHost {
       this.madeMinute.sweep(now);
       this.madeHour.sweep(now);
       this.joinFails.sweep(now);
+      for (const [key, kept] of this.heldGuests) if (now >= kept.until) this.heldGuests.delete(key);
+      for (const user of [...this.leaves.keys()]) this.leavesToday(user, now);
     }
   }
 

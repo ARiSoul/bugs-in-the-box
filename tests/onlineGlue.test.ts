@@ -254,6 +254,40 @@ describe('an online match, as a seat has it', () => {
     expect(o.standIn).toEqual([false, false, false, true]);
   });
 
+  it('a ranked match that waits for a player says for whom and how long; ended by a leave, it steps no more (D64)', () => {
+    const wire = new Wire();
+    const o = new OnlineMatch('K7QF', 0, wire, SETUP, { inputs: [], known: 0 }, { here: [true, true], names: ['Ana', 'Rui'] }, () => 0, () => 100_000);
+    o.attach(setUp(SETUP).match);
+    // (the other lost the connection: said in steps of 5 s, as the server's clock has it)
+    o.seen({ here: [true, false], names: ['Ana', 'Rui'] });
+    wire.say({ t: 'waiting', seat: 1, until: 157_000 });
+    expect(o.waiting).toEqual([null, 60]);
+    expect(o.status(null, HASH)).toEqual({ text: 'Room K7QF · Ana vs Rui · Rui lost the connection: the match waits for them, up to 60 s', warn: true });
+    // (there, and silent)
+    o.seen({ here: [true, true], names: ['Ana', 'Rui'] });
+    wire.say({ t: 'waiting', seat: 1, until: 112_000 });
+    expect(o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · Rui is not playing: the match waits for them, up to 15 s');
+    // (this side itself)
+    wire.say({ t: 'waiting', seat: 1, until: null });
+    wire.say({ t: 'waiting', seat: 0, until: 130_000 });
+    expect(o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · the match waits for you, up to 30 s: play, or it ends as your leave');
+    wire.say({ t: 'waiting', seat: 0, until: null });
+    expect(o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · your turn');
+    // (a seat the match does not have is not taken)
+    wire.say({ t: 'waiting', seat: 7, until: 130_000 });
+    expect(o.waiting).toEqual([null, null]);
+    // ---- the server ends it by the other's leave: the game here is not over, and nothing more is stepped or sent
+    expect(o.step(NO_INPUT)).toBe(true);
+    wire.say({ t: 'waiting', seat: 1, until: 130_000 });
+    wire.say({ t: 'result', id: 1, ranked: true, ended: 'left', next: 0, players: [{ seat: 0, place: 1, xp: 0, rated: true, ratings: {} }, { seat: 1, place: 2, xp: 0, rated: true, left: 'gone', ratings: {} }] });
+    expect([o.left, o.waiting]).toEqual([true, [null, null]]);
+    expect(o.step(NO_INPUT)).toBe(false);
+    const sent = wire.sent.length;
+    o.flush();
+    o.hold('paused', 10);
+    expect(wire.sent.length).toBe(sent);
+  });
+
   it('passes on a goal of its own', () => {
     const a = seat(0);
     const said: string[] = [];
@@ -301,6 +335,25 @@ describe("the server's result, in words", () => {
     expect(resultText(result({}), 0)).toBe('Won · rating 1500 → 1512 (+12)');
     expect(resultText(result({}), 1)).toBe('Place 2 of 2 · rating 1500 → 1488 (-12)');
     expect(resultText(result({}), 2)).toBeNull();
+  });
+
+  it('a match ended by a leave: who left, who wins, and what was not rated and why (D36, D38, D64)', () => {
+    const left = (how: 'leave' | 'gone' | 'desync', more: Partial<Result['players'][number]> = {}): Result =>
+      result({ ended: 'left', players: [{ seat: 0, place: 1, xp: 0, rated: true, ratings: { all: { before: 1500, after: 1512 } }, ...more }, { seat: 1, place: 2, xp: 0, rated: true, left: how, ratings: { all: { before: 1500, after: 1488 } } }] });
+    expect(resultText(left('leave'), 0, ['Ana', 'Rui'])).toBe('Rui left the match: you win · rating 1500 → 1512 (+12)');
+    expect(resultText(left('gone'), 0)).toBe('The other player left the match: you win · rating 1500 → 1512 (+12)');
+    expect(resultText(left('leave'), 1)).toBe('You left the match: it is a loss · rating 1500 → 1488 (-12)');
+    expect(resultText(left('gone'), 1)).toBe('You were away too long: the match ended as a loss · rating 1500 → 1488 (-12)');
+    expect(resultText(left('desync'), 1)).toMatch(/^Your game went out of step twice\. The match was ended as a loss for you\..*a fault of ours\. · rating 1500 → 1488/);
+    // (left too early: the stayer's rating stays, and that is said)
+    expect(resultText(left('leave', { rated: false, why: 'early-leave', ratings: { all: { before: 1500, after: 1500 } } }), 0, ['Ana', 'Rui'])).toBe('Rui left the match: you win · rating 1500 · your rating stays: the match was left too early to count');
+    // (the day's games against this player are played; nobody was there at the end)
+    expect(resultText(result({ players: [{ seat: 0, place: 1, xp: 0, rated: false, why: 'daily-cap', ratings: { all: { before: 1500, after: 1500 } } }] }), 0)).toBe("Won · rating 1500 · not rated: today's rated games against this player are played");
+    expect(resultText(result({ ended: 'left', players: [{ seat: 0, place: 2, xp: 0, rated: false, why: 'no-result', left: 'gone', ratings: {} }, { seat: 1, place: 2, xp: 0, rated: false, why: 'no-result', left: 'gone', ratings: {} }] }), 0)).toBe('You were away too long: the match ended as a loss · no result: not rated');
+  });
+
+  it('a guest is told what the match is worth, and how it becomes theirs (D65)', () => {
+    expect(resultText(result({ ranked: false, players: [{ seat: 0, place: 1, xp: 0, rated: false, would: { xp: 140 }, ratings: {} }] }), 0)).toBe('Won · not ranked\nThis match is worth 140 experience. Create an account, or sign in, and it is yours, with any goals it moves.');
   });
 
   it('says the goals it moved, the ones done first', () => {

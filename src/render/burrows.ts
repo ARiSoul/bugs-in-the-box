@@ -278,6 +278,20 @@ export class BurrowViews {
     this.gone = 0;
   }
 
+  /** A tunnel as one is drawn, for the map's warm-up to compile (never in the world). */
+  private sample: THREE.Mesh | null = null;
+
+  /** What the map's warm-up compiles: the earth under a bug under the ground, and a tunnel (each is made as it is dug). */
+  warmables(): THREE.Object3D[] {
+    if (!this.sample) {
+      const g = new THREE.TubeGeometry(new THREE.LineCurve3(new THREE.Vector3(), new THREE.Vector3(1, 0, 0)), 1, 0.5, 3, false);
+      g.setAttribute('color', new THREE.BufferAttribute(new Float32Array(g.getAttribute('position').count * 3), 3));
+      this.sample = new THREE.Mesh(g, this.tunnelMaterial);
+      this.sample.frustumCulled = false;
+    }
+    return [this.earth, this.sample];
+  }
+
   private dropTunnel(): void {
     if (!this.tunnel) return;
     this.scene.remove(this.tunnel);

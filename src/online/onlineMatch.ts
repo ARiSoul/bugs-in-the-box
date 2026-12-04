@@ -75,6 +75,10 @@ export class OnlineMatch {
   held: { why: HoldWhy; until: number } | null = null;
   /** The seats the server plays (their players gone, or holding too long). */
   readonly standIn: boolean[];
+  /** A ranked match waits for a seat's player, gone or silent: for how many seconds at most, as it was told (null: it does not). */
+  readonly waiting: (number | null)[];
+  /** The server ended the match by a leave (D64): the game is not over, and nothing more of it is stepped or sent. */
+  left = false;
   /** This seat lost its place or its seat (told once; nothing more is taken after it). */
   onLost: ((why: Lost) => void) | null = null;
   /** A goal of this player's the match has just finished. */
@@ -103,11 +107,14 @@ export class OnlineMatch {
     who: { here: readonly boolean[]; names: readonly string[] } = { here: [], names: [] },
     /** This side's clock (ms). */
     private readonly now: () => number = () => performance.now(),
+    /** The server's clock, as this side knows it (ms). */
+    private readonly serverNow: () => number = () => Date.now(),
   ) {
     this.start = start;
     this.here = who.here;
     this.names = who.names;
     this.standIn = setup.teams.map(() => false);
+    this.waiting = setup.teams.map(() => null);
     this.off = client.on((m) => this.take(m));
   }
 
@@ -148,6 +155,17 @@ export class OnlineMatch {
       // (the server plays this side's own seat: it was taken for gone; it comes back, and plays on from where the server is)
       if (m.on && m.seat === this.seat) this.lose('seat');
     }
+    // (a ranked match waits for a player, or no longer: how long at most, to the nearest five seconds above)
+    else if (m.t === 'waiting') {
+      if (m.seat >= 0 && m.seat < this.waiting.length) this.waiting[m.seat] = m.until === null ? null : Math.max(5, Math.ceil((m.until - this.serverNow()) / 5000) * 5);
+    } else if (m.t === 'result') {
+      // (ended by a leave: the server's word is the end, whatever the game on this side says)
+      if (m.ended === 'left') {
+        this.left = true;
+        this.ended = true;
+        this.waiting.fill(null);
+      }
+    }
     // (a goal of this player's the match has just finished: said at once)
     else if (m.t === 'goal') this.onGoal?.(m.goal);
     else if (m.t === 'refused') console.warn(`the room refused: ${m.why}`);
@@ -177,7 +195,7 @@ export class OnlineMatch {
   /** Step one tick, with `input` if it is this seat's own. False: another's, and its input has not come. */
   step(input: Readonly<MatchInput>): boolean {
     const l = this.lock;
-    return l !== null && l.step(l.own ? input : NO_INPUT);
+    return l !== null && !this.left && l.step(l.own ? input : NO_INPUT);
   }
 
   /** Well behind the seat that plays: the page catches up, a little faster than the clock. */
@@ -224,17 +242,51 @@ export class OnlineMatch {
     const away = !l.own && this.here[other] === false;
     const turn = l.own ? `your turn${mine}` : this.standIn[other] ? (this.names[other] === 'Computer' ? "the computer's turn" : `${them} is away: the computer plays for them`) : away ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
     const off = this.desync >= 0 ? ` · out of step since tick ${this.desync}` : tuning !== this.setup.tuning.hash ? ' · another version of the game' : '';
-    return { text: `Room ${this.code} · ${this.setup.teams.map((_, i) => this.names[i] || SIDES[i].name).join(' vs ')} · ${turn}${off}`, warn: off !== '' || away };
+    const teams = this.setup.teams.map((_, i) => this.names[i] || SIDES[i].name).join(' vs ');
+    // (a ranked match waits for someone, D64: that is the line)
+    const waited = this.waiting.findIndex((w) => w !== null);
+    if (waited >= 0) {
+      const who = this.names[waited] || `the ${SIDES[waited]?.name ?? 'other'} player`;
+      const s = this.waiting[waited];
+      const line = waited === this.seat ? `the match waits for you, up to ${s} s: play, or it ends as your leave` : this.here[waited] === false ? `${who} lost the connection: the match waits for them, up to ${s} s` : `${who} is not playing: the match waits for them, up to ${s} s`;
+      return { text: `Room ${this.code} · ${teams} · ${line}${off}`, warn: true };
+    }
+    return { text: `Room ${this.code} · ${teams} · ${turn}${off}`, warn: off !== '' || away };
   }
 }
 
+/** Why a ranked match was not rated for a player, in words. */
+const UNRATED: Readonly<Record<string, string>> = {
+  'daily-cap': "not rated: today's rated games against this player are played",
+  'early-leave': 'your rating stays: the match was left too early to count',
+  'no-result': 'no result: not rated',
+};
+
 /** What the server's result says to `seat`, for the end screen (null: it has nothing for that seat). */
-export function resultText(m: Pick<Result, 'players' | 'ranked' | 'goals'>, seat: number): string | null {
+export function resultText(m: Pick<Result, 'players' | 'ranked' | 'goals'> & { readonly ended?: Result['ended'] }, seat: number, names: readonly string[] = []): string | null {
   const p = m.players.find((q) => q.seat === seat);
   if (!p) return null;
   const r = p.ratings.all;
   const sign = (n: number): string => (n >= 0 ? `+${n}` : String(n));
-  let text = `${p.place === 1 ? 'Won' : `Place ${p.place} of ${m.players.length}`}${m.ranked && r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : m.ranked ? '' : ' · not ranked'}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
+  // (how it ended: by the game, or by a leave, D64; one's own leave, the other's, a game out of step twice, D36)
+  const quit = m.players.find((q) => q.left !== undefined && q.seat !== seat);
+  const head =
+    p.left === 'desync'
+      ? 'Your game went out of step twice. The match was ended as a loss for you. If you did not change the game, please report this: it is a fault of ours.'
+      : p.left === 'leave'
+        ? 'You left the match: it is a loss'
+        : p.left === 'gone'
+          ? 'You were away too long: the match ended as a loss'
+          : m.ended === 'left' && quit && p.place === 1
+            ? `${names[quit.seat] || 'The other player'} left the match: you win`
+            : p.place === 1
+              ? 'Won'
+              : `Place ${p.place} of ${m.players.length}`;
+  const why = p.why ? (UNRATED[p.why] ?? 'not rated') : 'not rated';
+  const rating = !m.ranked ? ' · not ranked' : p.rated === false && r ? ` · rating ${r.after} · ${why}` : r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : p.rated === false && p.why ? ` · ${why}` : '';
+  let text = `${head}${rating}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
+  // (a guest is told the truth: what the match is worth, and how it becomes theirs, D65)
+  if (p.would && p.would.xp > 0) text += `\nThis match is worth ${p.would.xp} experience. Create an account, or sign in, and it is yours, with any goals it moves.`;
   // (and the goals it moved: the ones done first, with what they gave)
   const goals = [...(m.goals ?? [])].sort((a, b) => Number(b.done) - Number(a.done));
   if (goals.length > 0) text += `\nGoals: ${goals.map((q) => (q.done ? `✓ ${q.text}${q.reward ? ` (${q.reward.text})` : ''}` : `${q.text} ${q.value}/${q.need}`)).join(' · ')}`;

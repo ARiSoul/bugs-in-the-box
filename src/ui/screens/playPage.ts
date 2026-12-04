@@ -46,7 +46,7 @@ const ASK_EVERY = 5000;
 /**
  * The hub's Play page (online plan, §3.4, as P2a has it): make a room (who may join, then into its lobby), a solo
  * room against the computer, join by code, the list of rooms that wait for players, and today's goals. In a room, the
- * room's card stands in the place of all that. Ranked and Quick Match are not offered here yet.
+ * room's card stands in the place of all that. A ranked room says so in its row. Quick Match is not offered here yet.
  */
 export class PlayPage {
   readonly root = el('div', 'hub-part play-page');
@@ -75,7 +75,7 @@ export class PlayPage {
     this.note.setAttribute('role', 'alert');
     const tiles = el('div', 'play-tiles');
     this.makeTile = tile('Make a Room', 'say who may join; the map, the teams and the rules are chosen in the room', 'play-tile', () => this.making(true));
-    this.soloTile = tile('Solo against the computer', 'played on the server: counts for goals and experience, not for rankings', 'play-tile', () => this.enter(hooks.create('private', true)));
+    this.soloTile = tile('Solo against the computer', 'played on the server: counts for goals and experience, not for rankings', 'play-tile', () => this.enter(hooks.create('private', true, false)));
     tiles.append(this.makeTile, this.soloTile);
     // ---- join by code: always there
     const join = el('form', 'play-join');
@@ -208,11 +208,13 @@ export class PlayPage {
       const [top, sub] = roomLines(r, this.hooks.mapName(r.scenario));
       const row = el('div', 'play-room');
       const text = el('div');
-      text.append(el('b', '', top), el('small', '', sub));
+      const head = el('b', '', top);
+      if (r.ranked) head.append(el('i', '', 'Ranked'));
+      text.append(head, el('small', '', sub));
       row.append(text);
       if (!mine) {
         const join = button('Join', 'hub-small', () => this.enter(this.hooks.join(r.code)));
-        join.setAttribute('aria-label', `Join ${r.host.name || 'a player'}'s room`);
+        join.setAttribute('aria-label', `Join ${r.host.name || 'a player'}'s ${r.ranked ? 'ranked ' : ''}room`);
         row.append(join);
       }
       this.list.append(row);

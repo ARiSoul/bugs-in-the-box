@@ -218,6 +218,7 @@ export type LobbyCode =
   | 'ranked-members'
   | 'ranked-computers'
   | 'ranked-teams'
+  | 'ranked-leaves'
   | 'not-alone'
   | 'not-auto';
 

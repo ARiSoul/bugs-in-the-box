@@ -14,7 +14,7 @@ import { PlayPage, type PlayHooks } from './playPage';
 /** The hub's pages (`room`: the lobby of the room the player is in). */
 export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account';
 
-export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn'>, LobbyHooks {
+export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount'>, LobbyHooks {
   /** The guest's name kept in the client's data ('': none). */
   guestName(): string;
   setGuest(name: string): void;
@@ -52,6 +52,9 @@ export class Hub {
   private readonly roomBar = el('div', 'hub-bar');
   private readonly toasts = el('div', 'hub-toasts');
   private readonly block = el('div', 'hub-block');
+  /** The server asks whether the player is still there (the person-timers, O13): a small pane, till it is answered or moot. */
+  private readonly askBox = el('div', 'hub-ask');
+  private asking: 'host' | 'ready' | '' = '';
   private readonly play: PlayPage;
   private readonly lobby: LobbyPage;
   private readonly goalsPage: GoalsPage;
@@ -89,6 +92,8 @@ export class Hub {
       guest: () => !this.signedIn,
       room: () => (this.session.room ? { code: this.session.room.state.code, line: roomLine(this.session.room.state) } : null),
       onReturn: () => this.go('room'),
+      mayRank: () => this.session.you?.confirmed ?? false,
+      onAccount: () => this.go('account'),
     });
     this.lobby = new LobbyPage(session, hooks);
     this.goalsPage = new GoalsPage(client);
@@ -119,7 +124,10 @@ export class Hub {
     this.toasts.setAttribute('role', 'status');
     this.block.hidden = true;
     this.block.setAttribute('role', 'alertdialog');
-    this.root.append(top, main, this.toasts, this.block);
+    this.askBox.hidden = true;
+    this.askBox.setAttribute('role', 'alertdialog');
+    this.askBox.setAttribute('aria-label', 'Still there?');
+    this.root.append(top, main, this.toasts, this.askBox, this.block);
     this.root.hidden = true;
     document.body.append(this.root);
     window.addEventListener('keydown', (e) => {
@@ -170,6 +178,36 @@ export class Hub {
     window.setTimeout(() => t.remove(), 9000);
   }
 
+  /**
+   * The server asks whether the player is still there (O13): the host, with everyone else ready and no Start; a player
+   * of a full ranked room who is not ready. One button answers; the pane goes when what it asked about is no more.
+   */
+  away(ask: 'host' | 'ready'): void {
+    this.asking = ask;
+    const here = button('I am here', 'hub-go', () => {
+      void this.session.request({ t: 'here' });
+      this.awayOff();
+    });
+    this.askBox.replaceChildren(
+      el('h3', '', 'Still there?'),
+      el('p', '', ask === 'host' ? 'Everyone is ready. Start the match, or the host role passes on.' : 'The room is full and waits for you. Press Ready, or your seat goes to someone else.'),
+      here,
+    );
+    this.askBox.hidden = false;
+    if (this.open) here.focus({ preventScroll: true });
+  }
+
+  private awayOff(): void {
+    this.asking = '';
+    this.askBox.hidden = true;
+  }
+
+  /** A guest's held match now counts for the account that signed in (D65): said, and the goals asked for anew. */
+  claimed(xp: number): void {
+    this.notice(`${failText('claimed')}${xp > 0 ? ` +${xp} experience.` : ''}`);
+    if (this.open) this.askGoals();
+  }
+
   /** Who is signed in is known anew (the account pane signed in or out, or asked the server). */
   told(me: Me | null): void {
     const was = this.me?.user.id ?? null;
@@ -188,6 +226,12 @@ export class Hub {
     const [wasLink, wasRoom] = [this.wasLink, this.wasRoom];
     this.wasLink = link;
     this.wasRoom = room;
+    // (what the server asked about is no more: out of the room, the match started, the host role passed, Ready pressed)
+    if (this.asking) {
+      const r = this.session.room;
+      const mine = r?.state.slots.find((q) => q.state === 'player' && q.member === r.me);
+      if (!r || link !== 'on' || r.state.state !== 'lobby' || (this.asking === 'host' ? r.state.host !== r.me : !mine || mine.ready)) this.awayOff();
+    }
     if (!this.open) return;
     if (link !== wasLink) {
       this.blockFor(link === 'stopped' ? (this.session.stop ?? '') : '');
@@ -422,6 +466,8 @@ export class Hub {
 
   private ended(): void {
     const box = el('div', 'hub-block-box');
+    // (in a ranked room, a guest has no place: going on as one leaves it, and that is said first)
+    const ranked = this.session.room?.state.ranked ?? false;
     const close = (): void => {
       this.blockFor('');
       this.draw();
@@ -432,6 +478,7 @@ export class Hub {
     });
     const guest = button('Continue as a guest (no experience, no goals, no rankings)', 'hub-small', () => {
       // (a guest's name is the kept one, or asked for once: never the account's)
+      if (ranked) this.hooks.onLeave();
       if (this.hooks.guestName()) {
         close();
         // (the connection goes on as that guest)
@@ -442,7 +489,7 @@ export class Hub {
     });
     const row = el('div', 'hub-block-row');
     row.append(again, guest);
-    box.append(el('h3', '', failText('session')), el('p', 'settings-note', 'Your session ended: it expired, or the account signed out somewhere else.'), row);
+    box.append(el('h3', '', failText('session')), el('p', 'settings-note', `Your session ended: it expired, or the account signed out somewhere else.${ranked ? ' A ranked room needs your account: as a guest, you leave it.' : ''}`), row);
     this.block.replaceChildren(box);
     this.block.hidden = false;
     again.focus({ preventScroll: true });

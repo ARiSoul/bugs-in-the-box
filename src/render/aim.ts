@@ -123,7 +123,8 @@ export class AimView {
 
   /** What the map's warm-up compiles: the guide, hidden until the player aims. */
   warmables(): THREE.Object3D[] {
-    return [this.shade, this.stem, this.ghost, this.halo, this.arc, this.head];
+    // (and what a Burrow's aim shows: the dots of its way, the rings at its ends, the cross where it cannot dig)
+    return [this.shade, this.stem, this.ghost, this.halo, this.arc, this.head, this.marker, this.dots, this.ring, this.start, this.cross];
   }
 
   /**

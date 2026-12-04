@@ -3,7 +3,11 @@ import { button, el } from './dom';
 
 export interface MakeRoomHooks {
   /** Make the room and enter its lobby; what it resolves with says why not ('': it is made). */
-  create(visibility: Visibility, solo: boolean): Promise<string>;
+  create(visibility: Visibility, solo: boolean, ranked: boolean): Promise<string>;
+  /** Whether this player may make a ranked room: an account with a confirmed email (D39). */
+  mayRank(): boolean;
+  /** To the Account page (where an account is made, and its email confirmed). */
+  onAccount(): void;
   onPick(strong: boolean): void;
   onClose(): void;
 }
@@ -14,17 +18,25 @@ const WAYS: readonly (readonly [Visibility, string, string])[] = [
   ['private', 'Private', 'only who has its code or its link'],
 ];
 
+/** What each kind of match is, in a line; why Ranked cannot be chosen. */
+export const CASUAL_ABOUT = "the host's map, teams and rules; experience and goals, no rating";
+export const RANKED_ABOUT = "two players, rated; the server's rules and map; each team hidden from the other until the match starts";
+export const RANKED_NEEDS = 'Ranked needs an account with a confirmed email.';
+
 /**
- * Make a Room (online plan, §3.4): a small pane with only what must be right before the room exists, who may join.
- * Then Create, into the lobby with the default options: the map, the teams and the rules are chosen there, by the
- * host, and each player picks its own team. (Ranked is the pane's second control; it comes with ranked rooms.)
+ * Make a Room (online plan, §3.4): a small pane with only what must be right before the room exists, who may join
+ * and whether it is casual or ranked. Then Create, into the lobby with the default options: the map, the teams and the
+ * rules are chosen there, by the host (in a ranked room they are the server's), and each player picks its own team.
+ * Ranked is off, with the reason and the way to the Account page, for a guest or an account whose email is not confirmed.
  */
 export class MakeRoomPane {
   readonly root = el('div', 'make-room');
   private readonly joinBox = el('div', 'make-join');
+  private readonly kindBox = el('div', 'make-join make-kind');
   private readonly note = el('p', 'hub-note');
   private readonly go: HTMLButtonElement;
   private visibility: Visibility = 'public';
+  private ranked = false;
   private busy = false;
 
   constructor(private readonly hooks: MakeRoomHooks) {
@@ -38,13 +50,16 @@ export class MakeRoomPane {
     this.joinBox.setAttribute('role', 'group');
     this.joinBox.setAttribute('aria-label', 'Who may join');
     const foot = el('div', 'make-foot');
-    foot.append(this.joinBox, this.note, this.go);
-    this.root.append(head, el('p', 'settings-note', 'Say who may join, then Create. The map, the teams and the rules are chosen in the room; each player picks its own team.'), foot);
+    this.kindBox.setAttribute('role', 'group');
+    this.kindBox.setAttribute('aria-label', 'Casual or ranked');
+    foot.append(this.joinBox, this.kindBox, this.note, this.go);
+    this.root.append(head, el('p', 'settings-note', 'Say who may join and what the match counts for, then Create. The map, the teams and the rules are chosen in the room; each player picks its own team.'), foot);
   }
 
   /** Open it anew. */
   open(): void {
     this.visibility = 'public';
+    this.ranked = false;
     this.busy = false;
     this.say('');
     this.refresh();
@@ -64,6 +79,26 @@ export class MakeRoomPane {
       this.joinBox.append(b);
     }
     this.joinBox.append(el('small', '', WAYS.find((w) => w[0] === this.visibility)?.[2] ?? ''));
+    // ---- casual or ranked
+    const may = this.hooks.mayRank();
+    if (!may) this.ranked = false;
+    this.kindBox.replaceChildren(el('em', '', 'Match'));
+    for (const [on, name] of [[false, 'Casual'], [true, 'Ranked']] as const) {
+      const b = button(name, this.ranked === on ? 'on' : '', () => {
+        this.ranked = on;
+        this.hooks.onPick(false);
+        this.refresh();
+      });
+      b.disabled = on && !may;
+      b.setAttribute('aria-pressed', String(this.ranked === on));
+      this.kindBox.append(b);
+    }
+    this.kindBox.append(el('small', '', this.ranked ? RANKED_ABOUT : CASUAL_ABOUT));
+    if (!may) {
+      const why = el('p', 'make-why');
+      why.append(el('span', '', RANKED_NEEDS), button('Account', 'hub-small', () => this.hooks.onAccount()));
+      this.kindBox.append(why);
+    }
     this.go.disabled = this.busy;
   }
 
@@ -72,7 +107,7 @@ export class MakeRoomPane {
     this.busy = true;
     this.go.disabled = true;
     this.say('Making the room…');
-    void this.hooks.create(this.visibility, false).then((why) => {
+    void this.hooks.create(this.visibility, false, this.ranked).then((why) => {
       this.busy = false;
       this.go.disabled = false;
       this.say(why, why !== '');

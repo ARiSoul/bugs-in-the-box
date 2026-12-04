@@ -320,8 +320,10 @@ describe('online: the lobby', () => {
     // (what only a member may)
     for (const m of [{ t: 'lobby.ready', on: true }, { t: 'room.leave' }, { t: 'here' }, { t: 'lobby.back' }, { t: 'lobby.pick', species: 'ant' }] as const) expect(c.ask(m), m.t).toBe('not-member');
     // (what this server does not do yet)
-    for (const m of [{ t: 'room.quick', ranked: false }, { t: 'rooms.watch', on: true }, { t: 'lobby.invite', user: 'Eva' }, { t: 'invite.seen', code, how: 'seen' }, { t: 'say', line: 'gg' }, { t: 'room.create', options: {}, visibility: 'public', ranked: true }] as const) expect(c.ask(m), m.t).toBe(UNAVAILABLE);
-    expect(a.ask({ t: 'lobby.ranked', on: true })).toBe(UNAVAILABLE);
+    for (const m of [{ t: 'room.quick', ranked: false }, { t: 'rooms.watch', on: true }, { t: 'lobby.invite', user: 'Eva' }, { t: 'invite.seen', code, how: 'seen' }, { t: 'say', line: 'gg' }] as const) expect(c.ask(m), m.t).toBe(UNAVAILABLE);
+    // (a ranked room is not a guest's to make, nor one with a guest in it to turn into)
+    expect(c.ask({ t: 'room.create', options: {}, visibility: 'public', ranked: true })).toBe('room-ranked');
+    expect(a.ask({ t: 'lobby.ranked', on: true })).toBe('ranked-teams');
     expect(a.ask({ t: 'lobby.solo' })).toBe('not-auto');
     expect(a.ask({ t: 'lobby.casual' })).toBe('not-auto');
     // (Start: an empty seat, then a player not ready)

@@ -67,6 +67,10 @@ export class Client {
   desyncs: number[] = [];
   standIn: [number, boolean][] = [];
   goals = 0;
+  /** What it was asked while away (D66), who its match waited for and until when (D64), a guest's match it was given (D65). */
+  aways: string[] = [];
+  waits: [number, number | null][] = [];
+  claims: ToClient2Of<'claimed'>[] = [];
   private sentChecks = 0;
   /** A checkpoint to send wrong (a tick; -1: none). */
   lie = -1;
@@ -162,6 +166,9 @@ export class Client {
       else if (m.t === 'desync') this.desyncs.push(m.tick);
       else if (m.t === 'standIn') this.standIn.push([m.seat, m.on]);
       else if (m.t === 'goal') this.goals++;
+      else if (m.t === 'away') this.aways.push(m.ask);
+      else if (m.t === 'waiting') this.waits.push([m.seat, m.until]);
+      else if (m.t === 'claimed') this.claims.push(m);
       else if (m.t === 'result') this.results.push(m);
     }
     return came;
@@ -205,6 +212,9 @@ export interface World {
   /** The time goes by (ms), the server's clock told every `step`. */
   wait(ms: number, step?: number): void;
   readonly log: string[];
+  /** What the server draws for a ranked room: who sits where (any number), and its maps (the first of them that is not the one it has). */
+  readonly draws: { seats: number; maps: string[] };
+  readonly config: Config;
 }
 
 /** A server with accounts named so (confirmed, with a session each), its clock a test's own, its seeds counted up. */
@@ -216,17 +226,20 @@ export function world(...names: string[]): World {
     store.setConfirmed(u.id);
     return store.userById(u.id) as User;
   });
-  const results = new Results(store, new Config(store));
+  const config = new Config(store);
+  const results = new Results(store, config);
   const log: string[] = [];
   let seed = 100;
-  const online = new Online(store, results, { clock: () => time.now, seed: () => seed++, log: (line) => void log.push(line) });
+  // (the maps that are quickest to make; seats as they sat, unless a test says otherwise)
+  const draws = { seats: 1, maps: ['microwave', 'fridge'] };
+  const online = new Online(store, results, { clock: () => time.now, seed: () => seed++, log: (line) => void log.push(line), scenario: (not) => draws.maps.find((m) => m !== not) ?? draws.maps[0], seats: () => draws.seats });
   const wait = (ms: number, step = 100): void => {
     for (let left = ms; left > 0; left -= step) {
       time.now += Math.min(step, left);
       online.pulse(time.now);
     }
   };
-  return { store, results, online, users, sessions: users.map((u) => store.newSession(u.id, time.now + 1000 * DAY)), time, wait, log };
+  return { store, results, online, users, sessions: users.map((u) => store.newSession(u.id, time.now + 1000 * DAY)), time, wait, log, draws, config };
 }
 
 /** The time goes by (ms), the clients reading what comes (and answering the server's pings) every few seconds. */
