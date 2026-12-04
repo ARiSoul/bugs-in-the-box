@@ -602,11 +602,15 @@ export class Online implements RoomHost {
     if (to && row && to.room !== room && this.social.prefsOf(target.id).invites !== 'nobody' && !this.social.blockedEither(user.id, target.id)) to.wire.send({ t: 'invite', from: { name: user.name, ...(look ? { look } : {}) }, code: room.code, room: row, until });
   }
 
-  /** The invited says its notice was shown, or that it was dismissed (which the inviter sees as `expired`, a silent no). */
+  /**
+   * The invited says its notice was shown, or that it was dismissed (which the inviter sees as `expired`, a silent no).
+   * Of one who appears offline the inviter is told neither: the invite stays `sent` till its time is over, as it would
+   * for one who is not there (§7.2: invites still arrive, and the choice to appear offline holds).
+   */
   private inviteSeen(c: Conn, m: ToServer2Of<'invite.seen'>, now: number): void {
     const user = c.who?.user;
     this.ok(c, m.n);
-    if (!user) return;
+    if (!user || this.social.prefsOf(user.id).offline) return;
     for (const q of this.invites) if (q.to === user.id && q.code === m.code && now < q.until && (q.state === 'sent' || q.state === 'seen')) this.inviteIs(q, m.how === 'seen' ? 'seen' : 'expired');
     this.invites = this.invites.filter((q) => q.state === 'sent' || q.state === 'seen');
   }

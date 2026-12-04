@@ -106,9 +106,11 @@ export class Social {
     const had = waiting.some((r) => r.to === target.id);
     if (waiting.length >= SOCIAL.waitingMost && !had) return no(429, 'Too many requests are waiting: wait for some to be answered.');
     this.byName.add(key, now);
-    // (they asked first, and this account may see it: friends at once. Never so by email: §7.1)
-    if (this.incoming(me, now).some((r) => r.from === target.id) && this.store.friendsOf(target.id).length < SOCIAL.friendsMost) {
-      this.befriend(me, target, now);
+    // (they asked first, by name, and this account may see it: friends at once. Never so by email, either way round:
+    // not for a request sent by email (§7.1), and not for one they sent to this account's email, or they would learn
+    // from the instant friendship whose that email is, without this account having accepted that)
+    if (this.incoming(me, now).some((r) => r.from === target.id && !r.byEmail) && this.store.friendsOf(target.id).length < SOCIAL.friendsMost) {
+      this.befriend(me, target, now, false);
       return yes({ friend: true, message: `You and ${target.name} are friends now.` });
     }
     const id = this.store.putRequest(me.id, target.id, null, now, now + SOCIAL.requestMs);
@@ -118,16 +120,16 @@ export class Social {
     return yes({ id, message: NAME_SENT });
   }
 
-  private befriend(a: User, b: User, now: number): void {
+  /**
+   * `a` and `b` are friends. What either asked of the other by name is answered by that. What `b` asked by `a`'s email
+   * goes only when `a` accepted that very request (`byEmail`): otherwise it stays as it is till it ends, unseen by `a`
+   * (a friend's request is not listed), or its going would tell `b` whose email it was.
+   */
+  private befriend(a: User, b: User, now: number, byEmail: boolean): void {
     this.store.addFriend(a.id, b.id, now);
-    // (what either asked of the other is answered by that)
-    for (const [from, to] of [
-      [a, b],
-      [b, a],
-    ] as const) {
-      const hash = to.confirmed && to.email ? this.hashOf(to.email) : null;
-      for (const r of this.store.requestsFrom(from.id, 0)) if (r.to === to.id || (hash !== null && r.hash === hash)) this.store.deleteRequest(r.id);
-    }
+    const hash = byEmail && a.confirmed && a.email ? this.hashOf(a.email) : null;
+    for (const r of this.store.requestsFrom(a.id, 0)) if (r.to === b.id) this.store.deleteRequest(r.id);
+    for (const r of this.store.requestsFrom(b.id, 0)) if (r.to === a.id || (hash !== null && r.hash === hash)) this.store.deleteRequest(r.id);
     this.onChange([a.id, b.id], 'friends');
   }
 
@@ -140,7 +142,7 @@ export class Social {
     if (how === 'accept') {
       if (this.store.friendsOf(me.id).length >= SOCIAL.friendsMost) return no(400, 'Your friends list is full.');
       if (this.store.friendsOf(from.id).length >= SOCIAL.friendsMost) return no(400, 'That request cannot be accepted right now.');
-      this.befriend(me, from, now);
+      this.befriend(me, from, now, r.byEmail);
       return yes();
     }
     if (how === 'decline') {

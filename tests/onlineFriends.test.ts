@@ -231,6 +231,19 @@ describe('invites (§7.3)', () => {
     expect(of(b, 'invite').length).toBe(1);
   });
 
+  it('of one who appears offline the inviter is told neither "seen" nor an early "expired": sent, then expired at its time', () => {
+    const { w, a, b, code } = pair();
+    prefs(w, w.users[1], { offline: true });
+    expect(a.ask({ t: 'lobby.invite', user: 'Rui' })).toBe('ok');
+    expect(of(b, 'invite').length).toBe(1);
+    expect(b.ask({ t: 'invite.seen', code, how: 'seen' })).toBe('ok');
+    expect(b.ask({ t: 'invite.seen', code, how: 'dismissed' })).toBe('ok');
+    idle(w, [a, b], SOCIAL.inviteMs - 5000);
+    expect(states(a)).toEqual(['sent']);
+    idle(w, [a, b], 6000);
+    expect(states(a)).toEqual(['sent', 'expired']);
+  });
+
   it('only an account, only in a lobby, only a friend, only if the host lets players invite', () => {
     const { w, a, b, code } = pair('public');
     const [e, g] = [hi(w, 2), hi(w, 'Zed')];

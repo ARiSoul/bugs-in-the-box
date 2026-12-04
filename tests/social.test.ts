@@ -199,6 +199,24 @@ describe('friends: requests by email say nothing (§7.1, the enumeration tests)'
     expect([(await k.page(ana.token)).outgoing, (await k.page(ana.token)).incoming, (await k.page(rui.token)).outgoing]).toEqual([[], [], []]);
   });
 
+  it('a request by name to one who asked by this account\'s email never makes friends at once, and their request by email stays as it was', async () => {
+    const k = await kit();
+    const [ana, rui] = [k.make('Ana'), k.make('Rui')];
+    // (Rui typed an email, which is Ana's; Ana, who may not have looked, asks Rui by name)
+    const byEmail = await k.ask(rui.token, 'ana@mail.test');
+    const byName = await k.ask(ana.token, 'Rui');
+    expect(shape(byName)).toEqual({ status: 200, keys: ['id', 'message', 'ok'], message: NAME_SENT, ok: true });
+    expect([(await k.page(ana.token)).friends, (await k.page(rui.token)).friends]).toEqual([[], []]);
+    // (Rui accepts the request by name: friends; what Rui sent by email is still in Rui's list, as it was, and says nothing)
+    expect((await k.call('POST', '/api/friends/answer', { id: byName.body.id, how: 'accept' }, rui.token)).status).toBe(200);
+    expect((await k.page(rui.token)).friends.map((q) => q.name)).toEqual(['Ana']);
+    expect((await k.page(rui.token)).outgoing).toEqual([{ id: byEmail.body.id, byEmail: true }]);
+    expect([(await k.page(ana.token)).incoming, (await k.page(ana.token)).outgoing]).toEqual([[], []]);
+    // (it ends when it was to end)
+    k.time.now += SOCIAL.requestMs + 1;
+    expect((await k.page(rui.token)).outgoing).toEqual([]);
+  });
+
   it('blocking an account does not take away what was asked of it by email (its going would say whose email it was)', async () => {
     const k = await kit();
     const [ana, rui] = [k.make('Ana'), k.make('Rui')];
