@@ -3,8 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { Brain, SKILLS } from '../src/game/brain';
 import { NO_INPUT } from '../src/game/match';
 import { TUNING } from '../src/game/tuning';
-import type { ToClient, ToServer } from '../src/net/protocol';
-import { OnlineMatch, resultText, sit, type Lost, type Result, type RoomDoor, type RoomWire } from '../src/online/onlineMatch';
+import { createLobby, reduce, SYSTEM, viewOf, type Lobby, type LobbyAction, type LobbyResult } from '../src/net/lobby';
+import type { RoomState, ToClient2 } from '../src/net/protocol2';
+import { OnlineMatch, resultText, seen, teamOf, type Lost, type MatchSays, type Result, type RoomWire } from '../src/online/onlineMatch';
 import { EVERY, setUp, type InputChange, type MatchSetup } from '../src/sim';
 
 const HASH = TUNING.defaults().hash;
@@ -23,34 +24,28 @@ const SETUP: MatchSetup = {
 
 /** A room's connection as a seat has it: what it sent, and a way to say things to it. */
 class Wire implements RoomWire {
-  readonly sent: ToServer[] = [];
-  readonly listeners: ((m: ToClient) => void)[] = [];
-  onLost: (() => void) | null = null;
-  closed = 0;
+  readonly sent: MatchSays[] = [];
+  readonly listeners: ((m: ToClient2) => void)[] = [];
   /** Where its inputs go (the other seat, as the room passes them on). */
   to: Wire | null = null;
 
-  on(l: (m: ToClient) => void): () => void {
+  on(l: (m: ToClient2) => void): () => void {
     this.listeners.push(l);
     return () => this.listeners.splice(this.listeners.indexOf(l) >>> 0, 1);
   }
 
-  send(m: ToServer): void {
-    const copy = JSON.parse(JSON.stringify(m)) as ToServer;
+  send(m: MatchSays): void {
+    const copy = JSON.parse(JSON.stringify(m)) as MatchSays;
     this.sent.push(copy);
     if (copy.t === 'inputs') this.to?.say(copy);
   }
 
-  close(): void {
-    this.closed++;
-  }
-
-  say(m: ToClient): void {
+  say(m: ToClient2): void {
     for (const l of [...this.listeners]) l(m);
   }
 
-  of<T extends ToServer['t']>(t: T): Extract<ToServer, { t: T }>[] {
-    return this.sent.filter((m): m is Extract<ToServer, { t: T }> => m.t === t);
+  of<T extends MatchSays['t']>(t: T): Extract<MatchSays, { t: T }>[] {
+    return this.sent.filter((m): m is Extract<MatchSays, { t: T }> => m.t === t);
   }
 }
 
@@ -87,7 +82,7 @@ describe('an online match, as a seat has it', () => {
     a.o.attach(setUp(SETUP).match);
     b.o.attach(setUp(SETUP).match);
     // (each told the room its match is made, once)
-    expect([a.wire.of('ready').length, b.wire.of('ready').length]).toEqual([1, 1]);
+    expect([a.wire.of('loaded').length, b.wire.of('loaded').length]).toEqual([1, 1]);
     expect([a.o.watching, b.o.watching]).toEqual([false, true]);
     play(a, b, 1800);
     expect([a.o.lock?.tick, b.o.lock?.tick]).toEqual([1800, 1800]);
@@ -116,7 +111,7 @@ describe('an online match, as a seat has it', () => {
     expect(back.o.lock?.digests).toEqual(a.o.lock?.digests);
     back.o.flush();
     expect(back.wire.of('check')).toEqual([]);
-    expect(back.wire.of('ready').length).toBe(1);
+    expect(back.wire.of('loaded').length).toBe(1);
     // (and it plays on with the first, the same)
     a.wire.to = back.wire;
     back.wire.to = a.wire;
@@ -148,19 +143,18 @@ describe('an online match, as a seat has it', () => {
     expect(b.o.live).toBe(false);
     b.wire.say({ t: 'inputs', from: 0, upTo: 6, changes: [] });
     b.wire.say({ t: 'desync', tick: 60, seat: 1 });
-    b.wire.onLost?.();
     expect(b.lost).toEqual(['place']);
     expect([b.o.lock?.knownUpTo, b.o.desync]).toEqual([0, -1]);
     const sent = b.wire.sent.length;
     b.o.flush();
     b.o.hold('paused', 10);
     expect(b.wire.sent.length).toBe(sent);
-    // (an early batch that does not follow on, the same, and the room is not told the seat is ready)
+    // (an early batch that does not follow on, the same, and the room is not told the seat's match is made)
     const c = seat(1);
     c.wire.say({ t: 'inputs', from: 6, upTo: 12, changes: [] });
     c.o.attach(setUp(SETUP).match);
     expect(c.lost).toEqual(['place']);
-    expect(c.wire.of('ready')).toEqual([]);
+    expect(c.wire.of('loaded')).toEqual([]);
   });
 
   it('the server playing this seat loses the seat; playing another only shows', () => {
@@ -174,18 +168,37 @@ describe('an online match, as a seat has it', () => {
     expect(a.lost).toEqual(['seat']);
   });
 
-  it('a connection that goes is told; one closed on purpose is not, and listens no more', () => {
-    const a = seat(0);
-    a.wire.onLost?.();
-    expect(a.lost).toEqual(['connection']);
-    // (lost, it is still closed when the page puts it away)
-    a.o.close();
-    expect([a.wire.closed, a.wire.listeners.length, a.wire.onLost]).toEqual([1, 0, null]);
+  it('put away, it listens no more and says no more; the connection is not its own to close', () => {
     const b = seat(1);
+    b.o.attach(setUp(SETUP).match);
     b.o.close();
     b.o.close();
-    expect([b.wire.closed, b.wire.listeners.length, b.wire.onLost, b.lost]).toEqual([1, 0, null, []]);
-    expect(b.o.live).toBe(false);
+    expect([b.wire.listeners.length, b.lost, b.o.live]).toEqual([0, [], false]);
+    const sent = b.wire.sent.length;
+    b.o.flush();
+    b.o.hold('paused', 10);
+    expect(b.wire.sent.length).toBe(sent);
+    expect('close' in b.wire).toBe(false);
+  });
+
+  it('a match that is over sends what is left of its ticks at once, and nothing after', () => {
+    const a = seat(0);
+    const m = setUp(SETUP).match;
+    a.o.attach(m);
+    for (let k = 0; k < 3; k++) a.o.step(NO_INPUT);
+    a.o.flush();
+    expect(a.wire.of('inputs')).toEqual([]);
+    (m as { phase: string }).phase = 'over';
+    a.o.flush();
+    expect(a.wire.of('inputs').map((i) => [i.from, i.upTo])).toEqual([[0, 3]]);
+    // (the page steps on under the end screen: the room, which has its end, hears no more of it)
+    for (let frame = 0; frame < 20; frame++) {
+      a.o.step(NO_INPUT);
+      a.o.flush();
+      a.o.hold('reading', 3);
+    }
+    expect(a.wire.of('inputs').length).toBe(1);
+    expect(a.wire.of('hold')).toEqual([]);
   });
 
   it('tells its hold when it changes, and once a second while it lasts', () => {
@@ -224,27 +237,65 @@ describe('an online match, as a seat has it', () => {
     b.clock.now = 2500;
     expect(b.o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · Ana is reading · 10 s left');
     b.wire.say({ t: 'held', seat: 0, why: null, left: 0 });
-    b.wire.say({ t: 'presence', here: [false, true], names: ['', 'Rui'] });
+    b.o.seen({ here: [false, true], names: ['', 'Rui'] });
     expect(b.o.status(null, HASH)).toEqual({ text: 'Room K7QF · Red vs Rui · the Red player is away', warn: true });
     b.wire.say({ t: 'standIn', seat: 0, on: true });
     expect(b.o.status(null, HASH).text).toBe('Room K7QF · Red vs Rui · the Red player is away: the computer plays for them');
   });
 
-  it("passes on the server's result and goals for its own seat", () => {
+  it('says whose turn it is among three and four seats, and the computer by its name', () => {
+    const four: MatchSetup = { ...SETUP, teams: [...SETUP.teams, { name: 'Green', species: 'spider', color: 0, size: 2 }, { name: 'Yellow', species: 'cockroach', color: 0, size: 2 }] };
+    const wire = new Wire();
+    const o = new OnlineMatch('K7QF', 2, wire, four, { inputs: [], known: 0 }, { here: [true, true, true, true], names: ['Ana', 'Rui', 'Eva', 'Computer'] }, () => 0);
+    o.attach(setUp(four).match);
+    wire.say({ t: 'inputs', from: 0, upTo: 6, changes: [] });
+    expect(o.status(null, HASH).text).toBe("Room K7QF · Ana vs Rui vs Eva vs Computer · Ana's turn");
+    wire.say({ t: 'standIn', seat: 3, on: true });
+    expect(o.standIn).toEqual([false, false, false, true]);
+  });
+
+  it('passes on a goal of its own', () => {
     const a = seat(0);
     const said: string[] = [];
-    a.o.onResult = (text) => said.push(text);
     a.o.onGoal = (g) => said.push(g.text);
-    const goal = { id: 'g', kind: 'daily', text: 'Win a match', value: 1, need: 1, done: true, reward: null };
-    a.wire.say({ t: 'goal', goal });
-    a.wire.say({ t: 'result', id: 1, ranked: false, players: [{ seat: 1, place: 1, xp: 0, ratings: {} }] });
-    a.wire.say({ t: 'result', id: 1, ranked: false, players: [{ seat: 0, place: 2, xp: 30, ratings: {} }, { seat: 1, place: 1, xp: 0, ratings: {} }] });
-    expect(said).toEqual(['Win a match', 'Place 2 of 2 · not ranked · +30 xp on your account']);
+    a.wire.say({ t: 'goal', goal: { id: 'g', kind: 'daily', text: 'Win a match', value: 1, need: 1, done: true, reward: null } });
+    expect(said).toEqual(['Win a match']);
+  });
+});
+
+describe("a room's seats as a match's teams", () => {
+  const ok = (r: LobbyResult): Lobby => {
+    if (!r.ok) throw new Error(r.code);
+    return r.lobby;
+  };
+  /** A room of three seats: Ana, Rui, and the computer on the third. */
+  function room(): RoomState {
+    let l = ok(createLobby({ code: 'K7QF', options: { teams: 3 } }, { key: 'g:ana', name: 'Ana', guest: true, confirmed: false }, 0, { seed: 7 }));
+    const act = (who: number, a: LobbyAction): void => void (l = ok(reduce(l, who, a, 0)));
+    act(SYSTEM, { t: 'join', who: { key: 'g:rui', name: 'Rui', guest: true, confirmed: false } });
+    act(l.host, { t: 'slot', slot: 2, set: { computer: 'normal' } });
+    return viewOf(l, l.host);
+  }
+
+  it('names who plays each team, and says who is there', () => {
+    const s = room();
+    const teams = seen(s);
+    expect(teams).toEqual({ names: ['Ana', 'Rui', 'Computer'], here: [true, true, true] });
+    const ana = s.members.find((m) => m.name === 'Ana');
+    const rui = s.members.find((m) => m.name === 'Rui');
+    expect([teamOf(s, ana?.id ?? -9), teamOf(s, rui?.id ?? -9), teamOf(s, 99)]).toEqual([0, 1, -1]);
+  });
+
+  it('a player who left keeps the name the match began with', () => {
+    const s = room();
+    const gone: RoomState = { ...s, slots: s.slots.map((q, i) => (i === 1 ? { ...q, state: 'open' as const, member: undefined } : q)) };
+    const now = seen(gone, seen(s).names);
+    expect([now.names[1], now.here[1]]).toEqual(['Rui', false]);
   });
 });
 
 describe("the server's result, in words", () => {
-  const result = (over: Partial<Result>): Result => ({ t: 'result', id: 7, ranked: true, players: [{ seat: 0, place: 1, xp: 0, ratings: { all: { before: 1500, after: 1512 } } }, { seat: 1, place: 2, xp: 0, ratings: { all: { before: 1500, after: 1488 } } }], ...over });
+  const result = (over: Partial<Result>): Result => ({ t: 'result', id: 7, ranked: true, ended: 'over', next: 3, players: [{ seat: 0, place: 1, xp: 0, rated: true, ratings: { all: { before: 1500, after: 1512 } } }, { seat: 1, place: 2, xp: 0, rated: true, ratings: { all: { before: 1500, after: 1488 } } }], ...over });
 
   it('says the place, the rating and the experience', () => {
     expect(resultText(result({}), 0)).toBe('Won · rating 1500 → 1512 (+12)');
@@ -258,68 +309,6 @@ describe("the server's result, in words", () => {
       { id: 'b', kind: 'weekly', text: 'Win a match', value: 1, need: 1, done: true, reward: { kind: 'boon', id: 'x', text: 'Double experience' } },
     ];
     expect(resultText(result({ ranked: false, goals }), 0)).toBe('Won · not ranked\nGoals: ✓ Win a match (Double experience) · Hit three bugs 2/3');
-  });
-});
-
-describe('taking a seat', () => {
-  /** A door as `NetClient` is one, answering as a room would. */
-  class Door extends Wire implements RoomDoor {
-    readonly url = 'ws://game.test:8787';
-    asked: unknown[] = [];
-    opened = 0;
-    constructor(private readonly refuse = '') {
-      super();
-    }
-    open(): Promise<void> {
-      this.opened++;
-      return Promise.resolve();
-    }
-    next<T>(pick: (m: ToClient) => T | null | undefined): Promise<T> {
-      return new Promise((resolve, reject) => {
-        const off = this.on((m) => {
-          if (m.t === 'error') return void (off(), reject(new Error(m.message)));
-          const v = pick(m);
-          if (v === null || v === undefined) return;
-          off();
-          resolve(v);
-        });
-      });
-    }
-    join(...args: unknown[]): Promise<{ seat: number; token: string }> {
-      this.asked = args;
-      if (this.refuse) {
-        this.say({ t: 'error', message: this.refuse });
-        return Promise.reject(new Error(this.refuse));
-      }
-      return Promise.resolve({ seat: 1, token: 'new-token' });
-    }
-  }
-  const tab = (): { store: Map<string, string>; getItem(k: string): string | null; setItem(k: string, v: string): void; removeItem(k: string): void } => {
-    const store = new Map<string, string>();
-    return { store, getItem: (k) => store.get(k) ?? null, setItem: (k, v) => void store.set(k, v), removeItem: (k) => void store.delete(k) };
-  };
-
-  it('gives the token this tab kept, keeps the new one, and makes the match when the room starts', async () => {
-    const door = new Door();
-    const t = tab();
-    t.setItem('room:http://game.test:8787:K7QF', 'old-token');
-    const s = await sit(door, 'K7QF', { name: 'Rui', growths: {}, session: 'sess' }, t);
-    expect(door.asked).toEqual(['K7QF', 'Rui', 'old-token', {}, undefined, 'sess']);
-    expect(t.getItem('room:http://game.test:8787:K7QF')).toBe('new-token');
-    expect([s.code, s.seat]).toEqual(['K7QF', 1]);
-    door.say({ t: 'presence', here: [true, true], names: ['Ana', 'Rui'] });
-    door.say({ t: 'start', setup: SETUP, inputs: [], known: 0 });
-    const o = await s.match;
-    expect([o.code, o.seat, o.names, o.here]).toEqual(['K7QF', 1, ['Ana', 'Rui'], [true, true]]);
-    // (a batch that comes right after the start is not lost)
-    door.say({ t: 'inputs', from: 0, upTo: 6, changes: [] });
-    o.attach(setUp(SETUP).match);
-    expect(o.lock?.knownUpTo).toBe(6);
-  });
-
-  it('throws what the room said when it cannot be entered', async () => {
-    const door = new Door('room K7QF is full');
-    await expect(sit(door, 'K7QF', { name: 'Rui', growths: {} }, tab())).rejects.toThrow('room K7QF is full');
   });
 });
 

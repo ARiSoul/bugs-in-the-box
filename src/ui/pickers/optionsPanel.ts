@@ -17,6 +17,15 @@ export interface OptionsHooks {
   random(): number;
 }
 
+/** What a room's panel has that the local one has not: the seed is the server's (Shuffle asks for another), teams are its seats, and boxes may be off. */
+export interface RoomRules {
+  boxes(): boolean;
+  /** Boxes on, or off. */
+  onBoxes(): void;
+  /** Another seed, asked of the server. */
+  onShuffle(): void;
+}
+
 /** A line for each device, and its colour. */
 export const PLACES: Record<string, [string, string]> = {
   'pc-case': ['Fans, cables and a hot graphics card', '#b06cff'],
@@ -54,13 +63,15 @@ export class OptionsPanel {
   readonly rules = make('div', 'rules');
   private readonly devices: HTMLButtonElement[] = [];
   private readonly editable: boolean;
+  private readonly room: RoomRules | null;
 
   constructor(
     private readonly choice: SetupChoice,
     private readonly hooks: OptionsHooks,
-    options: { editable?: boolean } = {},
+    options: { editable?: boolean; room?: RoomRules } = {},
   ) {
     this.editable = options.editable ?? true;
+    this.room = options.room ?? null;
     for (const s of SCENARIOS) {
       const b = make('button', 'device', `<svg viewBox="0 0 48 48" aria-hidden="true">${ICONS[s.id] ?? ''}</svg><span>${s.name}</span>`);
       b.style.setProperty('--d', PLACES[s.id]?.[1] ?? '#ffb547');
@@ -81,11 +92,17 @@ export class OptionsPanel {
       this.devices[i].setAttribute('aria-pressed', String(s.id === c.scenario));
     });
     this.placeName(c.scenario);
+    const room = this.room;
     this.rules.replaceChildren(
-      this.stepper('Teams', String(c.teams), (d) => {
-        c.teams = stepTeams(c.teams, d);
-        this.hooks.onTeams?.(c.teams);
-      }),
+      // (a room's teams are its seats: opened and closed there)
+      ...(room
+        ? []
+        : [
+            this.stepper('Teams', String(c.teams), (d) => {
+              c.teams = stepTeams(c.teams, d);
+              this.hooks.onTeams?.(c.teams);
+            }),
+          ]),
       this.stepper('Bugs each', String(c.size), (d) => (c.size = stepSize(c.size, d))),
       this.stepper('Turn', `${c.seconds} s`, (d) => (c.seconds = turn(SECONDS, c.seconds, d))),
       this.stepper('Wind', WINDS.find((w) => w[0] === c.wind)?.[1] ?? 'Windy', (d) => (c.wind = turn(WINDS.map((w) => w[0]), c.wind, d))),
@@ -93,7 +110,7 @@ export class OptionsPanel {
         c.equal = !c.equal;
         this.hooks.onEqual?.();
       }),
-      this.seed(),
+      ...(room ? [this.stepper('Boxes', room.boxes() ? 'On' : 'Off', () => room.onBoxes()), ...(this.editable ? [this.shuffle(room)] : [])] : [this.seed()]),
     );
   }
 
@@ -130,6 +147,21 @@ export class OptionsPanel {
       row.append(b);
       if (d < 0) row.append(make('strong', '', value));
     }
+    e.append(row);
+    return e;
+  }
+
+  /** Another seed for the room's map: the server draws it. */
+  private shuffle(room: RoomRules): HTMLElement {
+    const e = make('div', 'rule', '<em>Map</em>');
+    const row = make('div', 'row2');
+    const b = make('button', 'step shuffle', 'Shuffle');
+    b.setAttribute('aria-label', 'another map of this device');
+    b.addEventListener('click', () => {
+      this.hooks.onPick(false);
+      room.onShuffle();
+    });
+    row.append(b);
     e.append(row);
     return e;
   }

@@ -77,18 +77,18 @@ import { AccountClient, httpOf } from './net/account';
 import { AccountPane, namesBox } from './ui/accountPane';
 import { PauseMenu, PauseReserve } from './ui/pause';
 import { groundDigest, Recorder, type MatchRecord, type MatchSetup } from './sim';
-import { NetClient } from './net/client';
-import { beginSignIn, endSignIn, failureText, onlineServer, seatKey, Sessions } from './net/session';
+import { beginSignIn, endSignIn, onlineServer, Sessions } from './net/session';
+import { guestKey, OnlineSession, type Who } from './net/onlineSession';
+import type { RoomState, ToClient2Of } from './net/protocol2';
 import { GoalToasts } from './ui/goalToast';
 import { isCode, type HoldWhy } from './net/protocol';
-import { waitingBox } from './ui/online';
-import { OnlineMatch, sit, type Lost } from './online/onlineMatch';
+import { OnlineMatch, resultText, seen, teamOf, type Lost } from './online/onlineMatch';
 import { OnlineStatus } from './online/status';
+import { failText } from './online/texts';
 import { GateScreen } from './ui/screens/gate';
 import { HomeScreen, homeFocus } from './ui/screens/home';
 import { Hub, type HubPage } from './ui/screens/hub';
 import { Router, screenOf, type Screen } from './ui/screens/router';
-import { roomAsk } from './ui/screens/roomSetup';
 import { keptOf, readKept, TuningPage } from './ui/tuning';
 import { RULE, TUNING } from './game/tuning';
 import { MAX_TEAMS, SIDES } from './game/sides';
@@ -179,8 +179,6 @@ const server = onlineServer(params, location, onlineEnv);
 sessions.moveOld(onlineServer(new URLSearchParams(), location, onlineEnv).url);
 /** The name a guest plays under ('': none chosen yet). */
 const guestName = (): string => data.settings.get<string>('name') ?? '';
-/** Someone is there for the online side: a session for its server, or a guest with a name. */
-const identified = (): boolean => sessions.token(server.url) !== null || guestName() !== '';
 {
   const named = (params.get('teams') ?? '').split(',').filter((id) => id !== '');
   named.forEach((id, i) => {
@@ -207,24 +205,90 @@ equal = params.get('equal') === '1';
 rules.size = Math.round(ruleOf('size', 1, 5, 3));
 rules.seconds = ruleOf('turn', 10, 120, 30);
 rules.wind = ruleOf('wind', 0, 2, 1);
-// ---- online: a room's match is entered, played and left inside the page (online plan, D52); see `enterRoom` ----
+// ---- online: one connection for the whole online side; a room's lobby, its match and its results inside the page (online plan, D28, D52) ----
+/** In development, for the online end-to-end test: the computer plays this page's seat (`?bot=normal`), and a guest with no name has one. */
+const botSkill = import.meta.env.DEV ? params.get('bot') : null;
+/** The guest's key: 128 random bits this device keeps (the server knows a guest by it: its seat, a kick). */
+function keptGuestKey(): string {
+  let key = data.settings.get<string>('guestKey');
+  if (typeof key !== 'string' || !/^[0-9a-f]{32}$/.test(key)) {
+    key = guestKey(crypto.getRandomValues(new Uint8Array(16)));
+    data.settings.set('guestKey', key);
+  }
+  return key;
+}
+/** Who the player is, for the connection: the session kept for this server, the guest's key and name, or both (a guest if the session has ended). */
+function who(): Who {
+  const token = sessions.token(server.url);
+  const key = keptGuestKey();
+  const name = guestName() || (botSkill !== null ? `Bot ${key.slice(0, 5)}` : '');
+  return { ...(token ? { session: token } : {}), ...(name ? { guest: { key, name } } : {}) };
+}
+/** Someone is there for the online side: a session for its server, or a guest with a name. */
+const identified = (): boolean => sessions.token(server.url) !== null || guestName() !== '' || botSkill !== null;
+/** The online side's connection (null: this build has no online side). Opened with the hub, closed on the way back to the first page. */
+const session = new OnlineSession(
+  server.url ?? '',
+  (url, on) => {
+    const ws = new WebSocket(url);
+    ws.addEventListener('open', () => on.open());
+    ws.addEventListener('message', (e) => on.message(String(e.data)));
+    ws.addEventListener('close', () => on.close());
+    return { send: (text) => void (ws.readyState === WebSocket.OPEN && ws.send(text)), close: () => ws.close() };
+  },
+  who,
+  { tuning: { version: TUNING.defaults().version, hash: TUNING.defaults().hash }, id: import.meta.env.DEV ? 'dev' : 'web' },
+  sessionStorage,
+);
+/** Who the connection was last told the player is. */
+let saidWho = '';
+const whoNow = (): string => {
+  const w = who();
+  return w.session ? `s:${w.session}` : w.guest ? `g:${w.guest.name}` : '';
+};
+/** The online side is entered: its connection opens (into the room this tab was in, if the address names one). */
+function goOnline(): void {
+  if (server.url === null || session.link !== 'off' || whoNow() === '') return;
+  saidWho = whoNow();
+  session.start(pendingRoom);
+}
+/** The player is someone else now (signed in or out, another guest name): the connection says so, and keeps its room (D61). */
+function syncWho(): void {
+  if (server.url === null) return;
+  const now = whoNow();
+  if (session.link === 'off') return void (router.open && router.screen === 'hub' && goOnline());
+  if (now === '') {
+    saidWho = '';
+    return session.end();
+  }
+  if (session.link === 'stopped') {
+    saidWho = now;
+    return session.retry();
+  }
+  if (now === saidWho) return;
+  saidWho = now;
+  if (session.link !== 'on') return session.retry();
+  void session.identify().then((a) => {
+    if (a.ok || a.code === 'lost') return;
+    if (a.code === 'session') hub.signedOut();
+    else hub.notice(failText(a.code, a.message));
+  });
+}
 /** The match played online now (null: none: the menus, or a local match). */
 let online: OnlineMatch | null = null;
 /**
- * A room being entered (null: none): its connection, its match once the room started (`match`), and whether its map
- * was asked for. The menus' picture stays up under the room's box until the map is made and warm; then the match starts.
+ * A room's match that was told and waits for its map (null: none). The menus' picture stays up, under the room's sign
+ * if the map is not there yet; on the map, made and warm (as the lobby left it, normally: D53), the match starts.
  */
-let entering: { readonly code: string; readonly client: NetClient; match: OnlineMatch | null; mapAsked: boolean } | null = null;
+let entering: { readonly match: OnlineMatch } | null = null;
 /** The setup of the room's match that is played, or about to be. */
 const roomSetup = (): MatchSetup | null => (online ?? entering?.match)?.setup ?? null;
 const roomCode = params.get('room');
 /**
- * The room the address asks for (`?room=CODE`; none where there is no online side): entered once the menus are up,
- * through the gate if nobody is there yet.
+ * The room the address asks for (`?room=CODE`; none where there is no online side): entered once the connection is
+ * up, through the gate if nobody is there yet.
  */
 let pendingRoom: string | null = roomCode && isCode(roomCode) && server.url !== null ? roomCode : null;
-/** Straight into `code` for whoever is known, or has a seat there to come back to; in development, the end-to-end test's seats. */
-const straightIn = (code: string): boolean => server.url !== null && (identified() || sessionStorage.getItem(seatKey(server.url, code)) !== null || (import.meta.env.DEV && params.get('bot') !== null));
 /** What the local side had chosen, put aside while a room's match has its place (the teams, who plays them, the rules). */
 let localKept: { picked: BugSpecies[]; specials: string[]; members: (string[] | undefined)[]; players: string[]; rules: { size: number; seconds: number; wind: number; teams: number }; equal: boolean } | null = null;
 /** The room's setup takes the place of the local choice: its teams, its rules, its settings. */
@@ -243,8 +307,7 @@ function takeRoomSetup(o: OnlineMatch): void {
   rules.wind = s.rules.wind ?? rules.wind;
   equal = s.teams[0].growth === undefined;
   // (in development, for the online end-to-end test: the computer plays this side's seat, `?bot=normal`)
-  const bot = params.get('bot');
-  if (import.meta.env.DEV && bot && SKILLS.some((q) => q.id === bot)) players[o.seat] = bot;
+  if (botSkill && SKILLS.some((q) => q.id === botSkill)) players[o.seat] = botSkill;
   tuning = TUNING.make(s.tuning.changed, s.tuning.version);
 }
 /** The local choice is back as it was before the room (the settings: as they are kept). */
@@ -1744,6 +1807,7 @@ const accountPane = new AccountPane(
   (me) => {
     hub.told(me);
     gate.told(me !== null);
+    syncWho();
   },
   () => {
     if (server.url) beginSignIn(sessionStorage, server.url);
@@ -1961,11 +2025,8 @@ const home = new HomeScreen(server.url !== null, {
   onMute: () => soundMenu.toggle(),
 });
 const gate = new GateScreen(account, accountPane, {
-  onIn: () => {
-    router.go('hub', true);
-    // (a room's link brought them here: into it now)
-    enterPending();
-  },
+  // (a room's link that brought them here is entered once the connection is up)
+  onIn: () => router.go('hub', true),
   onBack: () => router.back(),
   setGuest: (name) => data.settings.set('name', name),
   dev: import.meta.env.DEV,
@@ -1975,33 +2036,39 @@ const hubNext: { page: HubPage; note: string } = { page: 'play', note: '' };
 /** A link of an email is being answered: the hub's Account page is open to anyone. */
 let linked = false;
 let saidOtherServer = false;
-const hub = new Hub(account, accountPane, {
-  // (the temporary Make a Room pane: the setup is built here from choices made in the hub, and sent as protocol 1's `create`)
-  create: async (c, joining) => {
-    if (!server.url) return;
-    const ask = roomAsk(c, joining, { growth: (id) => profile.growth(id), names: (id) => teamNames[id] });
-    try {
-      const client = new NetClient(server.url);
-      await client.open();
-      const { code, token } = await client.create(guestName(), ask.setup, sessions.token(server.url) ?? undefined, false, ask.computers, ask.listed);
-      sessionStorage.setItem(seatKey(server.url, code), token);
-      // (the room is made: its maker takes its seat as anyone does, with the token, over the room's own connection)
-      client.close();
-      void enterRoom(code);
-    } catch (e) {
-      throw new Error(failureText(e instanceof Error ? e.message : String(e)));
-    }
+const hub = new Hub(
+  account,
+  accountPane,
+  {
+    // (a room is made with the server's defaults: its map, its teams and its rules are chosen in its lobby)
+    create: (visibility, solo) => session.request({ t: 'room.create', options: {}, visibility, ranked: false, ...(solo ? { solo: 'normal' as const } : {}) }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
+    join: (code) => session.request({ t: 'room.join', code }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
+    mapName: (id) => scenarioById(id).name,
+    onPick: (strong) => sound.play(strong ? 'select' : 'tick'),
+    guestName,
+    setGuest: (name) => {
+      data.settings.set('name', name);
+      syncWho();
+    },
+    link: roomLink,
+    names: (species) => teamNames[species],
+    result: () => resultLine,
+    onLeave: () => leaveRoom(),
+    onBack: () => leaveOnline(),
+    onReload: () => location.reload(),
+    dev: import.meta.env.DEV,
   },
-  join: (code) => void enterRoom(code),
-  words: (r) => ({ map: scenarioById(r.scenario).name, teams: r.species.map((id) => PLURAL[id] ?? id).join(' vs ') }),
-  level: (id) => profile.level(id).level,
-  onPick: (strong) => sound.play(strong ? 'select' : 'tick'),
-  random: randomSeed,
-  guestName,
-  setGuest: (name) => data.settings.set('name', name),
-  onBack: () => router.back(),
-  dev: import.meta.env.DEV,
-});
+  session,
+);
+/** A room's link, to send to someone (the address of this page, with the room in it). */
+function roomLink(code: string): string {
+  return `${location.origin}${location.pathname}?room=${code}${params.get('server') ? `&server=${encodeURIComponent(params.get('server') as string)}` : ''}`;
+}
+/** Back from the online side to the first page: it asks first in a room, as leaving the online side leaves the room. */
+function leaveOnline(): void {
+  if (session.room && !window.confirm(`Leave room ${session.room.state.code}? Going back to the first page leaves it.`)) return;
+  router.back();
+}
 const router = new Router(
   'home',
   history,
@@ -2010,6 +2077,8 @@ const router = new Router(
     if (screen !== 'local') setup.hide();
     if (screen !== 'gate') gate.hide();
     if (screen !== 'hub') hub.hide();
+    // (the connection is the online side's: back on the first page or in the local setup, it is closed, and its room left)
+    if (screen === 'home' || screen === 'local') session.end();
     if (screen === 'home') {
       home.root.append(soundPanel, gear);
       home.show(homeFocus(data.settings.get('home'), server.url !== null));
@@ -2018,7 +2087,8 @@ const router = new Router(
       setup.show();
     } else if (screen === 'gate') gate.show();
     else {
-      hub.show(hubNext.page, hubNext.note);
+      goOnline();
+      hub.show(session.room && hubNext.note === '' ? 'room' : hubNext.page, hubNext.note);
       hubNext.page = 'play';
       hubNext.note = '';
       if (server.ignored && !saidOtherServer) {
@@ -2035,8 +2105,8 @@ window.addEventListener('popstate', (e) => router.popped(e.state));
 function firstScreen(): Screen {
   if (server.url === null) return params.get('menu') === 'local' ? 'local' : 'home';
   const online = (): Screen => (identified() ? 'hub' : 'gate');
-  // (a room's link: under the room's box, the hub; opened by nobody yet: through the gate)
-  if (pendingRoom) return straightIn(pendingRoom) ? (identified() ? 'hub' : 'home') : 'gate';
+  // (a room's link: the hub, whose connection enters it; opened by nobody yet: through the gate)
+  if (pendingRoom) return online();
   if (cameSignedIn) return online();
   if (params.get('menu') === 'local') return 'local';
   if (params.get('menu') === 'online') return online();
@@ -2062,8 +2132,8 @@ window.addEventListener('hashchange', () => {
 });
 const ending = new EndScreen(
   () => {
-    // (online, a match is one room's: another is made from the hub)
-    if (online) return leaveRoom();
+    // (online, a match is one room's: the next one is started from its lobby)
+    if (online) return backToLobby();
     closeEnding();
     if (ending.keeps) newTeams(randomSeed(), match.turntableTurns);
     else {
@@ -2233,7 +2303,8 @@ function showEnding(): void {
   // ---- what it was worth
   const gains = match.teams
     .map((_, i) => i)
-    .filter((i) => players[i] === 'human')
+    // (online, this page's own seat only: the others' are theirs)
+    .filter((i) => players[i] === 'human' && (!online || i === online.seat))
     .map((side) => {
       // (who it played against: another player, if there was one; else the strongest computer)
       const others = match.teams.map((_, i) => players[i]).filter((_, i) => i !== side);
@@ -2247,8 +2318,8 @@ function showEnding(): void {
   else ending.show('Nobody left', '#ffb547', numbers, gains);
   ending.rated(resultLine);
 }
-// ---- online: a room entered, played and left inside the page (online plan, D52) ----
-/** Over the menus' picture while a room is entered: it is found, it waits for its players (its code, its link), its map is made. */
+// ---- online: a room's lobby, its match and its results inside the page (online plan, D52, D53, D57) ----
+/** Over the menus' picture while a room's match is about to be played: its map is made (when the lobby did not leave it there). */
 const roomBox = document.createElement('div');
 roomBox.id = 'room';
 roomBox.hidden = true;
@@ -2262,82 +2333,173 @@ roomLeave.textContent = 'Leave';
 roomLeave.addEventListener('click', () => leaveRoom());
 roomBox.append(document.createElement('i'), roomSign, roomLeave);
 document.body.append(roomBox);
-/** The room's box says `text`; `wait`: the box a room waits in, in the place of the sign and its own way out. */
-function roomSay(text: string, wait: HTMLElement | null = null): void {
-  roomBox.querySelector('.online-wait')?.remove();
+function roomSay(text: string): void {
   roomSign.textContent = text;
-  roomLeave.hidden = wait !== null;
-  if (wait) roomBox.append(wait);
   roomBox.hidden = false;
 }
-/** The room in the address, if any, is entered (once). */
-function enterPending(): void {
-  const code = pendingRoom;
-  pendingRoom = null;
-  if (code) void enterRoom(code);
-}
-/** `code` in the address while its room is entered or played (the address is the room's link, and a reload comes back to it); null: out of it. */
+/** `code` in the address while its room is the player's (the address is the room's link, and a reload comes back to it); null: out of it. */
 function roomInAddress(code: string | null): void {
+  if ((params.get('room') ?? null) === code) return;
   if (code) params.set('room', code);
   else params.delete('room');
   history.replaceState(history.state, '', `?${params.toString()}`);
 }
+/** The hub's Play page says `note` (why a room could not be entered, or was lost): now if the hub is up, else when it comes. */
+function sayOnPlay(note: string): void {
+  hubNext.page = 'play';
+  hubNext.note = note;
+  if (router.open && router.screen === 'hub') {
+    hub.show('play', note);
+    hubNext.note = '';
+  }
+}
+/** The room as the page last saw it (what changed is said, and heard). */
+let roomWas: RoomState | null = null;
+/** The fighters the menus' picture shows for the room's seats. */
+let roomHeroes = '';
+/** The room's map as it was last wanted, and since when (a host that steps through the maps does not have each made). */
+const roomMap = { key: '', since: 0 };
+/** When this side last said its map is made (ms). */
+let warmSaid = 0;
+/** The tab's own title (a room that needs the player is said in it while the tab is hidden). */
+const pageTitle = document.title;
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  document.title = pageTitle;
+  session.wake();
+});
+window.addEventListener('online', () => session.wake());
+// (the connection's clock: a worker's, which a hidden tab does not slow down as it does the page's own timers)
+if (server.url !== null) {
+  const ticker = new Worker(new URL('./workers/ticker.worker.ts', import.meta.url), { type: 'module' });
+  ticker.onmessage = () => session.tick();
+}
+/** Something of the room wants the player, who may be looking elsewhere: a sound, and the tab's title while it is hidden. */
+function callBack(text: string): void {
+  sound.play('select');
+  if (document.hidden) document.title = `${text} · ${pageTitle}`;
+}
+/** The fighters of the room's seats stand in the menus' picture, in the seats' colours. */
+function roomPicture(state: RoomState): void {
+  if (!menus.setup || entering || online) return;
+  const seats = state.slots.filter((q) => q.state !== 'closed');
+  const key = seats.map((q) => (q.state === 'open' ? '' : q.species)).join();
+  if (key === roomHeroes) return;
+  const fresh = roomHeroes === '' || roomHeroes.split(',').length !== seats.length;
+  roomHeroes = key;
+  if (fresh) heroes.clear();
+  heroes.count(Math.max(2, seats.length));
+  menuColors(Math.max(2, seats.length));
+  seats.forEach((q, i) => {
+    const species = SPECIES.find((s) => s.id === q.species);
+    if (q.state !== 'open' && species) heroes.set(i, species, fresh ? 0.1 + i * 0.12 : 0);
+  });
+}
+/** The connection, the room or its countdown changed. */
+session.watch(() => {
+  const room = session.room;
+  const was = roomWas;
+  roomWas = room?.state ?? null;
+  // (a match cannot go on with no server: back to the hub, which says how the connection stands)
+  if ((online || entering) && (session.link === 'unreachable' || session.link === 'stopped' || session.link === 'off')) abandonMatch('');
+  if (!room) {
+    if (was) {
+      roomInAddress(null);
+      roomHeroes = '';
+      document.title = pageTitle;
+    }
+    return;
+  }
+  const s = room.state;
+  roomInAddress(s.code);
+  roomPicture(s);
+  online?.seen(seen(s, online.names));
+  entering?.match.seen(seen(s, entering.match.names));
+  if (!was || was.code !== s.code) return;
+  // (what wants the player back: someone came in, the match is about to start)
+  if (s.members.length > was.members.length) callBack('A player joined');
+  if (s.state === 'countdown' && was.state !== 'countdown') {
+    callBack('The match starts');
+    if (router.open && router.screen === 'hub') hub.show('room');
+  }
+});
+session.on((m) => {
+  if (m.t === 'welcome') {
+    const code = pendingRoom;
+    pendingRoom = null;
+    // (a room's link: into its lobby, as anyone joins)
+    if (code && !m.room) {
+      void session.request({ t: 'room.join', code }).then((a) => {
+        if (a.ok) return;
+        roomInAddress(null);
+        sayOnPlay(failText(a.code, a.message));
+      });
+    }
+    // (back on the server, and the room's match is over, or this side is not in it: what is on the screen of it is put away)
+    if (m.room && m.room.state.state !== 'match' && (entering || (online && match.phase !== 'over'))) abandonMatch('', 'room');
+  } else if (m.t === 'start') matchTold(m);
+  else if (m.t === 'result') {
+    const state = session.room?.state;
+    const seat = online?.seat ?? (state && session.room ? teamOf(state, session.room.me) : -1);
+    resultLine = resultText(m, seat) ?? '';
+    if (online) ending.rated(resultLine);
+  } else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
+  else if (m.t === 'kicked') outOfRoom(failText('kicked'));
+  else if (m.t === 'notice') {
+    if (m.code === 'room-left') outOfRoom(failText('room-left'));
+    else if (m.code === 'session') hub.signedOut();
+    else if (m.code === 'broken') {
+      // (the match could not be made: the room is back in its lobby)
+      if (entering) abandonMatch('', 'room');
+    }
+  } else if (m.t === 'fault') hub.notice(failText('fault'));
+});
 /**
- * Into room `code`, from the menus, with no page load: the screens give way to the room's box over the menus' picture;
- * a seat is taken (this tab's own again, with its token); the room waits for its players; when it starts, its setup
- * takes the place of the local choice and its map is made under the menus as a map change is (`updateMenus`); on that
- * map, made and warm, the match starts (`startOnline`). What cannot be entered leads to the hub's Play page, which says why.
+ * The room's match is told (it starts; or this side came back to it, and has it again from the room's own inputs): its
+ * setup takes the place of the local choice, the screens step aside, and on its map, made and warm (as the lobby left
+ * it, normally), the match starts (`startOnline`, from `updateMenus`).
  */
-async function enterRoom(code: string): Promise<void> {
-  const address = server.url;
-  if (address === null || entering || online || !menus.setup) return;
-  const client = new NetClient(address);
-  const mine = (entering = { code, client, match: null as OnlineMatch | null, mapAsked: false });
+function matchTold(m: ToClient2Of<'start'>): void {
+  const room = session.room;
+  if (!room) return;
+  // (one that is played or waited for already: this is the same match again, from its inputs)
+  if (entering) {
+    entering.match.close();
+    entering = null;
+    giveBackLocal();
+  }
+  if (online) {
+    putAwayOnline();
+    closeEnding();
+    if (pauseMenu.open) pauseMenu.close();
+  }
+  // (a member with no seat in the match waits for it in the room's page)
+  if (m.seat < 0) {
+    if (!menus.setup) openSetup('hub');
+    return;
+  }
+  // (the menus' picture, on a whole map; the room's sign over it till the map is there)
+  if (!menus.setup) openSetup(undefined, false);
   router.leave();
   home.hide();
   setup.hide();
   gate.hide();
   hub.hide();
-  roomInAddress(code);
-  roomSay('Finding the room…');
-  /** It could not be entered, or was lost before it started: back to the menus, which say why. */
-  const fail = (why: string): void => {
-    if (entering !== mine) return;
-    entering = null;
-    client.close();
-    outOfRoom(why);
-  };
-  client.onLost = () => fail('The connection to the room was lost.');
-  try {
-    const growths = Object.fromEntries(SPECIES.map((s) => [s.id, profile.growth(s.id)]));
-    const seat = await sit(client, code, { name: guestName(), growths, names: teamNames, session: sessions.token(address) ?? undefined }, sessionStorage);
-    if (entering !== mine) return;
-    const link = `${location.origin}${location.pathname}?room=${code}${params.get('server') ? `&server=${encodeURIComponent(params.get('server') as string)}` : ''}`;
-    const wait = waitingBox(code, link, () => leaveRoom());
-    roomSay('', wait.root);
-    wait.root.querySelector('button')?.focus({ preventScroll: true });
-    const o = await seat.match;
-    if (entering !== mine) return void o.close();
-    // (the room started: its match is this page's from here; its map is made next, under the menus)
-    o.onLost = (why) => roomLost(o, why);
-    mine.match = o;
-    takeRoomSetup(o);
-    roomSay('warming up the box');
-  } catch (e) {
-    fail(failureText(e instanceof Error ? e.message : String(e)));
-  }
+  const o = new OnlineMatch(room.state.code, m.seat, session, m.setup, { inputs: m.inputs, known: m.known }, seen(room.state));
+  o.onLost = (why) => roomLost(o, why);
+  entering = { match: o };
+  takeRoomSetup(o);
+  roomSay('warming up the box');
 }
 /** The room's map is made, meshed and warm under the menus: its match starts, as a local one does, in lockstep. */
 function startOnline(o: OnlineMatch): void {
   entering = null;
   online = o;
   roomBox.hidden = true;
+  roomHeroes = '';
   resultLine = '';
   ending.rated('');
-  o.onResult = (text) => {
-    resultLine = text;
-    ending.rated(resultLine);
-  };
+  ending.online(true);
   o.onGoal = (goal) => goalToasts.show(goal);
   onlineStatus.show(`Room ${o.code}`);
   onlineStatus.root.hidden = false;
@@ -2346,7 +2508,7 @@ function startOnline(o: OnlineMatch): void {
   hud.seed.value = String(seed);
   beginMatch();
 }
-/** The online match is put away: its connection closed, the local choice back, nothing of it left on the screen. */
+/** The online match is put away: nothing more of it is heard, the local choice is back, nothing of it is left on the screen. */
 function putAwayOnline(): void {
   online?.close();
   online = null;
@@ -2354,60 +2516,60 @@ function putAwayOnline(): void {
   onlineStatus.root.hidden = true;
   pauseMenu.withRestart(true);
   pauseMenu.note('');
-  resultLine = '';
   ending.rated('');
+  ending.online(false);
 }
-/** Out of a room: the one being entered, or the one whose match is played. Back to the hub's Play page. */
-function leaveRoom(): void {
-  const e = entering;
-  if (e) {
+/** What is on the screen of the room's match (played, or waited for) is put away, and the hub comes back, on `page`. */
+function abandonMatch(note: string, page: HubPage = 'play'): void {
+  if (entering) {
+    entering.match.close();
     entering = null;
-    if (e.match) e.match.close();
-    else e.client.close();
-    return outOfRoom();
+    giveBackLocal();
   }
-  if (!online) return;
-  putAwayOnline();
-  roomInAddress(null);
-  closeEnding();
-  hubNext.page = 'play';
-  hubNext.note = '';
-  openSetup(identified() ? 'hub' : 'home');
-}
-/** The room's box gives way to the menus' screens (`note`: why the room could not be entered, for the hub's Play page). */
-function outOfRoom(note = ''): void {
-  giveBackLocal();
-  roomBox.hidden = true;
-  roomInAddress(null);
-  hubNext.page = 'play';
-  hubNext.note = note;
-  router.enter(identified() ? 'hub' : 'home');
-}
-/**
- * This seat cannot go on as it is (its place lost, its seat taken for gone by the server, its connection gone): it comes
- * back to the room through the way in, and plays on from the room's own inputs.
- */
-function roomLost(o: OnlineMatch, why: Lost): void {
-  if (why === 'connection') {
-    onlineStatus.show('Connection lost: coming back…', true);
-    if (entering?.match === o) roomSay('Connection lost: coming back…');
-  }
-  // (never from inside the step that found it out: the match being made, or a message being read)
-  setTimeout(() => comeBack(o), why === 'connection' ? 2000 : 0);
-}
-function comeBack(o: OnlineMatch): void {
-  if (online === o) {
+  const played = online !== null;
+  if (played) {
     putAwayOnline();
     closeEnding();
     if (pauseMenu.open) pauseMenu.close();
-    // (the menus' picture, on a whole map; the room's box over it)
-    openSetup(undefined, false);
-  } else if (entering?.match === o) {
-    entering = null;
-    o.close();
-    giveBackLocal();
-  } else return;
-  void enterRoom(o.code);
+  }
+  roomBox.hidden = true;
+  roomHeroes = '';
+  hubNext.page = page;
+  hubNext.note = note;
+  if (!menus.setup) openSetup(identified() ? 'hub' : 'home');
+  else if (!router.open) router.enter(identified() ? 'hub' : 'home');
+  else if (router.screen === 'hub') {
+    hub.show(page, note);
+    hubNext.page = 'play';
+    hubNext.note = '';
+  }
+}
+/** Out of the room, by the player's hand (in a match: out of the match): the server is told, and the hub's Play page comes. */
+function leaveRoom(): void {
+  resultLine = '';
+  void session.leave();
+  abandonMatch('');
+}
+/** The end screen's way back: this player is back in the room's lobby (the others may still read their results). */
+function backToLobby(): void {
+  resultLine = '';
+  void session.request({ t: 'lobby.back' });
+  abandonMatch('', 'room');
+}
+/** The room is not the player's any more (it closed, the host removed them, they were away too long): the Play page says why. */
+function outOfRoom(note: string): void {
+  resultLine = '';
+  abandonMatch(note);
+}
+/**
+ * This seat cannot go on as it is (its place lost, or the server plays it: it took it for gone): the connection is
+ * opened again, and on it the room tells the match anew, from its own inputs (`matchTold`).
+ */
+function roomLost(o: OnlineMatch, _why: Lost): void {
+  // (never from inside the step that found it out: the match being made, or a message being read)
+  setTimeout(() => {
+    if (online === o || entering?.match === o) session.again();
+  }, 0);
 }
 heroes.onLand = () => sound.play('land');
 heroes.onShow = () => sound.play('tick');
@@ -2438,15 +2600,30 @@ function updateMenus(dt: number): void {
   if (menus.setup) {
     layer.amount.value += (1 - layer.amount.value) * ease;
     layer.glow.value += ((menus.starting >= 0 ? 2.6 : 1) - layer.glow.value) * ease;
-    // (a room that started: its map is asked for as a map change is; on it, made and warm, its match starts)
-    const room = entering?.match ?? null;
-    if (entering && room && menus.mapIn < 0) {
-      const there = scenario.id === room.setup.scenario && seed === room.setup.seed && made.seed === seed;
-      if (!entering.mapAsked || (!there && canStartMatch(menus, mapLoading))) {
-        entering.mapAsked = true;
-        menus.mapIn = 0.42;
-        layer.open.value = Math.min(layer.open.value, 0.9);
-      } else if (there && canStartMatch(menus, mapLoading)) return startOnline(room);
+    // (a room's map, its lobby's or its told match's, is asked for as a map change is: made and warm in the lobby (D53),
+    // the match starts on it at once; the server is told when it is there)
+    const told = entering?.match ?? null;
+    const lobby = !told && !online && session.room && session.room.state.state !== 'match' ? session.room : null;
+    const room = told ? told.setup : lobby ? lobby.state.options : null;
+    if (room && menus.mapIn < 0) {
+      const there = scenario.id === room.scenario && seed === room.seed && made.seed === seed;
+      const key = `${room.scenario}:${room.seed}`;
+      const at = performance.now();
+      if (key !== roomMap.key) Object.assign(roomMap, { key, since: at });
+      if (!there) {
+        // (a host that steps through the maps: only the one it stops on is made)
+        if (canStartMatch(menus, mapLoading) && (told || at - roomMap.since > 400)) {
+          menus.mapIn = told ? 0.2 : 0.42;
+          layer.open.value = Math.min(layer.open.value, 0.9);
+        }
+      } else if (canStartMatch(menus, mapLoading)) {
+        if (told) return startOnline(told);
+        const mine = lobby?.state.slots.find((q) => q.state === 'player' && q.member === lobby.me);
+        if (lobby && mine && !mine.warm && at - warmSaid > 1500) {
+          warmSaid = at;
+          session.send({ t: 'lobby.warm', rev: lobby.rev });
+        }
+      }
     }
     // another map: the colours shut over the old one, the map is made, they open on the new one
     if (menus.mapIn >= 0) {
@@ -2455,7 +2632,7 @@ function updateMenus(dt: number): void {
         menus.mapIn = -1;
         menus.meshed = workers === null;
         // (a room's map: its setup's; the local choice follows it, so the setup shows the map that is there)
-        if (room) [choice.scenario, choice.seed] = [room.setup.scenario, room.setup.seed];
+        if (room) [choice.scenario, choice.seed] = [room.scenario, room.seed];
         scenario = scenarioById(choice.scenario);
         seed = choice.seed;
         hud.seed.value = String(seed);
@@ -2470,7 +2647,7 @@ function updateMenus(dt: number): void {
         introT = -1;
         menus.time = 0;
       }
-    } else if (menus.meshed && menus.warm && layer.open.value < 1.4 && !room) {
+    } else if (menus.meshed && menus.warm && layer.open.value < 1.4 && !told) {
       if (layer.open.value === 0) setup.uncall();
       layer.open.value += dt * (0.35 + layer.open.value * 3.4);
       if (import.meta.env.DEV && layer.open.value >= 1.4) performance.mark('map:open');
@@ -3063,6 +3240,8 @@ let accumulator = 0;
 function step(input: Readonly<MatchInput>): boolean {
   mapSight ??= new MapSight(match);
   if (online?.lock) {
+    // (no connection: the match stands still till it is back)
+    if (session.link !== 'on') return false;
     const ok = online.step(input);
     if (ok) mapSight.tick();
     return ok;
@@ -3094,6 +3273,13 @@ function playOnline(): void {
   o.flush();
   const s = o.status(pauseMenu.open ? pauseReserve.left : null, tuning.hash);
   onlineStatus.show(s.text, s.warn);
+}
+/** Online, with the connection gone: the line over the match says so (the session is opening it again). */
+function sayLost(): void {
+  if ((online || entering) && session.link !== 'on') {
+    onlineStatus.show(failText('lost'), true);
+    if (entering) roomSay(failText('lost'));
+  }
 }
 /** Time per frame for indexing the drawn ground of a new map (ms). */
 const INDEX_MS = 3;
@@ -3253,6 +3439,7 @@ function frame(now: number): void {
     accumulator -= DT;
   }
   if (online) playOnline();
+  sayLost();
   syncTerrain();
   const alpha = accumulator / DT;
   holdMouse();
@@ -4000,7 +4187,7 @@ if (!menuAtStart) {
       document.getElementById('loading')?.remove();
       openSetup();
       // (a room's link, for whoever is known or has a seat there: into it now; anyone else, once through the gate)
-      if (pendingRoom && straightIn(pendingRoom)) enterPending();
+
     }
   };
   requestAnimationFrame(settle);
@@ -4131,10 +4318,10 @@ const debugApi = {
   match: () => match,
   /** Online: the room, the seat, the lockstep (its checkpoints). */
   online: () => online,
-  /** Online: the room being entered (its match, once the room started). */
+  /** Online: the room's match that was told and waits for its map. */
   entering: () => entering,
-  /** Into a room by its code, from the menus (as the hub's Join does). */
-  enterRoom,
+  /** Online: the connection (its link, its room, `request` to ask the server as the lobby does). */
+  session,
   leaveRoom,
   /** The player's account on the room server (to sign in from a script). */
   account,
