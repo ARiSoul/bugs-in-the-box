@@ -71,6 +71,9 @@ export class Client {
   aways: string[] = [];
   waits: [number, number | null][] = [];
   claims: ToClient2Of<'claimed'>[] = [];
+  /** The lists of rooms it was pushed, and the chat lines it was told (who, which). */
+  lists: ToClient2Of<'rooms'>[] = [];
+  said: [number, string][] = [];
   private sentChecks = 0;
   /** A checkpoint to send wrong (a tick; -1: none). */
   lie = -1;
@@ -169,6 +172,8 @@ export class Client {
       else if (m.t === 'away') this.aways.push(m.ask);
       else if (m.t === 'waiting') this.waits.push([m.seat, m.until]);
       else if (m.t === 'claimed') this.claims.push(m);
+      else if (m.t === 'rooms') this.lists.push(m);
+      else if (m.t === 'said') this.said.push([m.member, m.line]);
       else if (m.t === 'result') this.results.push(m);
     }
     return came;

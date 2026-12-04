@@ -1,4 +1,4 @@
-import { PROTOCOL2, readToClient2, type Build, type GuestId, type RoomState, type ToClient2, type ToServer2, type You } from './protocol2';
+import { PROTOCOL2, readToClient2, type Build, type GuestId, type RoomState, type ToClient2, type ToClient2Of, type ToServer2, type You } from './protocol2';
 import { seatKey, type TabStore } from './session';
 
 /**
@@ -72,6 +72,11 @@ export class OnlineSession {
   offset = 0;
   /** The server's limits and numbers, as `welcome` said them (how many rated games a day against one player, how long a ranked match waits). */
   limits: Readonly<Record<string, number>> = {};
+  /** The list of rooms as the server last pushed it, with how many are online and how many rooms wait (null: not told on this connection). */
+  rooms: ToClient2Of<'rooms'> | null = null;
+  /** Whether the list is watched (the server is told so on every connection), and the names this player blocks. */
+  private watching = false;
+  private blocks: readonly string[] = [];
   private socket: Socket | null = null;
   /** Which socket is the live one (an older one's events are dropped). */
   private live = 0;
@@ -332,6 +337,20 @@ export class OnlineSession {
     return this.now() + this.offset;
   }
 
+  /** The list of rooms is watched, or no more (the Play page is open, or a Quick Match room's lobby: §6.3, D55). */
+  watchRooms(on: boolean): void {
+    if (on === this.watching) return;
+    this.watching = on;
+    if (!on) this.rooms = null;
+    if (this.link === 'on') this.sendRaw({ t: 'rooms.watch', on });
+  }
+
+  /** The names this player blocks: the server is told the whole list, now and on every connection. */
+  setBlocks(names: readonly string[]): void {
+    this.blocks = [...names];
+    if (this.link === 'on') this.sendRaw({ t: 'blocks', names: this.blocks });
+  }
+
   private setRoom(room: InRoom | null): void {
     this.room = room;
     if (!room || (room.state.state !== 'countdown' && this.countdown !== null)) this.countdown = null;
@@ -382,6 +401,10 @@ export class OnlineSession {
           this.setRoom({ rev: m.room.rev, state: m.room.state, me: m.room.you });
           if (m.room.token) this.tab.setItem(seatKey(this.url, m.room.state.code), m.room.token);
         } else this.setRoom(null);
+        // (what the server keeps for a connection only: said again on each)
+        this.rooms = null;
+        if (this.blocks.length > 0) this.sendRaw({ t: 'blocks', names: this.blocks });
+        if (this.watching) this.sendRaw({ t: 'rooms.watch', on: true });
         this.changed();
         this.tell(m);
         // (the room it was in is not there any more: it closed while this side was away, or the server started again)
@@ -414,6 +437,17 @@ export class OnlineSession {
       case 'countdown':
         this.countdown = m.endsAt === null ? null : m.endsAt - this.offset;
         break;
+      case 'rooms':
+        this.rooms = m;
+        break;
+      case 'result':
+        // (an account's first online match is played: it is new no more, §5)
+        if (this.you?.first) {
+          const { first: _, ...you } = this.you;
+          this.you = you;
+          this.changed();
+        }
+        return this.tell(m);
       case 'closed':
       case 'kicked':
         if (this.room) this.tab.removeItem(seatKey(this.url, this.room.state.code));

@@ -258,6 +258,8 @@ export class EndScreen {
   private readonly maps = make('div', 'maps');
   private readonly again = make('button', 'play');
   private readonly back = make('button', 'ghost');
+  /** Online, after "Play the computer now": the room is listed again (§3.8). */
+  private readonly look = make('button', 'ghost look', 'Look for a player again');
   /** The next match is fought on the map as this one left it. */
   keeps = false;
 
@@ -267,16 +269,24 @@ export class EndScreen {
     this.again.setAttribute('aria-label', on ? 'Back to the lobby' : 'Play again');
     this.back.textContent = on ? 'Leave the room' : 'Change setup';
     this.maps.style.display = on ? 'none' : '';
+    if (!on) this.look.hidden = true;
   }
 
-  constructor(onAgain: () => void, onSetup: () => void) {
+  /** Whether "Look for a player again" is offered (the room's match was played against the computer for want of a player). */
+  looking(on: boolean): void {
+    this.look.hidden = !on;
+  }
+
+  constructor(onAgain: () => void, onSetup: () => void, onLook: () => void = () => {}) {
     this.root.id = 'ending';
     const row = make('div', 'row2');
     const { again, back, maps } = this;
     this.online(false);
     again.addEventListener('click', onAgain);
     back.addEventListener('click', onSetup);
-    row.append(again, back);
+    this.look.hidden = true;
+    this.look.addEventListener('click', onLook);
+    row.append(again, this.look, back);
     const of = [make('button', '', 'Fresh map'), make('button', '', 'Keep the damage')];
     const pick = (keeps: boolean): void => {
       this.keeps = keeps;

@@ -345,6 +345,7 @@ export class MatchRun {
       boons: (this.setup.teams[i].growth?.boons?.length ?? 0) > 0,
       stats: this.statsOf(i),
       ...(early && !this.quit.has(i) ? { still: true } : {}),
+      ...(seats[i]?.computer ? { computer: seats[i]?.computer } : {}),
     }));
     this.outcome = { ended: byLeave ? 'left' : 'over', seats: ends, rated: ends.map(() => ({ on: false })), quit: this.quit, early };
     if (!r) return;

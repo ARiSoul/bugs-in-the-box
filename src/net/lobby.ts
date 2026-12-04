@@ -117,6 +117,8 @@ export interface Lobby {
   readonly mapAt: number;
   readonly host: number;
   readonly auto: boolean;
+  /** A Quick Match room whose player chose to play the computer (D56): it may look for a player again (§3.8). */
+  readonly soloed: boolean;
   readonly ranked: boolean;
   readonly rated: { readonly on: boolean; readonly why?: string };
   readonly visibility: Visibility;
@@ -171,6 +173,8 @@ export type LobbyAction =
   | { readonly t: 'back' }
   | { readonly t: 'solo' }
   | { readonly t: 'casual' }
+  /** After "Play the computer now": the room is listed again, a Quick Match room with its seat open (§3.8). */
+  | { readonly t: 'again' }
   // the server's own (`who` is SYSTEM)
   /** Time went by: a countdown that is over starts the match. */
   | { readonly t: 'tick' }
@@ -220,7 +224,8 @@ export type LobbyCode =
   | 'ranked-teams'
   | 'ranked-leaves'
   | 'not-alone'
-  | 'not-auto';
+  | 'not-auto'
+  | 'not-soloed';
 
 /** A refusal: `code` is a fixed word the client words; `message` is English, for logs; `slot`: the one it is about. */
 export interface Refusal {
@@ -421,7 +426,7 @@ function member(who: Identity, id: number): DMember {
   };
 }
 
-const mayRank = (m: { readonly guest: boolean; readonly confirmed: boolean }): boolean => !m.guest && m.confirmed;
+export const mayRank = (m: { readonly guest: boolean; readonly confirmed: boolean }): boolean => !m.guest && m.confirmed;
 
 function applyRules(d: Draft, r: Rules): string[] {
   const what: string[] = [];
@@ -478,6 +483,7 @@ export function createLobby(room: NewRoom, host: Identity, now: number, draw: Dr
     mapAt: now - cfg.mapEveryMs,
     host: 0,
     auto,
+    soloed: false,
     ranked,
     rated: { on: ranked },
     visibility: room.solo !== undefined ? 'private' : (room.visibility ?? 'public'),
@@ -833,7 +839,27 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
         }
         d.visibility = 'private';
         d.auto = false;
+        d.soloed = true;
         beginCountdown(d, now, events);
+        return true;
+      }
+      case 'again': {
+        if (!isHost) return no('not-host', 'only the host looks for a player again');
+        if (!d.soloed) return no('not-soloed', 'only after Play the computer now');
+        if (d.state !== 'lobby' && d.state !== 'results') return no('state', 'not while a match is on');
+        // (§3.8: public and a Quick Match room again, the computer's seat open, the rules it was made with)
+        if (d.state === 'results') {
+          me.at = 'lobby';
+          toLobby();
+        }
+        for (const s of d.slots) if (s.state === 'computer') s.state = 'open';
+        d.visibility = 'public';
+        d.hostLocked = false;
+        applyRules(d, d.cfg.quick);
+        unreadyAll(d);
+        d.auto = true;
+        d.soloed = false;
+        events.push({ e: 'changed', what: ['visibility', 'slot'] });
         return true;
       }
       case 'casual': {
@@ -985,6 +1011,8 @@ export function actionOf(m: ToServer2): LobbyAction | null {
       return { t: 'solo' };
     case 'lobby.casual':
       return { t: 'casual' };
+    case 'lobby.again':
+      return { t: 'again' };
     default:
       return null;
   }
@@ -1025,6 +1053,7 @@ export function viewOf(l: Lobby, viewer: number): RoomState {
     state: l.state,
     host: l.host,
     auto: l.auto,
+    ...(l.soloed ? { soloed: true as const } : {}),
     ranked: l.ranked,
     rated: l.rated,
     visibility: l.visibility,
@@ -1070,6 +1099,7 @@ export function lobbyOf(view: RoomState, mine?: Mine, cfg: LobbyConfig = DEFAULT
     mapAt: Number.MIN_SAFE_INTEGER,
     host: view.host,
     auto: view.auto,
+    soloed: view.soloed === true,
     ranked: view.ranked,
     rated: view.rated,
     visibility: view.visibility,

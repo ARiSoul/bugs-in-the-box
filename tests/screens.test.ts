@@ -5,7 +5,8 @@ import { RETRY_S } from '../src/net/onlineSession';
 import type { RoomRow } from '../src/net/protocol2';
 import { guestWhy } from '../src/ui/screens/gate';
 import { homeFocus } from '../src/ui/screens/home';
-import { codeTyped, roomLines, until } from '../src/ui/screens/playPage';
+import { rowLines } from '../src/online/finding';
+import { codeTyped, until } from '../src/ui/screens/playPage';
 import { Router, screenOf, type HistoryLike, type Screen } from '../src/ui/screens/router';
 
 /** A browser's history, as far as the router uses it: entries with a state, back to the one under. */
@@ -156,8 +157,8 @@ describe('the Play page', () => {
 
   it("a room's row says who made it, where, how full it is and by what rules", () => {
     const row: RoomRow = { code: 'K7QF', host: { name: 'Ana' }, players: [1, 3], computers: 1, ranked: false, scenario: 'desk', mode: 'ffa', bugs: 3, turnSeconds: 30, since: 0 };
-    expect(roomLines(row, 'Desk')).toEqual(['Ana · Desk', '1 of 3 players · 1 computer · 3 bugs a team · 30 s a turn']);
-    expect(roomLines({ ...row, host: { name: '' }, players: [2, 4], computers: 0, bugs: 1 }, 'Desk')).toEqual(['A player · Desk', '2 of 4 players · 1 bug a team · 30 s a turn']);
+    expect(rowLines(row, 'Desk', 30_000)).toEqual(['Ana · Desk', 'Free for all · 1/3 players · 1 computer · 3 bugs a team · 30 s a turn · waiting just now']);
+    expect(rowLines({ ...row, host: { name: '' }, players: [1, 2], computers: 0, bugs: 1 }, 'Desk', 5 * 60_000)).toEqual(['A player · Desk', '1 v 1 · 1/2 players · 1 bug a team · 30 s a turn · waiting 5 min']);
   });
 
   it('says how long till the day ends', () => {

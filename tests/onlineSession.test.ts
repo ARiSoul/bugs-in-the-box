@@ -157,7 +157,7 @@ describe("the online side's connection", () => {
     expect(tab.getItem(`room:http://game.test:8787:${code}`)).toMatch(/.+/);
     expect(await ask(net, s.request({ t: 'lobby.options', options: { turnSeconds: 45 } }))).toEqual({ ok: true });
     expect(s.room?.state.options.turnSeconds).toBe(45);
-    expect(await ask(net, s.request({ t: 'say', line: 'hello' }))).toMatchObject({ ok: false, code: 'unavailable' });
+    expect(await ask(net, s.request({ t: 'lobby.invite', user: 'Eva' }))).toMatchObject({ ok: false, code: 'unavailable' });
   });
 
   it('with no connection a request is refused at once; one that gets no answer has none after ten seconds', async () => {
@@ -407,5 +407,69 @@ describe("the online side's connection", () => {
   it('knows no screen, no socket of the browser and no timer of the page', () => {
     const code = readFileSync('src/net/onlineSession.ts', 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
     expect(code.match(/\b(document|window|location|sessionStorage|localStorage|WebSocket|setTimeout|setInterval|performance)\b/)).toBeNull();
+  });
+});
+
+describe('the online side: the list of rooms and the block list (P3)', () => {
+  it('watches the list of rooms: the server pushes it with the counts, and again on a new connection', () => {
+    const w = world('Ana');
+    const { net, s, changes } = setUp({ guest: guest('Rui', 'b') }, w);
+    s.start();
+    net.flush();
+    expect(s.rooms).toBeNull();
+    s.watchRooms(true);
+    net.flush();
+    expect(s.rooms).toMatchObject({ list: [], online: 1, waiting: 0 });
+    // (someone makes a public room: it comes by itself, within the server's two seconds)
+    const other = new Client(w);
+    other.hello({ session: w.sessions[0] });
+    expect(other.ask({ t: 'room.create', options: QUICK, visibility: 'public', ranked: false })).toBe('ok');
+    const before = changes.n;
+    net.pass(s, 3);
+    expect(s.rooms).toMatchObject({ online: 2, waiting: 1 });
+    expect(s.rooms?.list[0]).toMatchObject({ code: other.state?.code, host: { name: 'Ana' } });
+    expect(changes.n).toBeGreaterThan(before);
+    // (the connection drops and comes back: it is watched again, with nothing asked of the page)
+    net.drop();
+    net.pass(s, 3);
+    expect(s.link).toBe('on');
+    expect(s.rooms).toMatchObject({ online: 2, waiting: 1 });
+    // (no more: the list is forgotten, and nothing more comes)
+    s.watchRooms(false);
+    net.flush();
+    expect(s.rooms).toBeNull();
+    expect(other.ask({ t: 'room.leave' })).toBe('ok');
+    net.pass(s, 3);
+    expect(s.rooms).toBeNull();
+  });
+
+  it('tells the server the names it blocks, now and on every connection: Quick Match keeps the two apart', async () => {
+    const w = world('Ana');
+    const { net, s } = setUp({ guest: guest('Rui', 'b') }, w);
+    s.setBlocks(['Ana']);
+    s.start();
+    net.flush();
+    const ana = new Client(w);
+    ana.hello({ session: w.sessions[0] });
+    expect(ana.ask({ t: 'room.quick', ranked: false })).toBe('ok');
+    expect(await ask(net, s.request({ t: 'room.quick', ranked: false }))).toEqual({ ok: true });
+    expect(s.room?.state.code).not.toBe(ana.state?.code);
+    expect(s.room?.state).toMatchObject({ auto: true, host: s.room?.me });
+    expect(await ask(net, s.request({ t: 'room.leave' }))).toEqual({ ok: true });
+    // (a new connection, the block taken back meanwhile: Ana's room it is)
+    net.drop();
+    s.setBlocks([]);
+    net.pass(s, 3);
+    expect(await ask(net, s.request({ t: 'room.quick', ranked: false }))).toEqual({ ok: true });
+    expect(s.room?.state.code).toBe(ana.state?.code);
+  });
+
+  it('an account with no online match yet is told so', () => {
+    const w = world('Ana');
+    const { net, s } = setUp({ session: w.sessions[0] }, w);
+    s.start();
+    net.flush();
+    expect(s.you?.first).toBe(true);
+    expect(s.limits).toMatchObject({ quickBugs: 3, quickTurnSeconds: 30, quickWind: 1, quickBoxes: 1, quickLevels: 0 });
   });
 });

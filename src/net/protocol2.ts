@@ -116,6 +116,8 @@ export interface RoomState {
   readonly host: number;
   /** Made by Quick Match: the last Ready starts it. */
   readonly auto: boolean;
+  /** A Quick Match room whose player plays the computer (D56): its host may look for a player again (§3.8). */
+  readonly soloed?: true;
   readonly ranked: boolean;
   /** Whether the next match will be rated, and why not. */
   readonly rated: { readonly on: boolean; readonly why?: string };
@@ -145,6 +147,9 @@ export interface RoomRow {
   /** When it was made (server ms). */
   readonly since: number;
 }
+
+/** How many names a client may block (§7's limit for an account's). */
+export const BLOCKS_MOST = 200;
 
 // ---- client to server ----
 
@@ -185,6 +190,8 @@ type ToServerBody =
   | { readonly t: 'room.quick'; readonly ranked: boolean }
   | { readonly t: 'room.join'; readonly code: string }
   | { readonly t: 'room.leave' }
+  /** The names this client blocks (kept on the client until accounts keep them): the whole list, each time it changes. */
+  | { readonly t: 'blocks'; readonly names: readonly string[] }
   // the lobby
   | { readonly t: 'lobby.options'; readonly options: OptionsChange }
   | { readonly t: 'lobby.shuffle' }
@@ -205,6 +212,8 @@ type ToServerBody =
   | { readonly t: 'lobby.back' }
   | { readonly t: 'lobby.solo' }
   | { readonly t: 'lobby.casual' }
+  /** After "Play the computer now": listed again, a Quick Match room with its seat open (§3.8). */
+  | { readonly t: 'lobby.again' }
   | { readonly t: 'here' }
   | { readonly t: 'invite.seen'; readonly code: string; readonly how: 'seen' | 'dismissed' }
   /** A quick chat line, by its id. */
@@ -231,6 +240,8 @@ export interface You {
   /** The player level (an account's). */
   readonly level?: number;
   readonly confirmed: boolean;
+  /** An account with no online match yet (§3.4, §5). */
+  readonly first?: boolean;
 }
 
 export type ByeCode = 'protocol' | 'build' | 'full' | 'banned' | 'replaced' | 'idle' | 'flood' | 'restart';
@@ -248,6 +259,8 @@ export type Result2 = Omit<Result1, 'players'> & {
   readonly players: readonly (Result1['players'][number] & { readonly rated: boolean; readonly why?: string; readonly left?: 'leave' | 'gone' | 'desync'; readonly would?: { readonly xp: number } })[];
   readonly ended: 'over' | 'left';
   readonly next: number;
+  /** For an account, after a match against the computer alone: its experience of that kind today, and the day's cap (O7). */
+  readonly computer?: { readonly today: number; readonly cap: number };
 };
 
 export type ToClient2 =
@@ -406,6 +419,7 @@ function readBody(m: Obj): ToServerBody | null {
     case 'lobby.back':
     case 'lobby.solo':
     case 'lobby.casual':
+    case 'lobby.again':
     case 'here':
     case 'loaded':
       return { t: m.t };
@@ -465,6 +479,8 @@ function readBody(m: Obj): ToServerBody | null {
       return isName(m.user) ? { t: 'lobby.invite', user: m.user } : null;
     case 'invite.seen':
       return isCode(m.code) && (m.how === 'seen' || m.how === 'dismissed') ? { t: 'invite.seen', code: m.code, how: m.how } : null;
+    case 'blocks':
+      return Array.isArray(m.names) && m.names.length <= BLOCKS_MOST && m.names.every((q) => isName(q)) ? { t: 'blocks', names: [...(m.names as string[])] } : null;
     case 'say':
       return text(m.line, ID_MOST, ID_RULE) ? { t: 'say', line: m.line } : null;
     case 'inputs':
@@ -571,6 +587,7 @@ export function readRoomState(v: unknown): RoomState | null {
     state: v.state,
     host: v.host,
     auto: v.auto,
+    ...(v.soloed === true ? { soloed: true as const } : {}),
     ranked: v.ranked,
     rated: v.rated.why === undefined ? { on: v.rated.on } : { on: v.rated.on, why: v.rated.why },
     visibility: v.visibility,

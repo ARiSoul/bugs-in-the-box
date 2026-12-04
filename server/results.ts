@@ -5,6 +5,8 @@ import { idle, pairs, rate, type Rating } from './glicko';
 import type { Kept, PlayerRecord, Store, User } from './store';
 
 const DAY = 24 * 3600 * 1000;
+/** Where an account's experience of a day against the computer is kept (beside its goals' progress, by this key). */
+const computerKey = (now: number): string => `xp-computer:${Math.floor(now / DAY)}`;
 
 /** A seat as a match ended: whose (an account, or none), its name and species, where it finished, whether it had left, what it did. */
 export interface SeatEnd {
@@ -19,6 +21,8 @@ export interface SeatEnd {
   readonly boons?: boolean;
   /** Its rating does not move, whatever the others' do (who stayed when a ranked match was left early: D38). */
   readonly still?: boolean;
+  /** A computer's own seat: its skill (absent: a player's, whoever plays it at the end). */
+  readonly computer?: string;
 }
 
 /** Whether a seat's match was rated, and why not (`daily-cap`, `early-leave`, `no-result`). */
@@ -35,6 +39,8 @@ export interface HeldMatch {
   readonly stats: Readonly<Record<string, number>>;
   /** The experience it is worth. */
   readonly xp: number;
+  /** Played against the computer alone: the day's cap applies as it is claimed (O7). */
+  readonly computer?: boolean;
 }
 
 /** A match that ended, as its room has it. */
@@ -49,6 +55,11 @@ export interface Ended {
   readonly seats: readonly SeatEnd[];
   /** Kept, and rated for nobody: why (`no-result`: a ranked match both players left). */
   readonly unrated?: string;
+}
+
+/** The experience an account got today (UTC) from matches against the computer alone, and the day's cap (O7). */
+export function computerXp(store: Pick<Store, 'goalProgress'>, config: Config, user: number, now: number): { today: number; cap: number } {
+  return { today: store.goalProgress(user, computerKey(now)).value, cap: config.get('computerDaily') };
 }
 
 /**
@@ -108,21 +119,59 @@ export class Results {
     return a !== b && (cap <= 0 || this.store.pairGames(a, b, Math.floor(now / DAY)) < cap);
   }
 
-  /** The experience a seat's match is worth to whoever played it to the end (it depends only on the match). */
-  worthOf(s: Pick<SeatEnd, 'stats' | 'place'>): number {
-    return worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp;
+  /**
+   * What a seat's match was played against: `human`, or, when every other seat was a computer's own, the weakest of
+   * them (O7: experience against the computer is scaled by its skill).
+   */
+  versusOf(seats: readonly Pick<SeatEnd, 'computer'>[], seat: number): string {
+    const others = seats.filter((_, i) => i !== seat);
+    if (others.length === 0 || others.some((s) => s.computer === undefined)) return 'human';
+    return ['easy', 'normal', 'hard'].find((k) => others.some((s) => s.computer === k)) ?? 'hard';
   }
 
-  /** A guest's held match is counted, now, for the account that claims it (D65): its experience, and that account's open goals it moves. Never a rating. */
+  /** The experience a seat's match is worth to whoever played it to the end (it depends only on the match, and on what it was against). */
+  worthOf(s: Pick<SeatEnd, 'stats' | 'place'>, versus = 'human'): number {
+    const xp = worth({ damage: s.stats.damage ?? 0, kills: s.stats.kills ?? 0, blocked: s.stats.blocked ?? 0, boxes: s.stats.boxes ?? 0 }, s.place === 1, 'human').xp;
+    const c = this.config;
+    const k = versus === 'human' ? 1 : versus === 'easy' ? c.get('computerEasy') : versus === 'normal' ? c.get('computerNormal') : c.get('computerHard');
+    return Math.round(xp * k);
+  }
+
+  /** The experience an account got today (UTC) from matches against the computer alone, and the day's cap (O7). */
+  computerXp(user: number, now: number): { today: number; cap: number } {
+    return computerXp(this.store, this.config, user, now);
+  }
+
+  /** Experience from a match against the computer alone, given to an account: what is left of the day's cap of it. */
+  private capped(user: number, xp: number, now: number): number {
+    const { today, cap } = this.computerXp(user, now);
+    const got = Math.max(0, Math.min(xp, cap - today));
+    if (got > 0) this.store.setGoalProgress(user, computerKey(now), today + got, null);
+    return got;
+  }
+
+  /** Whether an account has a match kept (one it played online). */
+  played(user: number): boolean {
+    return this.store.matchesOf(user, 1).length > 0;
+  }
+
+  /** A guest's held match, counted for the account it became (D65): its experience (once), and the goals it moves. */
   claim(user: User, held: HeldMatch, now: number): { xp: number; goals: GoalView[] } {
-    if (held.xp > 0) this.store.addXp(user.id, held.species, held.xp);
-    return { xp: held.xp, goals: this.goals.count(user, { species: held.species, scenario: held.scenario, ranked: false, won: held.won, stats: held.stats }, now) };
+    const xp = held.computer ? this.capped(user.id, held.xp, now) : held.xp;
+    if (xp > 0) this.store.addXp(user.id, held.species, xp);
+    return { xp, goals: this.goals.count(user, { species: held.species, scenario: held.scenario, ranked: false, won: held.won, stats: held.stats }, now) };
   }
 
   /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, whether each was rated, the experience each account got, and its goals that moved. */
   finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][]; rated: Rated[] } {
     // (experience, as the game counts it, for every account that played to the end)
-    const xp = e.seats.map((s) => (s.user && !s.left ? this.worthOf(s) : 0));
+    // (against the computer alone: scaled by its skill, and no more than the day's cap of it, O7)
+    const xp = e.seats.map((s, i) => {
+      if (!s.user || s.left) return 0;
+      const versus = this.versusOf(e.seats, i);
+      const raw = this.worthOf(s, versus);
+      return versus === 'human' ? raw : this.capped(s.user.id, raw, e.ended);
+    });
     e.seats.forEach((s, i) => {
       if (s.user && xp[i] > 0) this.store.addXp(s.user.id, s.species, xp[i]);
     });

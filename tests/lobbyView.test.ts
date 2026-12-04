@@ -297,7 +297,7 @@ describe("what the server's refusals say (§12)", () => {
     const codes = [...readFileSync('src/net/lobby.ts', 'utf8').matchAll(/no\('([a-z-]+)'/g)].map((m) => m[1]);
     expect(codes.length).toBeGreaterThan(10);
     // (but the server's own actions, which no player sends)
-    for (const code of new Set(codes)) if (!/^not-(auto|system)$/.test(code)) expect(failText(code), code).not.toBe('That could not be done.');
+    for (const code of new Set(codes)) if (!/^not-(auto|system|soloed)$/.test(code)) expect(failText(code), code).not.toBe('That could not be done.');
     for (const code of ['ranked-leaves', 'ranked-members', 'room-ranked', 'claimed']) expect(failText(code), code).not.toBe('That could not be done.');
   });
 });
