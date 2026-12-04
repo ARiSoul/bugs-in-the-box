@@ -13,6 +13,12 @@
  *
  * `ROUNDS=2` plays two matches in the same room and the same pages: the first to its end (one bug a team), then the
  * results, back to the lobby by the end screen's own button, Ready and Start again. A page that was loaded again fails it.
+ *
+ * `RANKED=1` plays a ranked room instead (once, whatever maps are named; two teams): each page makes an account
+ * through the game's own account client and its email is confirmed with the link the server writes in its log (it has
+ * no mailer here), the first makes the ranked room, the other enters by its link; each picks, and neither page may
+ * hold the other's pick before the match; with `ROUNDS=2` the first match is played to its end by the ranked preset,
+ * its result must move the rating, and the lobby that follows must have another map.
  */
 import { spawn } from 'node:child_process';
 import { seatKey } from '../src/net/session';
@@ -35,9 +41,16 @@ const LEAVE = Number(process.env.LEAVE ?? 0);
 const AWAY = 25;
 /** How many matches the same room and the same pages play, one after another. */
 const ROUNDS = Number(process.env.ROUNDS ?? 1);
+/** A ranked room, between two accounts made here. */
+const RANKED = process.env.RANKED === '1';
+/** The test accounts' password: made for this run, for the scratch server only. */
+const PASSWORD = `e2e-${Math.random().toString(36).slice(2)}-${Date.now()}`;
 
 const server = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], { env: { ...process.env, PORT: String(SERVER_PORT), DB: ':memory:' }, stdio: ['ignore', 'pipe', 'pipe'] });
 server.stderr.on('data', (d) => process.stderr.write(`[server] ${d}`));
+/** What the server wrote in its log (the emails it would have sent are there, with their links). */
+let serverLog = '';
+server.stdout.on('data', (d) => (serverLog += String(d)));
 /** Every page open now: closed, with the server, however the run ends. */
 const open_: Page[] = [];
 const cleanUp = (): void => {
@@ -79,15 +92,42 @@ const page = async (address: string): Promise<Page> => {
   return p;
 };
 
+/**
+ * The page makes an account, as the game's account pane does, and its email is confirmed with the link of the server's
+ * log; then the page is loaded again on `address`, and is that account from its first message. '': done.
+ */
+async function signUp(p: Page, n: number, address: string): Promise<string> {
+  const name = `Bot${n}x${Date.now() % 1_000_000}`;
+  const email = `${name.toLowerCase()}@example.test`;
+  const made = String(await p.run(`__debug.account.signUp(${JSON.stringify(name)}, ${JSON.stringify(email)}, ${JSON.stringify(PASSWORD)}, location.origin + '/').then((r) => (r.ok ? (r.value ? 'ok' : 'not signed in') : r.why))`));
+  if (made !== 'ok') return `SIGNUP ${made}`;
+  let token = '';
+  for (let i = 0; i < 40 && !token; i++) {
+    token = new RegExp(`to ${email}:[\\s\\S]*?confirm=([A-Za-z0-9_.-]+)`).exec(serverLog)?.[1] ?? '';
+    if (!token) await sleep(250);
+  }
+  if (!token) return 'NO-CONFIRM-LINK';
+  const r = await fetch(`http://localhost:${SERVER_PORT}/api/confirm`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token }) });
+  if (!r.ok) return `CONFIRM ${r.status}`;
+  // (the session is kept in the page's data: given a moment to be written, then the page anew)
+  await sleep(1500);
+  await p.send('Page.navigate', { url: address });
+  if (!(await until(p, "__debug.session.link==='on'&&!!__debug.session.you&&__debug.session.you.kind==='account'&&__debug.session.you.confirmed", 90000))) return 'NOT-CONFIRMED';
+  return '';
+}
+
 let failed = 0;
-for (const sc of SCENARIOS) {
-  if (only && !only.includes(sc.id)) continue;
+for (const sc of RANKED ? SCENARIOS.slice(0, 1) : SCENARIOS) {
+  if (!RANKED && only && !only.includes(sc.id)) continue;
   const pages: (Page | null)[] = [];
   /** When each page's life began (`performance.timeOrigin`), once it is in the room: a later match must find it unchanged. */
   const lives: (number | null)[] = [];
   const fail = (why: string): void => {
     failed++;
-    console.log(`${why.padEnd(7)} ${sc.id.padEnd(10)} ${teams} teams`);
+    console.log(`${why.padEnd(7)} ${(RANKED ? 'ranked' : sc.id).padEnd(10)} ${teams} teams`);
+  };
+  const closeAll = (): void => {
+    for (const p of pages) p?.close();
   };
   // ---- the first page makes the room, in the hub; the others enter its lobby by its link
   pages.push(await page(`${game}?${query}&menu=online`));
@@ -96,8 +136,16 @@ for (const sc of SCENARIOS) {
     for (const p of pages) p?.close();
     continue;
   }
+  if (RANKED) {
+    const why = teams !== 2 ? 'TEAMS (a ranked room has two)' : await signUp(pages[0] as Page, 0, `${game}?${query}&menu=online`);
+    if (why) {
+      fail(why);
+      closeAll();
+      continue;
+    }
+  }
   const options = (round: number): Record<string, unknown> => ({ scenario: sc.id, bugs: round < ROUNDS - 1 ? 1 : 2, turnSeconds: 15 });
-  const made = await ask(pages[0], { t: 'room.create', options: { ...options(0), teams }, visibility: 'private', ranked: false });
+  const made = await ask(pages[0], RANKED ? { t: 'room.create', options: {}, visibility: 'private', ranked: true } : { t: 'room.create', options: { ...options(0), teams }, visibility: 'private', ranked: false });
   const code = String(await pages[0]?.run('__debug.session.room.state.code'));
   if (made !== 'ok' || !/^[A-Z0-9]{4}$/.test(code)) {
     fail(`NO-ROOM ${made}`);
@@ -105,12 +153,27 @@ for (const sc of SCENARIOS) {
     continue;
   }
   const link = `${game}?room=${code}&${query}`;
-  for (let s = 1; s < teams; s++) pages.push(await page(link));
+  if (RANKED) {
+    // (the other account is made first, in the hub; then it enters by the room's link)
+    const p = await page(`${game}?${query}&menu=online`);
+    pages.push(p);
+    const why = (await until(p, "__debug.session.link==='on'")) ? await signUp(p, 1, link) : 'NO-HUB';
+    if (why) {
+      fail(why);
+      closeAll();
+      continue;
+    }
+  } else for (let s = 1; s < teams; s++) pages.push(await page(link));
+  /** The map of the ranked room's last match: the next is another (D35). */
+  let lastMap = '';
   for (let round = 0; round < ROUNDS; round++) {
     // ---- the lobby: everyone in it and seated, each with a creature of its own, the others ready, the host starts
     const seated = await until(pages[0], `(()=>{const r=__debug.session.room;return !!r&&r.state.state==='lobby'&&r.state.members.length===${teams}&&r.state.members.every((m)=>m.here&&m.at==='lobby')&&r.state.slots.filter((q)=>q.state==='player').length===${teams}})()`, 90000);
     let why = seated ? '' : 'NO-LOBBY';
-    if (!why && round > 0) {
+    const map = String(await pages[0]?.run('__debug.session.room.state.options.scenario'));
+    if (!why && RANKED && map === lastMap) why = `SAME-MAP ${map}`;
+    lastMap = map;
+    if (!why && round > 0 && !RANKED) {
       // (the host changes the rules for the next match: the lobby is the same room's)
       await sleep(2500);
       const changed = await ask(pages[0], { t: 'lobby.options', options: options(round) });
@@ -127,6 +190,16 @@ for (const sc of SCENARIOS) {
     for (let s = 1; s < teams && !why; s++) {
       const ready = await ask(pages[s], { t: 'lobby.ready', on: true });
       if (ready !== 'ok') why = `READY ${ready}`;
+    }
+    // (a ranked room: no page holds the other's pick, picked and ready as it is; and the host may not remove the other)
+    for (let s = 0; s < teams && !why && RANKED; s++) {
+      await sleep(500);
+      const hidden = await pages[s]?.run("(()=>{const r=__debug.session.room;const o=r.state.slots.filter((q)=>q.state==='player'&&q.member!==r.me);return o.length===1&&o.every((q)=>q.species===''&&q.classes.length===0)&&!/(ant|spider|cockroach|bee)/.test(JSON.stringify(o))})()");
+      if (hidden !== true) why = `PICK-SHOWN (seat ${s})`;
+    }
+    if (!why && RANKED) {
+      const kicked = await ask(pages[0], { t: 'lobby.kick', member: Number(await pages[1]?.run('__debug.session.room.me')) });
+      if (kicked !== 'ranked') why = `KICK ${kicked}`;
     }
     if (!why) {
       await sleep(600);
@@ -192,6 +265,7 @@ for (const sc of SCENARIOS) {
       for (let s = 0; s < teams && verdict === 'ok'; s++) {
         const result = await until(pages[s], "(()=>{const e=document.getElementById('ending');return !!e&&!e.hidden&&__debug.session.room.state.state==='results'&&(e.querySelector('.rated')?.textContent||'')})()", 60000);
         if (!result) verdict = `NO-RESULT (seat ${s})`;
+        else if (RANKED && !/rating \d+ → \d+ \([+-]\d+\)/.test(String(result))) verdict = `NOT-RATED (seat ${s}: ${String(result).split('\n')[0]})`;
         else if (process.env.VERBOSE) console.log(`  seat ${s}: ${String(result).split('\n')[0]}`);
       }
       for (let s = 0; s < teams && verdict === 'ok'; s++) {
@@ -200,7 +274,7 @@ for (const sc of SCENARIOS) {
       }
     }
     if (verdict !== 'ok') failed++;
-    console.log(`${verdict.padEnd(7)} ${sc.id.padEnd(10)} ${teams} teams${ROUNDS > 1 ? ` · match ${round + 1} of the same room` : ''} · ${Math.round((Date.now() - t0) / 1000)} s · ${said}`);
+    console.log(`${verdict.padEnd(7)} ${(RANKED ? `ranked ${map}` : sc.id).padEnd(10)} ${teams} teams${ROUNDS > 1 ? ` · match ${round + 1} of the same room` : ''} · ${Math.round((Date.now() - t0) / 1000)} s · ${said}`);
     if (verdict !== 'ok') break;
   }
   for (const p of pages) p?.close();
