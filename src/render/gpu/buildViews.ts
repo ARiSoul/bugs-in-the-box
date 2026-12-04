@@ -323,7 +323,8 @@ export class BuildViews {
       const o = new THREE.Mesh(speck, m);
       o.position.y = -500;
       o.frustumCulled = false;
-      o.castShadow = m === this.material;
+      // (as what is built is drawn: it casts a shadow and takes one, which is another pipeline than one that only casts)
+      o.castShadow = o.receiveShadow = m === this.material;
       this.root.add(o);
     }
   }
