@@ -157,6 +157,22 @@ describe('a room', () => {
     expect(c.inbox.some((m) => m.t === 'error' && /full/.test(m.message))).toBe(true);
   });
 
+  it('a checkpoint sent ahead of ticks that never came (the connection went first) is not held against the seat that comes back', () => {
+    const { rooms, a, b } = room();
+    playOut(rooms, a, b, 30);
+    // (its page stepped on to a checkpoint and sent it, but not yet the last ticks before it; then its connection went)
+    a.say({ t: 'check', tick: EVERY, digest: 'deadbeef' });
+    rooms.gone(a.peer);
+    const back = new Client(rooms, 'Ana');
+    back.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token: a.token });
+    back.read();
+    b.read();
+    expect(back.seat).toBe(0);
+    playOut(rooms, back, b, 300);
+    expect([back.desync, b.desync, rooms.byCode.get(a.code)?.run?.desync]).toEqual([-1, -1, -1]);
+    expect(back.lock?.digests).toEqual(rooms.byCode.get(a.code)?.run?.lock.digests.slice(0, back.lock?.digests.length));
+  });
+
   it('a client whose match goes another way is told, at its checkpoint', () => {
     const { rooms, a, b } = room();
     let pushed = false;

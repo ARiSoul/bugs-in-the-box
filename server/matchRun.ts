@@ -145,6 +145,9 @@ export class MatchRun {
   back(seat: number): void {
     this.ready.delete(seat);
     this.loading.set(seat, this.room.clock());
+    // (checkpoints its page sent for ticks the server never got from it, its last ticks not sent: the page it had went
+    // its own way there; it plays those ticks anew from where the server is, and they would be told as a desync)
+    for (const by of this.early.values()) by.delete(seat);
     if (this.stand.has(seat)) {
       this.flush();
       this.stand.delete(seat);
