@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beginSignIn, endSignIn, failureText, onlineServer, originOf, seatKey, Sessions, type Kept, type TabStore } from '../src/net/session';
+import { beginSignIn, endSignIn, onlineServer, originOf, seatKey, Sessions, type Kept, type TabStore } from '../src/net/session';
 
 const kept = (first: Record<string, unknown> = {}): Kept & { all: Record<string, unknown> } => {
   const all: Record<string, unknown> = { ...first };
@@ -157,18 +157,5 @@ describe('seats', () => {
     expect(seatKey('ws://localhost:8787', 'K7QF')).not.toBe(seatKey('ws://localhost:8795', 'K7QF'));
     expect(seatKey('ws://localhost:8787', 'K7QF')).not.toBe(seatKey('ws://localhost:8787', 'K7QG'));
     expect(seatKey('ws://localhost:8787', 'K7QF')).toBe(seatKey('http://localhost:8787', 'K7QF'));
-  });
-});
-
-describe('what a failure says (§12)', () => {
-  it("the room server's words become the player's", () => {
-    expect(failureText('no room ZZZZ')).toBe('No room with that code. It may have started or closed.');
-    expect(failureText('room K7QF is full')).toBe('That room is full.');
-    expect(failureText('a ranked room needs an account with its email confirmed')).toBe('Ranked needs an account with a confirmed email.');
-    expect(failureText('no room server at ws://localhost:8795')).toBe('The game server does not answer.');
-    expect(failureText('the room server did not answer')).toBe('The game server does not answer.');
-    expect(failureText('not understood (protocol 1)')).toBe('The game was updated. Reload to play online.');
-    expect(failureText('this room cannot start: no map')).toBe('This match could not be made.');
-    expect(failureText('something else')).toBe('something else.');
   });
 });

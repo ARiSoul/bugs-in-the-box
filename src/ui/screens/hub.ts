@@ -1,27 +1,30 @@
 import type { AccountClient, GoalsPage as GoalsData, Me } from '../../net/account';
+import type { OnlineSession } from '../../net/onlineSession';
+import { roomLine } from '../../online/lobbyView';
+import { failText } from '../../online/texts';
 import type { AccountPane } from '../accountPane';
 import { GoalsPage, lookName } from '../goalsPage';
 import { RankingsPage } from '../rankingsPage';
 import { AccountPage } from './accountPage';
 import { button, el } from './dom';
 import { GUEST_LINE, guestWhy } from './gate';
+import { LobbyPage, type LobbyHooks } from './lobby';
 import { PlayPage, type PlayHooks } from './playPage';
 
-/** The hub's pages. */
-export type HubPage = 'play' | 'goals' | 'rankings' | 'friends' | 'account';
+/** The hub's pages (`room`: the lobby of the room the player is in). */
+export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account';
 
-export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest'> {
+export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn'>, LobbyHooks {
   /** The guest's name kept in the client's data ('': none). */
   guestName(): string;
   setGuest(name: string): void;
   /** Back to the first page. */
   onBack(): void;
+  /** The page is loaded again (the game was updated). */
+  onReload(): void;
   /** In development: how the server is started, said with "does not answer". */
   dev: boolean;
 }
-
-/** How the hub stands with the server. */
-type Link = 'connecting' | 'on' | 'off';
 
 const PAGES: readonly (readonly [HubPage, string, string])[] = [
   ['play', 'Play', 'rooms, a code, the computer'],
@@ -32,14 +35,12 @@ const PAGES: readonly (readonly [HubPage, string, string])[] = [
 ];
 /** The pages a guest has no use for: they lead to signing in. */
 const NEEDS_ACCOUNT: readonly HubPage[] = ['goals', 'friends'];
-/** The waits before the server is asked again by itself, in seconds (the last one goes on). */
-export const RETRY_AFTER: readonly number[] = [1, 2, 4, 8, 15];
 
 /**
- * The online side's frame (online plan, §3.3): a full screen with a top bar (Back, the player's card, how the server
- * stands), a side menu (Play, Goals, Rankings, Friends, Account) and the chosen page. Everything of the server is
- * here and nowhere else: it is asked nothing until the hub (or the gate) is up. In this phase the hub has no
- * connection of its own (protocol 1 has none outside a room): its light says whether the server answers.
+ * The online side's frame (online plan, §3.3): a full screen with a top bar (Back, the player's card, how the
+ * connection stands), a side menu (Room while in one, Play, Goals, Rankings, Friends, Account) and the chosen page.
+ * The room the player is in is a page of the hub (D57): on any other page a bar says how the room stands, with the
+ * way back to it. How the connection stands is the online session's to know; the hub shows it, and words what stopped it.
  */
 export class Hub {
   readonly root = el('div');
@@ -47,42 +48,49 @@ export class Hub {
   private readonly light = el('span', 'hub-light');
   private readonly menu = el('nav', 'hub-menu');
   private readonly slot = el('div', 'hub-page');
+  private readonly lostBar = el('div', 'hub-bar lost');
+  private readonly roomBar = el('div', 'hub-bar');
   private readonly toasts = el('div', 'hub-toasts');
   private readonly block = el('div', 'hub-block');
   private readonly play: PlayPage;
+  private readonly lobby: LobbyPage;
   private readonly goalsPage: GoalsPage;
   private readonly rankings: RankingsPage;
   private readonly account: AccountPage;
   private readonly friends = el('div', 'hub-part');
   private page: HubPage = 'play';
   private open = false;
-  private link: Link = 'connecting';
   private me: Me | null = null;
   private goals: GoalsData | null = null;
-  /** The server is being asked now. */
-  private asking = false;
-  private retries = 0;
   /** The line the Play page says (why the last join failed), till the player goes to another page. */
   private note = '';
-  private timer = 0;
   /** Which asking of the server the hub waits for (an older answer is dropped). */
   private asked = 0;
   private toldUnconfirmed = false;
+  /** How the connection stood, and which room the player was in, when the hub last looked. */
+  private wasLink = '';
+  private wasRoom = '';
+  /** What the blocking pane is up for ('': it is not up). */
+  private blocked = '';
 
   constructor(
     private readonly client: AccountClient,
     private readonly pane: AccountPane,
     private readonly hooks: HubHooks,
+    private readonly session: OnlineSession,
   ) {
     this.root.id = 'hub';
     this.root.setAttribute('role', 'main');
     this.root.setAttribute('aria-label', 'Online');
     this.play = new PlayPage({
       ...hooks,
-      rooms: () => this.client.rooms().then((r) => (r.ok ? r.value.rooms : null)),
+      rooms: () => this.client.rooms().then((r) => (r.ok ? (r.value.rows ?? []) : null)),
       today: () => (this.goals ? { goals: this.goals.daily, dayEnds: this.goals.dayEnds, boons: this.goals.boons } : null),
       guest: () => !this.signedIn,
+      room: () => (this.session.room ? { code: this.session.room.state.code, line: roomLine(this.session.room.state) } : null),
+      onReturn: () => this.go('room'),
     });
+    this.lobby = new LobbyPage(session, hooks);
     this.goalsPage = new GoalsPage(client);
     this.rankings = new RankingsPage(client, () => this.me?.user.name ?? null);
     this.account = new AccountPage(pane, { guest: () => hooks.guestName(), setGuest: (n) => this.setGuest(n) });
@@ -102,7 +110,12 @@ export class Hub {
     );
     this.menu.setAttribute('aria-label', 'Online pages');
     const main = el('div', 'hub-main');
-    main.append(this.menu, this.slot);
+    const right = el('div', 'hub-right');
+    this.lostBar.setAttribute('role', 'status');
+    this.lostBar.hidden = true;
+    this.roomBar.hidden = true;
+    right.append(this.lostBar, this.roomBar, this.slot);
+    main.append(this.menu, right);
     this.toasts.setAttribute('role', 'status');
     this.block.hidden = true;
     this.block.setAttribute('role', 'alertdialog');
@@ -116,11 +129,17 @@ export class Hub {
       if (this.page === 'play' && this.play.back()) return;
       hooks.onBack();
     });
+    session.watch(() => this.heard());
   }
 
   /** Someone is signed in, as far as the hub knows (a kept session not yet checked counts). */
   private get signedIn(): boolean {
     return this.me !== null || this.client.signedIn;
+  }
+
+  /** The hub is up. */
+  get shown(): boolean {
+    return this.open;
   }
 
   /** The hub comes up, on `page` (with a line for its Play page: why the last join failed). */
@@ -129,19 +148,19 @@ export class Hub {
     this.note = this.open ? note || this.note : note;
     this.open = true;
     this.root.hidden = false;
-    this.block.hidden = true;
-    this.page = page;
-    this.retries = 0;
-    this.link = 'connecting';
-    this.connect();
+    this.wasLink = this.session.link;
+    this.wasRoom = this.session.room?.state.code ?? '';
+    this.show_(page);
+    this.blockFor(this.session.link === 'stopped' ? (this.session.stop ?? '') : '');
+    if (this.session.link === 'on') this.askMe();
   }
 
   hide(): void {
     this.open = false;
     this.root.hidden = true;
-    window.clearTimeout(this.timer);
     this.asked++;
     this.play.close();
+    this.lobby.close();
   }
 
   /** A notice at the bottom right, for a few seconds. */
@@ -162,50 +181,53 @@ export class Hub {
     if (me && me.user.id !== was) this.askGoals();
   }
 
-  /** Ask the server who this is; until it answers the frame stands, saying so (never a blocking wheel). */
-  private connect(): void {
-    window.clearTimeout(this.timer);
+  /** The connection, who the player is or the room changed. */
+  private heard(): void {
+    const link = this.session.link;
+    const room = this.session.room?.state.code ?? '';
+    const [wasLink, wasRoom] = [this.wasLink, this.wasRoom];
+    this.wasLink = link;
+    this.wasRoom = room;
+    if (!this.open) return;
+    if (link !== wasLink) {
+      this.blockFor(link === 'stopped' ? (this.session.stop ?? '') : '');
+      if (link === 'on') this.askMe();
+      // (the page that says the server does not answer comes, and goes)
+      if ((link === 'unreachable') !== (wasLink === 'unreachable')) return this.show_(this.page);
+    }
+    // (into a room: its page; out of it: the Play page)
+    if (room !== wasRoom) return this.show_(room ? 'room' : this.page === 'room' ? 'play' : this.page);
+    this.draw();
+    if (this.page === 'play') this.play.refresh();
+  }
+
+  /** Who the signed-in player is, asked of the server over HTTP (the account's own pages need it), and their goals. */
+  private askMe(): void {
+    if (!this.client.signedIn) return;
     const asked = ++this.asked;
-    const had = this.client.signedIn;
-    this.asking = true;
-    // (the frame and the page at once; while the server is known not to answer, the page that says so stays)
-    if (this.link === 'off') this.draw();
-    else this.show_(this.page);
-    const done = (ok: boolean): void => {
-      if (asked !== this.asked || !this.open) return;
-      const was = this.link;
-      this.asking = false;
-      this.link = ok ? 'on' : 'off';
-      if (ok) this.retries = 0;
-      else {
-        // (asked again by itself: after 1, 2, 4, 8, then every 15 s)
-        const wait = RETRY_AFTER[Math.min(this.retries++, RETRY_AFTER.length - 1)];
-        this.timer = window.setTimeout(() => this.connect(), wait * 1000);
-      }
-      this.draw();
-      if ((was === 'off') !== (this.link === 'off')) this.show_(this.page);
-    };
-    if (!had) return void this.client.reach().then(done);
     void this.client.me().then((r) => {
       if (asked !== this.asked || !this.open) return;
       if (r.ok) {
         const fresh = this.me?.user.id !== r.value.user.id || this.goals === null;
         this.me = r.value;
-        done(true);
+        this.draw();
         if (fresh) this.askGoals();
         if (r.value.user.email && !r.value.user.confirmed && !this.toldUnconfirmed) {
           this.toldUnconfirmed = true;
           this.notice('Confirm your email: open the link we sent you. Till then your account is not in the rankings.');
         }
-      } else if (!this.client.signedIn) {
-        // (the server answered, and the session it was given no longer holds)
-        this.me = null;
-        this.goals = null;
-        this.pane.forget();
-        done(true);
-        this.ended();
-      } else done(false);
+      } else if (!this.client.signedIn) this.signedOut();
     });
+  }
+
+  /** The session ended (it expired, or the account signed out elsewhere): said in a pane that blocks, never a silent fall. */
+  signedOut(): void {
+    this.me = null;
+    this.goals = null;
+    this.pane.forget();
+    if (!this.open) return;
+    this.draw();
+    this.blockFor('session');
   }
 
   /** The signed-in player's goals, for the card (the player level, the look) and the Play page's strip. */
@@ -224,7 +246,8 @@ export class Hub {
     this.draw();
   }
 
-  private go(page: HubPage): void {
+  /** To `page`, by the player's hand. */
+  go(page: HubPage): void {
     this.note = '';
     this.show_(page);
   }
@@ -232,27 +255,30 @@ export class Hub {
   private show_(page: HubPage, tab?: 'rewards'): void {
     // (a guest has no goals and no friends: the way to them is an account)
     if (NEEDS_ACCOUNT.includes(page) && !this.signedIn) page = 'account';
+    if (page === 'room' && !this.session.room) page = 'play';
     if (this.page === 'play' && page !== 'play') this.play.close();
+    if (this.page === 'room' && page !== 'room') this.lobby.close();
     this.page = page;
     this.draw();
-    if (this.link === 'off') {
+    if (this.session.link === 'unreachable') {
       this.play.close();
+      this.lobby.close();
       const box = el('div', 'hub-part hub-offline');
-      box.append(el('h3', '', 'The game server does not answer.'));
+      box.append(el('h3', '', failText('offline')));
       if (this.hooks.dev) box.append(el('p', 'settings-note', 'Start it with: npm run server'));
       const row = el('div', 'account-row');
       row.append(
-        button('Retry', 'hub-go', () => {
-          this.retries = 0;
-          this.connect();
-        }),
+        button('Retry', 'hub-go', () => this.session.retry()),
         button('Back to Home', 'hub-small', () => this.hooks.onBack()),
       );
       box.append(row);
       this.slot.replaceChildren(box);
       return;
     }
-    if (page === 'play') {
+    if (page === 'room') {
+      this.slot.replaceChildren(this.lobby.root);
+      this.lobby.open();
+    } else if (page === 'play') {
       this.slot.replaceChildren(this.play.root);
       this.play.open(this.note);
     } else if (page === 'goals') {
@@ -268,13 +294,31 @@ export class Hub {
     }
   }
 
-  /** The top bar and the side menu, as things stand. */
+  /** The top bar, the bars under it and the side menu, as things stand. */
   private draw(): void {
     const guest = !this.signedIn;
-    const link = this.asking && this.link !== 'on' ? 'connecting' : this.link;
-    this.light.className = `hub-light ${link}`;
-    this.light.textContent = link === 'on' ? 'Online' : link === 'off' ? 'Offline' : 'Connecting…';
-    this.light.title = link === 'on' ? 'the game server answers' : link === 'off' ? 'the game server does not answer' : 'asking the game server';
+    const link = this.session.link;
+    const cls = link === 'on' ? 'on' : link === 'unreachable' || link === 'stopped' ? 'off' : 'connecting';
+    this.light.className = `hub-light ${cls}`;
+    this.light.textContent = link === 'on' ? 'Online' : link === 'unreachable' || link === 'stopped' ? 'Offline' : link === 'lost' ? 'Reconnecting…' : link === 'off' ? 'Not connected' : 'Connecting…';
+    this.light.title = link === 'on' ? 'connected to the game server' : link === 'unreachable' ? 'the game server does not answer' : link === 'stopped' ? failText(this.session.stop ?? 'offline') : 'reaching the game server';
+    this.lostBar.hidden = link !== 'lost';
+    this.lostBar.textContent = failText('lost');
+    // ---- the room, on every page but its own
+    const room = this.session.room;
+    this.roomBar.hidden = !room || this.page === 'room' || link === 'unreachable';
+    if (room && !this.roomBar.hidden) {
+      const s = room.state;
+      const mine = s.slots.find((q) => q.state === 'player' && q.member === room.me);
+      this.roomBar.replaceChildren(el('span', '', roomLine(s)));
+      // (the player's own Ready: browsing never takes it back)
+      if (mine && s.state === 'lobby' && s.host !== room.me) {
+        const ready = button(mine.ready ? 'Ready ✓' : 'Ready', `hub-small${mine.ready ? ' on' : ''}`, () => void this.session.request({ t: 'lobby.ready', on: !mine.ready }));
+        ready.setAttribute('aria-pressed', String(mine.ready));
+        this.roomBar.append(ready);
+      }
+      this.roomBar.append(button('Return', 'hub-small', () => this.go('room')));
+    }
     // ---- the player's card
     this.card.replaceChildren();
     if (guest) {
@@ -282,7 +326,7 @@ export class Hub {
       this.card.title = 'Account';
     } else {
       const name = el('b');
-      const who = this.me?.user.name ?? '…';
+      const who = this.me?.user.name ?? this.session.you?.name ?? '…';
       // (the name in its colour, the title, the badges: escaped by `lookName`)
       name.innerHTML = lookName(who, this.goals?.shown);
       this.card.append(name);
@@ -297,8 +341,9 @@ export class Hub {
       this.card.title = 'What you show by your name';
     }
     // ---- the side menu
+    const pages: (readonly [HubPage, string, string])[] = [...(room ? [['room', `Room ${room.state.code}`, 'the lobby: seats, teams, Ready'] as const] : []), ...PAGES];
     this.menu.replaceChildren(
-      ...PAGES.map(([id, name, about]) => {
+      ...pages.map(([id, name, about]) => {
         const locked = guest && NEEDS_ACCOUNT.includes(id);
         const b = button('', `hub-item${this.page === id ? ' on' : ''}${locked ? ' locked' : ''}`, () => this.go(id));
         b.append(el('b', '', name), el('span', '', locked ? 'with an account' : !guest && id === 'account' ? 'your name, your email, your bugs’ names' : guest && id === 'account' ? 'sign in, or create an account' : about));
@@ -308,12 +353,77 @@ export class Hub {
     );
   }
 
-  /** The session ended (it expired, or the account signed out elsewhere): said in a pane that blocks, never a silent fall. */
+  /** The pane that blocks, for what stopped the connection (`code`; '': it goes away). */
+  private blockFor(code: string): void {
+    if (code === this.blocked) return;
+    this.blocked = code;
+    if (code === '') return void (this.block.hidden = true);
+    const box = el('div', 'hub-block-box');
+    const row = el('div', 'hub-block-row');
+    const home = button('Home', 'hub-small', () => this.hooks.onBack());
+    let first: HTMLElement = home;
+    let more = '';
+    if (code === 'session') {
+      // (the session the client kept holds no more: asked over HTTP, the client forgets it)
+      void this.client.me().then(() => {
+        if (this.client.signedIn) return;
+        this.me = null;
+        this.goals = null;
+        this.pane.forget();
+        if (this.open) this.draw();
+      });
+      return this.ended();
+    }
+    if (code === 'name-taken') return this.guestForm(box, failText(code), 'Pick another name to play as a guest.');
+    if (code === 'protocol' || code === 'build') {
+      first = button('Reload', 'hub-go', () => this.hooks.onReload());
+      row.append(first, home);
+      more = 'Local play goes on as it is: Home, then Play Local.';
+    } else if (code === 'replaced') {
+      first = button('Play here instead', 'hub-go', () => this.session.retry());
+      row.append(first, home);
+    } else if (code === 'banned') row.append(home);
+    else {
+      first = button('Retry', 'hub-go', () => this.session.retry());
+      row.append(first, home);
+    }
+    box.append(el('h3', '', failText(code)));
+    if (more) box.append(el('p', 'settings-note', more));
+    box.append(row);
+    this.block.replaceChildren(box);
+    this.block.hidden = false;
+    first.focus({ preventScroll: true });
+  }
+
+  /** A guest's name, asked for in the blocking pane: kept, and the connection goes on with it. */
+  private guestForm(box: HTMLElement, title: string, line: string): void {
+    const why = el('p', 'account-why');
+    const form = el('form', 'account-form');
+    const label = el('label');
+    const input = el('input');
+    input.maxLength = 20;
+    input.spellcheck = false;
+    label.append(el('span', '', 'Your name'), input);
+    const go = el('button', 'account-go', 'Play as a guest');
+    go.type = 'submit';
+    form.append(label, go, why);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const bad = guestWhy(input.value.trim());
+      if (bad) return void (why.textContent = bad);
+      this.blockFor('');
+      this.setGuest(input.value.trim());
+    });
+    box.replaceChildren(el('h3', '', title), el('p', 'settings-note', line), form);
+    this.block.replaceChildren(box);
+    this.block.hidden = false;
+    input.focus({ preventScroll: true });
+  }
+
   private ended(): void {
     const box = el('div', 'hub-block-box');
-    const why = el('p', 'account-why');
     const close = (): void => {
-      this.block.hidden = true;
+      this.blockFor('');
       this.draw();
     };
     const again = button('Sign in again', 'hub-go', () => {
@@ -324,31 +434,15 @@ export class Hub {
       // (a guest's name is the kept one, or asked for once: never the account's)
       if (this.hooks.guestName()) {
         close();
+        // (the connection goes on as that guest)
+        this.setGuest(this.hooks.guestName());
         return void this.go(this.page);
       }
-      const form = el('form', 'account-form');
-      const label = el('label');
-      const input = el('input');
-      input.maxLength = 20;
-      input.spellcheck = false;
-      label.append(el('span', '', 'Your name'), input);
-      const go = el('button', 'account-go', 'Play as a guest');
-      go.type = 'submit';
-      form.append(label, go, why);
-      form.addEventListener('submit', (e) => {
-        e.preventDefault();
-        const bad = guestWhy(input.value.trim());
-        if (bad) return void (why.textContent = bad);
-        this.setGuest(input.value.trim());
-        close();
-        this.go(this.page);
-      });
-      box.replaceChildren(el('h3', '', 'You were signed out.'), el('p', 'settings-note', GUEST_LINE), form);
-      input.focus({ preventScroll: true });
+      this.guestForm(box, failText('session'), GUEST_LINE);
     });
     const row = el('div', 'hub-block-row');
     row.append(again, guest);
-    box.append(el('h3', '', 'You were signed out.'), el('p', 'settings-note', 'Your session ended: it expired, or the account signed out somewhere else.'), row);
+    box.append(el('h3', '', failText('session')), el('p', 'settings-note', 'Your session ended: it expired, or the account signed out somewhere else.'), row);
     this.block.replaceChildren(box);
     this.block.hidden = false;
     again.focus({ preventScroll: true });

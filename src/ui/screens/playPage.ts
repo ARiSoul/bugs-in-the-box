@@ -1,22 +1,26 @@
 import type { GoalView } from '../../net/account';
-import { CODE_CHARS, isCode, type RoomListed } from '../../net/protocol';
+import { CODE_CHARS, isCode } from '../../net/protocol';
+import type { RoomRow } from '../../net/protocol2';
 import { button, el, tile } from './dom';
 import { MakeRoomPane, type MakeRoomHooks } from './makeRoom';
 
 export interface PlayHooks extends Omit<MakeRoomHooks, 'onClose'> {
   /** The rooms that wait for players (null: the server did not answer). */
-  rooms(): Promise<readonly RoomListed[] | null>;
-  /** Into room `code` (the page goes to it). */
-  join(code: string): void;
-  /** A room's map and teams, in words. */
-  words(room: RoomListed): { map: string; teams: string };
+  rooms(): Promise<readonly RoomRow[] | null>;
+  /** Into room `code`'s lobby; what it resolves with says why not ('': in). */
+  join(code: string): Promise<string>;
+  /** A map's name. */
+  mapName(scenario: string): string;
   /** Today's goals, when the day ends and the boons in effect (null: a guest, or not known yet). */
   today(): { goals: readonly GoalView[]; dayEnds: number; boons: readonly { text: string; games: number }[] } | null;
   /** Nobody is signed in. */
   guest(): boolean;
+  /** The room this player is in, in a line (null: none). */
+  room(): { code: string; line: string } | null;
+  /** To the room's page; out of the room. */
+  onReturn(): void;
+  onLeave(): void;
 }
-
-type Filter = 'all' | 'casual' | 'ranked';
 
 /** The characters of a room's code out of what was typed: lower case raised, the others dropped; at most four. */
 export function codeTyped(text: string): string {
@@ -24,8 +28,9 @@ export function codeTyped(text: string): string {
 }
 
 /** A room's row in words: who made it and where, and the rest in a smaller line. */
-export function roomLines(r: RoomListed, w: { map: string; teams: string }): [string, string] {
-  return [`${r.by || 'A player'} · ${w.map}${r.ranked ? ' · ranked' : ''}`, `${w.teams} · ${r.size} bugs a team${r.turnSeconds > 0 ? ` · ${r.turnSeconds} s a turn` : ''} · ${r.taken} of ${r.seats} players`];
+export function roomLines(r: RoomRow, map: string): [string, string] {
+  const computers = r.computers > 0 ? ` · ${r.computers} computer${r.computers === 1 ? '' : 's'}` : '';
+  return [`${r.host.name || 'A player'} · ${map}`, `${r.players[0]} of ${r.players[1]} players${computers} · ${r.bugs} bug${r.bugs === 1 ? '' : 's'} a team · ${r.turnSeconds} s a turn`];
 }
 
 /** How long till `at`, in a few words. */
@@ -35,12 +40,13 @@ export function until(at: number, now: number): string {
   return h > 0 ? `${h} h ${m % 60} min` : `${m} min`;
 }
 
-/** How often the list of rooms is asked for while the page is up (ms): protocol 1 has no connection to keep it by. */
+/** How often the list of rooms is asked for while the page is up (ms): the server does not push it yet. */
 const ASK_EVERY = 5000;
 
 /**
- * The hub's Play page (online plan, §3.4, as P1 has it): make a room or a solo room (the temporary pane), join by
- * code, the list of rooms that wait for players, and today's goals. Ranked is not offered here yet.
+ * The hub's Play page (online plan, §3.4, as P2a has it): make a room (who may join, then into its lobby), a solo
+ * room against the computer, join by code, the list of rooms that wait for players, and today's goals. In a room, the
+ * room's card stands in the place of all that. Ranked and Quick Match are not offered here yet.
  */
 export class PlayPage {
   readonly root = el('div', 'hub-part play-page');
@@ -50,13 +56,15 @@ export class PlayPage {
   private readonly list = el('div', 'play-rooms');
   private readonly today = el('div', 'play-today');
   private readonly code = el('input');
-  private readonly filters = el('div', 'play-filters');
+  private readonly inRoom = el('div', 'play-inroom');
+  private readonly out = el('div', 'play-out');
   private readonly make: MakeRoomPane;
   private readonly makeTile: HTMLButtonElement;
-  private filter: Filter = 'all';
-  private rooms: readonly RoomListed[] | null | undefined = undefined;
+  private readonly soloTile: HTMLButtonElement;
+  private rooms: readonly RoomRow[] | null | undefined = undefined;
   private timer = 0;
   private asked = 0;
+  private busy = false;
   /** What the list shows now (it is drawn again only when it changes). */
   private drawn = '';
 
@@ -66,11 +74,9 @@ export class PlayPage {
     this.truth.setAttribute('role', 'status');
     this.note.setAttribute('role', 'alert');
     const tiles = el('div', 'play-tiles');
-    this.makeTile = tile('Make a Room', 'your map, your rules; others join by the list, a code or a link', 'play-tile', () => this.making(true, false));
-    tiles.append(
-      this.makeTile,
-      tile('Solo against the computer', 'played on the server: counts for goals and experience, not for rankings', 'play-tile', () => this.making(true, true)),
-    );
+    this.makeTile = tile('Make a Room', 'say who may join; the map, the teams and the rules are chosen in the room', 'play-tile', () => this.making(true));
+    this.soloTile = tile('Solo against the computer', 'played on the server: counts for goals and experience, not for rankings', 'play-tile', () => this.enter(hooks.create('private', true)));
+    tiles.append(this.makeTile, this.soloTile);
     // ---- join by code: always there
     const join = el('form', 'play-join');
     this.code.placeholder = 'CODE';
@@ -89,24 +95,24 @@ export class PlayPage {
         // (the page lives on after that room: its code is not left in the field for the next one)
         const code = this.code.value;
         this.code.value = '';
-        hooks.join(code);
+        this.enter(hooks.join(code));
       } else this.say('A room code is four letters and digits.');
     });
     // ---- the rooms that wait for players
     const head = el('div', 'play-head');
-    this.filters.setAttribute('role', 'group');
-    this.filters.setAttribute('aria-label', 'Which rooms');
-    head.append(el('b', '', 'Rooms'), this.filters, button('Refresh', 'hub-small', () => this.ask()));
-    this.main.append(this.truth, tiles, join, this.note, head, this.list, this.today);
+    head.append(el('b', '', 'Rooms'), button('Refresh', 'hub-small', () => this.ask()));
+    this.out.append(tiles, join);
+    this.main.append(this.truth, this.inRoom, this.out, this.note, head, this.list, this.today);
     this.root.append(this.main, this.make.root);
   }
 
   /** The page is shown (with a line to say: why the last join failed). */
   open(note = ''): void {
     this.making(false);
+    this.busy = false;
     this.say(note);
     this.rooms = undefined;
-    this.draw();
+    this.refresh();
     this.drawToday();
     this.ask();
     window.clearInterval(this.timer);
@@ -114,7 +120,7 @@ export class PlayPage {
       // (a hidden tab does not ask)
       if (!document.hidden && this.make.root.hidden) this.ask();
     }, ASK_EVERY);
-    this.makeTile.focus({ preventScroll: true });
+    (this.hooks.room() ? this.inRoom.querySelector('button') : this.makeTile)?.focus({ preventScroll: true });
   }
 
   /** The page is put away: nothing more is asked of the server. */
@@ -136,11 +142,41 @@ export class PlayPage {
     this.drawToday();
   }
 
-  private making(on: boolean, solo = false): void {
+  /** The room this player is in changed (entered, left, its state): its card, in the place of the tiles. */
+  refresh(): void {
+    const room = this.hooks.room();
+    this.inRoom.hidden = !room;
+    this.out.hidden = !!room;
+    if (room) {
+      if (!this.make.root.hidden) this.making(false);
+      const text = el('div');
+      text.append(el('b', '', `You are in room ${room.code}`), el('small', '', room.line));
+      this.inRoom.replaceChildren(
+        text,
+        button('Return', 'hub-go', () => this.hooks.onReturn()),
+        button('Leave', 'hub-small', () => this.hooks.onLeave()),
+      );
+    }
+    this.drawn = '';
+    this.draw();
+  }
+
+  /** A room is being made or joined: what it answers with is said, if it is a refusal. */
+  private enter(asked: Promise<string>): void {
+    if (this.busy) return;
+    this.busy = true;
+    this.say('');
+    void asked.then((why) => {
+      this.busy = false;
+      this.say(why);
+    });
+  }
+
+  private making(on: boolean): void {
     this.make.root.hidden = !on;
     this.main.hidden = on;
-    if (on) this.make.open(solo);
-    else if (this.root.isConnected) this.makeTile.focus({ preventScroll: true });
+    if (on) this.make.open();
+    else if (this.root.isConnected && !this.hooks.room()) this.makeTile.focus({ preventScroll: true });
   }
 
   private ask(): void {
@@ -154,38 +190,31 @@ export class PlayPage {
 
   private draw(): void {
     const all = this.rooms;
-    const shown = (all ?? []).filter((r) => this.filter === 'all' || (this.filter === 'ranked') === r.ranked).slice(0, 100);
-    const key = JSON.stringify([all === undefined ? 0 : all === null ? 1 : 2, this.filter, shown]);
+    const mine = this.hooks.room()?.code ?? '';
+    const shown = (all ?? []).filter((r) => r.code !== mine).slice(0, 100);
+    const key = JSON.stringify([all === undefined ? 0 : all === null ? 1 : 2, mine, shown]);
     if (key === this.drawn) return;
     this.drawn = key;
-    this.filters.replaceChildren(
-      ...(['all', 'casual', 'ranked'] as const).map((f) => {
-        const b = button(f === 'all' ? 'All' : f === 'casual' ? 'Casual' : 'Ranked', this.filter === f ? 'on' : '', () => {
-          this.filter = f;
-          this.draw();
-        });
-        b.setAttribute('aria-pressed', String(this.filter === f));
-        return b;
-      }),
-    );
     // (a line of truth: what is there now)
-    this.truth.textContent = all === undefined ? 'Asking the server…' : all === null ? '' : all.length === 0 ? 'No room is waiting right now.' : `${all.length} room${all.length === 1 ? '' : 's'} waiting`;
+    this.truth.textContent = all === undefined ? 'Asking the server…' : all === null ? '' : shown.length === 0 ? (mine ? '' : 'No room is waiting right now.') : `${shown.length} ${mine ? 'other ' : ''}room${shown.length === 1 ? '' : 's'} waiting`;
     this.list.replaceChildren();
     if (all === undefined) {
       for (let i = 0; i < 3; i++) this.list.append(el('div', 'play-room skeleton'));
       return;
     }
     if (all === null) return void this.list.append(el('p', 'settings-note', 'The game server does not answer.'));
-    if (all.length === 0) return void this.list.append(el('p', 'settings-note', 'No room is waiting right now. Make one: it shows here, and your friends can join it.'));
-    if (shown.length === 0) return void this.list.append(el('p', 'settings-note', `No ${this.filter} room is waiting right now.`));
+    if (shown.length === 0) return void this.list.append(el('p', 'settings-note', mine ? 'No other room is waiting right now.' : 'No room is waiting right now. Make one: it shows here, and your friends can join it.'));
     for (const r of shown) {
-      const [top, sub] = roomLines(r, this.hooks.words(r));
+      const [top, sub] = roomLines(r, this.hooks.mapName(r.scenario));
       const row = el('div', 'play-room');
       const text = el('div');
       text.append(el('b', '', top), el('small', '', sub));
-      const join = button('Join', 'hub-small', () => this.hooks.join(r.code));
-      join.setAttribute('aria-label', `Join ${r.by || 'a player'}'s room`);
-      row.append(text, join);
+      row.append(text);
+      if (!mine) {
+        const join = button('Join', 'hub-small', () => this.enter(this.hooks.join(r.code)));
+        join.setAttribute('aria-label', `Join ${r.host.name || 'a player'}'s room`);
+        row.append(join);
+      }
       this.list.append(row);
     }
   }

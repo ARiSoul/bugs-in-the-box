@@ -123,16 +123,3 @@ export function endSignIn(tab: TabStore, sessions: Sessions, token: string): boo
 
 /** The key a seat's token in room `code` of the server at `address` is kept under (for this tab only). */
 export const seatKey = (address: string, code: string): string => `room:${originOf(address)}:${code}`;
-
-/** The text a player reads for what the room server said (protocol 1 says it in its own words; online plan, §12). */
-export function failureText(message: string): string {
-  const m = message.toLowerCase();
-  if (/^no room server|out of reach|did not answer/.test(m)) return 'The game server does not answer.';
-  if (/^no room /.test(m)) return 'No room with that code. It may have started or closed.';
-  if (/ is full$/.test(m)) return 'That room is full.';
-  if (/ranked room needs/.test(m)) return 'Ranked needs an account with a confirmed email.';
-  if (/not understood \(protocol/.test(m)) return 'The game was updated. Reload to play online.';
-  if (/already has a seat|already in a room/.test(m)) return 'You are already in that room in another window.';
-  if (/cannot start/.test(m)) return 'This match could not be made.';
-  return message.endsWith('.') ? message : `${message}.`;
-}

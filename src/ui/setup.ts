@@ -255,19 +255,28 @@ export class EndScreen {
   private readonly counts = make('div', 'counts');
   private readonly gains = make('div', 'gains');
   private readonly rating = make('p', 'rated');
+  private readonly maps = make('div', 'maps');
+  private readonly again = make('button', 'play');
+  private readonly back = make('button', 'ghost');
   /** The next match is fought on the map as this one left it. */
   keeps = false;
+
+  /** The match was a room's (online): the ways on are back to its lobby, or out of the room; the map is the room's to choose. */
+  online(on: boolean): void {
+    this.again.innerHTML = `<span>${letters(on ? 'Lobby' : 'Again', { fill: '#1b1206', ink: 'none', shadow: 'none', outline: 0, drop: 0 })}</span>`;
+    this.again.setAttribute('aria-label', on ? 'Back to the lobby' : 'Play again');
+    this.back.textContent = on ? 'Leave the room' : 'Change setup';
+    this.maps.style.display = on ? 'none' : '';
+  }
 
   constructor(onAgain: () => void, onSetup: () => void) {
     this.root.id = 'ending';
     const row = make('div', 'row2');
-    const again = make('button', 'play', `<span>${letters('Again', { fill: '#1b1206', ink: 'none', shadow: 'none', outline: 0, drop: 0 })}</span>`);
-    again.setAttribute('aria-label', 'Play again');
-    const back = make('button', 'ghost', 'Change setup');
+    const { again, back, maps } = this;
+    this.online(false);
     again.addEventListener('click', onAgain);
     back.addEventListener('click', onSetup);
     row.append(again, back);
-    const maps = make('div', 'maps');
     const of = [make('button', '', 'Fresh map'), make('button', '', 'Keep the damage')];
     const pick = (keeps: boolean): void => {
       this.keeps = keeps;
