@@ -595,7 +595,11 @@ export class Bug {
         contact[0] = n[0];
         contact[1] = n[1];
         contact[2] = n[2];
-      } else this.resolve(field);
+      }
+      // (nothing found there, a field with no surface in it: no hold here. `contact` is a scratch every bug shares:
+      // read then, it was the last bug's that touched anything, in this match or in another (a shot the computer
+      // tries, another match in the same page or server), and two sides played the same inputs apart)
+      else if (!this.resolve(field)) continue;
       this.setNormal();
       return true;
     }
