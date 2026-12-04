@@ -1,5 +1,6 @@
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
 import type { RoomListed } from './protocol';
+import type { RoomRow } from './protocol2';
 
 /** Who is signed in, as the server says. */
 export interface Me {
@@ -190,7 +191,7 @@ export class AccountClient {
   }
 
   /** The rooms that wait for players (those made to be listed). */
-  rooms(): Promise<Answer<{ rooms: RoomListed[] }>> {
+  rooms(): Promise<Answer<{ rooms: RoomListed[]; rows?: RoomRow[] }>> {
     return this.call('GET', '/api/rooms');
   }
 
