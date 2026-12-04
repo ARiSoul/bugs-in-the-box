@@ -22,6 +22,49 @@ export interface Profile {
   readonly teams: Readonly<Record<string, readonly string[]>>;
   /** What it shows by its name: a title, a name colour, up to three badges (ids of rewards it owns). */
   readonly look?: Look;
+  /** What it chose for the friends' side: to appear offline to its friends, and who may invite it (none: its friends). */
+  readonly prefs?: Prefs;
+}
+
+export interface Prefs {
+  readonly offline?: boolean;
+  readonly invites?: 'friends' | 'nobody';
+}
+
+/** A friendship, as one of the two sees it: its id (what the two are told it by), the other account, since when. */
+export interface FriendRow {
+  readonly id: number;
+  readonly user: number;
+  readonly since: number;
+}
+
+/**
+ * A friend request as kept: who sent it, and to whom: an account (by its name), or the keyed hash of an email (never
+ * the email, and never the account it may be of: that is looked up when a list is read). `declined`: when it was
+ * answered no, or dropped (the sender is never told; it keeps the pair from asking again till it expires).
+ */
+export interface RequestRow {
+  readonly id: number;
+  readonly from: number;
+  readonly to: number | null;
+  readonly hash: string | null;
+  readonly byEmail: boolean;
+  readonly created: number;
+  readonly expires: number;
+  readonly declined: number | null;
+}
+
+/** A report as kept (§11.4): who made it, about whom (the account, if the name is one's), where, why; whether an admin dealt with it. */
+export interface ReportRow {
+  readonly id: number;
+  readonly by: number;
+  readonly about: number | null;
+  readonly aboutName: string;
+  readonly room: string;
+  readonly match: number | null;
+  readonly reason: string;
+  readonly created: number;
+  readonly handled: boolean;
 }
 
 export interface Look {
@@ -146,6 +189,40 @@ export interface Store extends ConfigStore {
   rankings(scope: string, minGames: number, spread: number, offset: number, limit: number): RankRow[];
   /** Where a user stands in them (1: first), if listed. */
   rankOf(user: number, scope: string, minGames: number, spread: number): number | null;
+  // ---- friends, requests, blocks, reports (docs/ONLINE_PLAN.md, §7 and §10.9)
+  /** An account's friends. */
+  friendsOf(user: number): FriendRow[];
+  /** The friendship of two accounts (its id), if they are friends. */
+  friendship(a: number, b: number): number | null;
+  /** Two accounts become friends (they stay so if they were): the friendship's id. */
+  addFriend(a: number, b: number, now: number): number;
+  removeFriend(a: number, b: number): void;
+  /**
+   * A request is kept: one from an account to an account, or to an email's hash, at most (asked again, it is the same
+   * row: its dates move on, unless it was declined, which stays as it is). Its id.
+   */
+  putRequest(from: number, to: number | null, hash: string | null, now: number, expires: number): number;
+  requestById(id: number): RequestRow | null;
+  /** The requests an account sent that still wait at `now` (the declined too: their sender is not told). */
+  requestsFrom(user: number, now: number): RequestRow[];
+  /** The requests to an account, or to an email's hash (null: none), that wait at `now` and were not declined. */
+  requestsTo(user: number, hash: string | null, now: number): RequestRow[];
+  /** A request is answered no, or dropped: it stays, declined, till `expires`. */
+  declineRequest(id: number, now: number, expires: number): void;
+  deleteRequest(id: number): void;
+  /** The accounts an account blocks, the newest first. */
+  blocksOf(user: number): { user: number; since: number }[];
+  /** Whether `user` blocks `other` (one way). */
+  blocks(user: number, other: number): boolean;
+  setBlock(user: number, other: number, on: boolean, now: number): void;
+  /** A report is kept (one from an account about a name in a room and match: made again, it is the same one). */
+  addReport(r: Omit<ReportRow, 'id' | 'handled'>): void;
+  reports(limit: number): ReportRow[];
+  /** When an account was last on the online side (null: never). */
+  seenOf(user: number): number | null;
+  setSeen(user: number, now: number): void;
+  /** A secret of the server's own, made once and kept (the key the emails of friend requests are hashed with). */
+  secret(id: string): string;
   close(): void;
 }
 
@@ -245,6 +322,128 @@ export class SqliteStore implements Store {
     }
     if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'admin')) this.db.exec('ALTER TABLE users ADD COLUMN admin INTEGER NOT NULL DEFAULT 0;');
     this.db.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_email ON users(email);');
+    // (friends, requests, blocks and reports: new tables, made where they are missing; a file made before them is
+    // carried over as it is, its accounts with no friends yet; `seen` comes into `users` as the other columns did)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS friends (
+        id INTEGER PRIMARY KEY,
+        a INTEGER NOT NULL REFERENCES users(id), b INTEGER NOT NULL REFERENCES users(id), since INTEGER NOT NULL,
+        UNIQUE (a, b), CHECK (a < b)
+      );
+      CREATE INDEX IF NOT EXISTS friends_b ON friends(b);
+      CREATE TABLE IF NOT EXISTS friend_requests (
+        id INTEGER PRIMARY KEY,
+        from_user INTEGER NOT NULL REFERENCES users(id),
+        to_user INTEGER REFERENCES users(id),
+        to_email_hash TEXT,
+        by_email INTEGER NOT NULL,
+        created INTEGER NOT NULL, expires INTEGER NOT NULL,
+        declined INTEGER
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS friend_requests_user ON friend_requests(from_user, to_user) WHERE to_user IS NOT NULL;
+      CREATE UNIQUE INDEX IF NOT EXISTS friend_requests_hash ON friend_requests(from_user, to_email_hash) WHERE to_email_hash IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS friend_requests_to ON friend_requests(to_user);
+      CREATE INDEX IF NOT EXISTS friend_requests_to_hash ON friend_requests(to_email_hash);
+      CREATE TABLE IF NOT EXISTS blocks (
+        user INTEGER NOT NULL REFERENCES users(id), blocked INTEGER NOT NULL REFERENCES users(id), since INTEGER NOT NULL,
+        PRIMARY KEY (user, blocked)
+      );
+      CREATE TABLE IF NOT EXISTS reports (
+        id INTEGER PRIMARY KEY,
+        by_user INTEGER NOT NULL REFERENCES users(id), about_user INTEGER, about_name TEXT NOT NULL,
+        room TEXT NOT NULL, match INTEGER, reason TEXT NOT NULL, created INTEGER NOT NULL, handled INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE UNIQUE INDEX IF NOT EXISTS reports_one ON reports(by_user, about_name COLLATE NOCASE, room, IFNULL(match, 0));
+      CREATE TABLE IF NOT EXISTS secrets (
+        id TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+      );
+    `);
+    if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'seen')) this.db.exec('ALTER TABLE users ADD COLUMN seen INTEGER;');
+  }
+
+  friendsOf(u: number): FriendRow[] {
+    return (this.db.prepare('SELECT id, a, b, since FROM friends WHERE a = ? OR b = ? ORDER BY id').all(u, u) as Record<string, number>[]).map((r) => ({ id: Number(r.id), user: Number(r.a) === u ? Number(r.b) : Number(r.a), since: Number(r.since) }));
+  }
+
+  friendship(a: number, b: number): number | null {
+    const r = this.db.prepare('SELECT id FROM friends WHERE a = ? AND b = ?').get(Math.min(a, b), Math.max(a, b)) as { id: number } | undefined;
+    return r ? Number(r.id) : null;
+  }
+
+  addFriend(a: number, b: number, now: number): number {
+    this.db.prepare('INSERT OR IGNORE INTO friends (a, b, since) VALUES (?, ?, ?)').run(Math.min(a, b), Math.max(a, b), now);
+    return this.friendship(a, b) as number;
+  }
+
+  removeFriend(a: number, b: number): void {
+    this.db.prepare('DELETE FROM friends WHERE a = ? AND b = ?').run(Math.min(a, b), Math.max(a, b));
+  }
+
+  putRequest(from: number, to: number | null, hash: string | null, now: number, expires: number): number {
+    const had = (to !== null ? this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_user = ?').get(from, to) : this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_email_hash = ?').get(from, hash)) as { id: number; declined: number | null; expires: number } | undefined;
+    if (!had) return Number(this.db.prepare('INSERT INTO friend_requests (from_user, to_user, to_email_hash, by_email, created, expires) VALUES (?, ?, ?, ?, ?, ?)').run(from, to, hash, hash !== null ? 1 : 0, now, expires).lastInsertRowid);
+    // (one write either way: a declined one keeps its dates, so that it ends when it was to end; one whose time is over starts anew)
+    if (Number(had.expires) <= now) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, declined = NULL WHERE id = ?').run(now, expires, had.id);
+    else if (had.declined === null) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ? WHERE id = ?').run(now, expires, had.id);
+    else this.db.prepare('UPDATE friend_requests SET declined = declined WHERE id = ?').run(had.id);
+    return Number(had.id);
+  }
+
+  requestById(id: number): RequestRow | null {
+    const r = this.db.prepare(`SELECT ${REQUEST_COLS} FROM friend_requests WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return r ? request(r) : null;
+  }
+
+  requestsFrom(u: number, now: number): RequestRow[] {
+    return (this.db.prepare(`SELECT ${REQUEST_COLS} FROM friend_requests WHERE from_user = ? AND expires > ? ORDER BY id`).all(u, now) as Record<string, unknown>[]).map(request);
+  }
+
+  requestsTo(u: number, hash: string | null, now: number): RequestRow[] {
+    return (this.db.prepare(`SELECT ${REQUEST_COLS} FROM friend_requests WHERE (to_user = ? OR (to_email_hash IS NOT NULL AND to_email_hash = ?)) AND declined IS NULL AND expires > ? ORDER BY id`).all(u, hash, now) as Record<string, unknown>[]).map(request);
+  }
+
+  declineRequest(id: number, now: number, expires: number): void {
+    this.db.prepare('UPDATE friend_requests SET declined = ?, expires = ? WHERE id = ? AND declined IS NULL').run(now, expires, id);
+  }
+
+  deleteRequest(id: number): void {
+    this.db.prepare('DELETE FROM friend_requests WHERE id = ?').run(id);
+  }
+
+  blocksOf(u: number): { user: number; since: number }[] {
+    return (this.db.prepare('SELECT blocked, since FROM blocks WHERE user = ? ORDER BY since DESC, blocked').all(u) as Record<string, number>[]).map((r) => ({ user: Number(r.blocked), since: Number(r.since) }));
+  }
+
+  blocks(u: number, other: number): boolean {
+    return this.db.prepare('SELECT 1 FROM blocks WHERE user = ? AND blocked = ?').get(u, other) !== undefined;
+  }
+
+  setBlock(u: number, other: number, on: boolean, now: number): void {
+    if (on) this.db.prepare('INSERT OR IGNORE INTO blocks (user, blocked, since) VALUES (?, ?, ?)').run(u, other, now);
+    else this.db.prepare('DELETE FROM blocks WHERE user = ? AND blocked = ?').run(u, other);
+  }
+
+  addReport(r: Omit<ReportRow, 'id' | 'handled'>): void {
+    this.db.prepare('INSERT OR IGNORE INTO reports (by_user, about_user, about_name, room, match, reason, created) VALUES (?, ?, ?, ?, ?, ?, ?)').run(r.by, r.about, r.aboutName, r.room, r.match, r.reason, r.created);
+  }
+
+  reports(limit: number): ReportRow[] {
+    return (this.db.prepare('SELECT id, by_user, about_user, about_name, room, match, reason, created, handled FROM reports ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => ({ id: Number(r.id), by: Number(r.by_user), about: r.about_user === null ? null : Number(r.about_user), aboutName: String(r.about_name), room: String(r.room), match: r.match === null ? null : Number(r.match), reason: String(r.reason), created: Number(r.created), handled: Number(r.handled) === 1 }));
+  }
+
+  seenOf(u: number): number | null {
+    const r = this.db.prepare('SELECT seen FROM users WHERE id = ?').get(u) as { seen: number | null } | undefined;
+    return r && r.seen !== null ? Number(r.seen) : null;
+  }
+
+  setSeen(u: number, now: number): void {
+    this.db.prepare('UPDATE users SET seen = ? WHERE id = ?').run(now, u);
+  }
+
+  secret(id: string): string {
+    this.db.prepare('INSERT OR IGNORE INTO secrets (id, value) VALUES (?, ?)').run(id, randomBytes(32).toString('base64url'));
+    return String((this.db.prepare('SELECT value FROM secrets WHERE id = ?').get(id) as { value: string }).value);
   }
 
   setAdmin(name: string, on: boolean): boolean {
@@ -471,6 +670,8 @@ export class SqliteStore implements Store {
   }
 }
 
+const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined';
+const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined) });
 const COLS = 'id, name, pass, discord, created, email, confirmed, admin';
 interface Row {
   id: number;

@@ -413,7 +413,7 @@ describe('protocol 2: what a client reads', () => {
 
   it('refuses a type it does not know, and a room whose state is not one', () => {
     expect(readToClient2(JSON.stringify({ t: 'seat', code: 'K7QF', seat: 0, token: 't' }))).toBeNull();
-    expect(readToClient2(JSON.stringify({ t: 'presence' }))).toBeNull();
+    expect(readToClient2(JSON.stringify({ t: 'gossip' }))).toBeNull();
     expect(readToClient2(JSON.stringify([1]))).toBeNull();
     expect(readToClient2('not json')).toBeNull();
     expect(readToClient2(JSON.stringify({ t: 'room', rev: 1, state: { code: 'K7QF' }, you: 0 }))).toBeNull();

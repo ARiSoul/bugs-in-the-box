@@ -6,12 +6,14 @@ import { chatLine } from '../src/net/chat';
 import { actionOf, createLobby, mayRank, DEFAULT_CONFIG, type Identity, type LobbyConfig, type Refusal } from '../src/net/lobby';
 import { CODE_CHARS } from '../src/net/protocol';
 import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, TURN_SECONDS, WINDS, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
+import { SOCIAL, type InviteState, type Presence } from '../src/net/social';
 import { SCENARIOS } from '../src/terrain/scenarios';
 import { Config } from './config';
 import { playerLevel } from './goals';
 import { Bucket, LIMITS, Window } from './limits';
 import { LobbyRoom, type Entered, type RoomConn, type RoomHost, type Who, type Wire } from './lobbyRoom';
 import type { HeldMatch, Results } from './results';
+import { Social } from './social';
 import type { Store, User } from './store';
 
 export type { Wire } from './lobbyRoom';
@@ -36,6 +38,20 @@ interface Conn extends RoomConn {
   watching: boolean;
   roomsKey: string;
   roomsAt: number;
+  /** An account's: the friends it is shown as there (for the order of its list of rooms), and what it was last told of each friend (by the friendship's id). */
+  friendUsers: Set<number>;
+  presenceSent: Map<number, { key: string; at: number }>;
+}
+
+/** An invite on its way (§7.3): not kept beyond its two minutes, or its room's start or end. */
+interface Invite {
+  readonly from: number;
+  readonly to: number;
+  /** The friendship's id: what the inviter is told it by. */
+  readonly friend: number;
+  readonly code: string;
+  readonly until: number;
+  state: InviteState;
 }
 
 export interface OnlineOptions {
@@ -52,11 +68,11 @@ export interface OnlineOptions {
   readonly lobby?: LobbyConfig;
   /** Whether a room code is taken elsewhere (protocol 1's rooms, while they live). */
   readonly taken?: (code: string) => boolean;
+  /** Friends, blocks and what players chose (the accounts' API has the same one; none: its own, over the same store). */
+  readonly social?: Social;
 }
 
 const MINUTE = 60_000;
-/** The code a request is refused with when it asks for what this server does not do yet (Quick Match, friends, chat). */
-export const UNAVAILABLE = 'unavailable';
 /** How an identity's key is made: an account's by its id, a guest's by its own key. Never sent to anyone. */
 const accountKey = (user: number): string => `a:${user}`;
 const guestKey = (key: string): string => `g:${key}`;
@@ -93,6 +109,14 @@ export class Online implements RoomHost {
   private sweptAt = 0;
   /** The list of rooms as made for those that watch it, in one turn of the clock (null: to be made). */
   private rows: { list: RoomRow[]; waiting: number; key: string } | null = null;
+  readonly social: Social;
+  /** The invites on their way, when each was last sent (by inviter, friend and room), and how many an account sent this hour. */
+  private invites: Invite[] = [];
+  private readonly invitedAt = new Map<string, number>();
+  private readonly invitedHour = new Window(SOCIAL.invitesHourly, 60 * MINUTE);
+  /** Accounts whose connection was lost a moment ago: when, and how they stood (a reload is not "offline": §7.2). */
+  private readonly goneAt = new Map<number, { at: number; was: Presence }>();
+  private presenceAt = Number.NEGATIVE_INFINITY;
 
   constructor(
     readonly store: Store,
@@ -112,6 +136,12 @@ export class Online implements RoomHost {
     this.log = options.log ?? ((): void => {});
     this.lobbyConfig = options.lobby ?? DEFAULT_CONFIG;
     this.taken = options.taken ?? ((): boolean => false);
+    this.social = options.social ?? new Social(store, () => this.clock());
+    this.social.presence = (user): Presence => this.presenceOf(user, this.clock());
+    // (an account whose own lists changed is told so, and nothing more: it asks for them anew)
+    this.social.onChange = (users, what): void => {
+      for (const u of users) this.byKey.get(accountKey(u))?.wire.send({ t: 'social', what });
+    };
   }
 
   // ---- connections ----
@@ -139,7 +169,7 @@ export class Online implements RoomHost {
       wire.close();
       return false;
     }
-    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
+    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, friendUsers: new Set(), presenceSent: new Map(), bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
     return true;
   }
 
@@ -159,7 +189,15 @@ export class Online implements RoomHost {
     if (c.closed) return;
     c.closed = true;
     this.conns.delete(c.wire);
-    if (c.who && this.byKey.get(c.who.identity.key) === c) this.byKey.delete(c.who.identity.key);
+    if (c.who && this.byKey.get(c.who.identity.key) === c) {
+      // (an account: how it stood is kept a moment for its friends, and when it was last here for good)
+      const user = c.who.user;
+      if (user) {
+        this.goneAt.set(user.id, { at: now, was: this.standing(user.id) });
+        this.store.setSeen(user.id, now);
+      }
+      this.byKey.delete(c.who.identity.key);
+    }
     c.room?.lost(c, now);
   }
 
@@ -294,6 +332,12 @@ export class Online implements RoomHost {
     if (c.who && c.who.identity.key !== key && this.byKey.get(c.who.identity.key) === c) this.byKey.delete(c.who.identity.key);
     c.who = who;
     this.byKey.set(key, c);
+    c.friendUsers = new Set();
+    c.presenceSent = new Map();
+    if (who.user) {
+      this.goneAt.delete(who.user.id);
+      this.store.setSeen(who.user.id, now);
+    }
   }
 
   private hello(c: Conn, m: ToServer2Of<'hello'>, now: number): void {
@@ -347,6 +391,10 @@ export class Online implements RoomHost {
   }
 
   // ---- what a room needs of the server (RoomHost) ----
+
+  blocks(a: number, b: number): boolean {
+    return this.store.blocks(a, b);
+  }
 
   left(room: LobbyRoom, key: string): void {
     if (this.roomOf.get(key) === room) this.roomOf.delete(key);
@@ -417,10 +465,10 @@ export class Online implements RoomHost {
         if (!chatLine(m.line)) return this.no(c, m.n, 'bad', 'no such line');
         if (!c.room.say(c, m.line, now)) return this.no(c, m.n, 'chat-fast', 'one line each 2 s, 10 a minute');
         return this.ok(c, m.n);
-      // (not in this server yet: friends' invites)
       case 'lobby.invite':
+        return this.invite(c, m, now);
       case 'invite.seen':
-        return this.no(c, m.n, UNAVAILABLE, 'not on this server yet');
+        return this.inviteSeen(c, m, now);
       case 'here':
         if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
         c.room.here_(c, now);
@@ -477,6 +525,7 @@ export class Online implements RoomHost {
     found.sort((a, b) => (m.ranked ? a.far - b.far : 0) || a.open - b.open || a.room.madeAt - b.room.madeAt || (a.room.code < b.room.code ? -1 : 1));
     for (const q of found) {
       if (q.room.join(c, now) !== null) continue;
+      this.joinedBy(c, q.room.code);
       this.ok(c, m.n);
       c.wire.send({ t: 'room', ...q.room.entry(c) });
       return q.room.catchUp(c);
@@ -512,9 +561,120 @@ export class Online implements RoomHost {
       for (const k of keys) this.joinFails.add(k, now);
       return this.no(c, m.n, why?.code ?? 'no-room', why?.message ?? '');
     }
+    this.joinedBy(c, room.code);
     this.ok(c, m.n);
     c.wire.send({ t: 'room', ...room.entry(c) });
     room.catchUp(c);
+  }
+
+  // ---- invites (§7.3) ----
+
+  /**
+   * A member invites a friend into its room's lobby: the room's code given to one person, for two minutes. The answer
+   * is the same whether the friend is online, appears offline, or takes no invites: `sent`, and then, if nothing comes
+   * of it, `expired`: the inviter never learns which. Only friends; one to the same friend for the same room each
+   * 30 s; 20 an hour.
+   */
+  private invite(c: Conn, m: ToServer2Of<'lobby.invite'>, now: number): void {
+    const user = c.who?.user;
+    const room = c.room;
+    if (!user) return this.no(c, m.n, 'guest', 'invites need an account');
+    if (!room) return this.no(c, m.n, 'not-member', 'not in a room');
+    if (room.state !== 'lobby') return this.no(c, m.n, 'state', 'not in the lobby');
+    if (!room.mayInvite(c.member)) return this.no(c, m.n, 'no-invites', 'the host does not let players invite');
+    const target = this.store.userByName(m.user);
+    const friend = target ? this.store.friendship(user.id, target.id) : null;
+    if (!target || friend === null) return this.no(c, m.n, 'not-friend', 'only friends are invited');
+    const key = `${user.id}|${target.id}|${room.code}`;
+    if (now - (this.invitedAt.get(key) ?? Number.NEGATIVE_INFINITY) < SOCIAL.inviteAgainMs) return this.no(c, m.n, 'invite-fast', 'that friend was invited a moment ago');
+    if (this.invitedHour.full(String(user.id), now)) return this.no(c, m.n, 'invite-limit', 'enough invites for this hour');
+    this.invitedAt.set(key, now);
+    this.invitedHour.add(String(user.id), now);
+    const until = now + SOCIAL.inviteMs;
+    this.invites = this.invites.filter((q) => !(q.from === user.id && q.to === target.id && q.code === room.code));
+    this.invites.push({ from: user.id, to: target.id, friend, code: room.code, until, state: 'sent' });
+    this.ok(c, m.n);
+    c.wire.send({ t: 'invite.state', friend, state: 'sent' });
+    // (it arrives if the friend is there, takes invites, and is not in that room already; appearing offline does not stop it)
+    const to = this.byKey.get(accountKey(target.id));
+    const row = room.summary();
+    const look = (c.who as Who).identity.look;
+    if (to && row && to.room !== room && this.social.prefsOf(target.id).invites !== 'nobody' && !this.social.blockedEither(user.id, target.id)) to.wire.send({ t: 'invite', from: { name: user.name, ...(look ? { look } : {}) }, code: room.code, room: row, until });
+  }
+
+  /** The invited says its notice was shown, or that it was dismissed (which the inviter sees as `expired`, a silent no). */
+  private inviteSeen(c: Conn, m: ToServer2Of<'invite.seen'>, now: number): void {
+    const user = c.who?.user;
+    this.ok(c, m.n);
+    if (!user) return;
+    for (const q of this.invites) if (q.to === user.id && q.code === m.code && now < q.until && (q.state === 'sent' || q.state === 'seen')) this.inviteIs(q, m.how === 'seen' ? 'seen' : 'expired');
+    this.invites = this.invites.filter((q) => q.state === 'sent' || q.state === 'seen');
+  }
+
+  /** An invite stands otherwise: its sender is told, if it is there. */
+  private inviteIs(q: Invite, state: InviteState): void {
+    if (q.state === state) return;
+    q.state = state;
+    this.byKey.get(accountKey(q.from))?.wire.send({ t: 'invite.state', friend: q.friend, state });
+  }
+
+  /** A connection entered a room: an invite it had to that room is `joined`. */
+  private joinedBy(c: Conn, code: string): void {
+    const user = c.who?.user;
+    if (!user || this.invites.length === 0) return;
+    for (const q of this.invites) if (q.to === user.id && q.code === code) this.inviteIs(q, 'joined');
+    this.invites = this.invites.filter((q) => q.state === 'sent' || q.state === 'seen');
+  }
+
+  // ---- presence (§7.2) ----
+
+  /** How an account that is connected stands: in the menus, or as its room says. */
+  private standing(user: number): Presence {
+    const key = accountKey(user);
+    return this.roomOf.get(key)?.presenceOf(key) ?? { status: 'online' };
+  }
+
+  /**
+   * How an account stands, as its friends are told: offline if it chose to appear so, or is not connected (for 10 s
+   * after its connection is lost, as it stood); with the days since it was last here, never the hour.
+   */
+  presenceOf(user: number, now: number): Presence {
+    if (!this.social.prefsOf(user).offline) {
+      if (this.byKey.has(accountKey(user))) return this.standing(user);
+      const gone = this.goneAt.get(user);
+      if (gone && now - gone.at < SOCIAL.presenceGraceMs) return gone.was;
+    }
+    return { status: 'offline', days: this.social.daysSince(user, now) };
+  }
+
+  /**
+   * Each account that is connected is told how its friends stand: only its friends (the store's list, read now), only
+   * what changed since it was last told, at most once each 5 s a friend. A friend that is offline when first looked at
+   * is not told (the account's own list, asked over HTTP, says it).
+   */
+  private pushPresence(now: number): void {
+    const known = new Map<number, Presence>();
+    for (const c of this.conns.values()) {
+      const user = c.who?.user;
+      if (!user) continue;
+      const friends = this.store.friendsOf(user.id);
+      const shown = new Set<number>();
+      for (const f of friends) {
+        let p = known.get(f.user);
+        if (!p) known.set(f.user, (p = this.presenceOf(f.user, now)));
+        if (p.status !== 'offline') shown.add(f.user);
+        const key = JSON.stringify(p);
+        let sent = c.presenceSent.get(f.id);
+        if (!sent) c.presenceSent.set(f.id, (sent = { key: p.status === 'offline' ? key : '', at: Number.NEGATIVE_INFINITY }));
+        if (sent.key === key || now - sent.at < SOCIAL.presenceEveryMs) continue;
+        sent.key = key;
+        sent.at = now;
+        c.wire.send({ t: 'presence', friend: f.id, p });
+      }
+      c.friendUsers = shown;
+      if (c.presenceSent.size > friends.length) for (const id of [...c.presenceSent.keys()]) if (!friends.some((f) => f.id === id)) c.presenceSent.delete(id);
+    }
+    for (const [user, gone] of this.goneAt) if (now - gone.at >= SOCIAL.presenceGraceMs) this.goneAt.delete(user);
   }
 
   private lobby(c: Conn, m: ToServer2, now: number): void {
@@ -541,6 +701,18 @@ export class Online implements RoomHost {
       }
     }
     for (const r of [...this.rooms.values()]) r.pulse(now);
+    // (invites end with their two minutes, or with their room's lobby)
+    if (this.invites.length > 0) {
+      for (const q of this.invites) {
+        const room = this.rooms.get(q.code);
+        if (now >= q.until || !room || (room.state !== 'lobby' && room.state !== 'countdown')) this.inviteIs(q, 'expired');
+      }
+      this.invites = this.invites.filter((q) => q.state === 'sent' || q.state === 'seen');
+    }
+    if (now - this.presenceAt >= 1000) {
+      this.presenceAt = now;
+      this.pushPresence(now);
+    }
     this.rows = null;
     for (const c of this.conns.values()) if (c.watching) this.pushRooms(c, now);
     this.rows = null;
@@ -549,6 +721,8 @@ export class Online implements RoomHost {
       this.madeMinute.sweep(now);
       this.madeHour.sweep(now);
       this.joinFails.sweep(now);
+      this.invitedHour.sweep(now);
+      for (const [key, at] of this.invitedAt) if (now - at >= SOCIAL.inviteAgainMs) this.invitedAt.delete(key);
       for (const [key, kept] of this.heldGuests) if (now >= kept.until) this.heldGuests.delete(key);
       for (const user of [...this.leaves.keys()]) this.leavesToday(user, now);
     }
@@ -609,11 +783,22 @@ export class Online implements RoomHost {
     let online = 0;
     for (const q of this.conns.values()) if (q.who) online++;
     const rated = this.ratedFor(c, now);
-    const key = `${online}|${this.rows.waiting}|${rated}|${this.rows.key}`;
+    // (the rooms with this account's friends in them come first, then the rest as they were: §6.3; friends who appear offline do not count)
+    let list = this.rows.list;
+    let order = '';
+    if (c.friendUsers.size > 0) {
+      const withFriend = (r: RoomRow): boolean => this.rooms.get(r.code)?.memberUsers().some((u) => c.friendUsers.has(u)) ?? false;
+      const first = list.filter(withFriend);
+      if (first.length > 0) {
+        list = [...first, ...list.filter((r) => !first.includes(r))];
+        order = list.map((r) => r.code).join(',');
+      }
+    }
+    const key = `${online}|${this.rows.waiting}|${rated}|${order}|${this.rows.key}`;
     if (key === c.roomsKey) return;
     c.roomsKey = key;
     c.roomsAt = now;
-    c.wire.send({ t: 'rooms', list: this.rows.list, online, waiting: this.rows.waiting, ...(rated === undefined ? {} : { rated }) });
+    c.wire.send({ t: 'rooms', list, online, waiting: this.rows.waiting, ...(rated === undefined ? {} : { rated }) });
   }
 
   private newCode(): string {

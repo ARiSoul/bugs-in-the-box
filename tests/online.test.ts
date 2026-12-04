@@ -5,7 +5,6 @@ import { lobbyProblem } from '../src/net/lobby';
 import { PROTOCOL2, type ToClient2Of } from '../src/net/protocol2';
 import { createRng } from '../src/terrain/noise';
 import { Bucket, LIMITS, ROOM_MS, Window } from '../server/limits';
-import { UNAVAILABLE } from '../server/online';
 import { BUILD, Client, guest, idle, key, makeRoom, pair, startMatch, world } from './helpers/online';
 
 describe('online: the limits', () => {
@@ -319,8 +318,10 @@ describe('online: the lobby', () => {
     for (const m of [{ t: 'lobby.options', options: { bugs: 2 } }, { t: 'lobby.shuffle' }, { t: 'lobby.visibility', locked: true }, { t: 'lobby.slot', slot: 2, set: 'closed' }, { t: 'lobby.swap', a: 0, b: 1 }, { t: 'lobby.kick', member: 0 }, { t: 'lobby.host', member: 1 }, { t: 'lobby.cancel' }, { t: 'lobby.start' }] as const) expect(b.ask(m), m.t).toBe('not-host');
     // (what only a member may)
     for (const m of [{ t: 'lobby.ready', on: true }, { t: 'room.leave' }, { t: 'here' }, { t: 'lobby.back' }, { t: 'lobby.pick', species: 'ant' }] as const) expect(c.ask(m), m.t).toBe('not-member');
-    // (what this server does not do yet)
-    for (const m of [{ t: 'lobby.invite', user: 'Eva' }, { t: 'invite.seen', code, how: 'seen' }] as const) expect(c.ask(m), m.t).toBe(UNAVAILABLE);
+    // (invites are an account's, to its friends; what a guest says of one it never had is taken and comes to nothing)
+    expect(c.ask({ t: 'lobby.invite', user: 'Eva' })).toBe('guest');
+    expect(a.ask({ t: 'lobby.invite', user: 'Eva' })).toBe('not-friend');
+    expect(c.ask({ t: 'invite.seen', code, how: 'seen' })).toBe('ok');
     // (a ranked room is not a guest's to make, nor one with a guest in it to turn into)
     expect(c.ask({ t: 'room.create', options: {}, visibility: 'public', ranked: true })).toBe('room-ranked');
     expect(a.ask({ t: 'lobby.ranked', on: true })).toBe('ranked-teams');

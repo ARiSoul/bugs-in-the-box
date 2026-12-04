@@ -4,6 +4,7 @@ import { buildSetup, reduce, startWhy, SYSTEM, viewOf, type Draw, type Identity,
 import { ChatLimit } from '../src/net/chat';
 import type { ToClient } from '../src/net/protocol';
 import type { Result2, RoomRow, RoomState, ToClient2, ToServer2 } from '../src/net/protocol2';
+import type { Presence } from '../src/net/social';
 import type { Config } from './config';
 import { ROOM_MS } from './limits';
 import { MatchRun } from './matchRun';
@@ -31,7 +32,7 @@ export interface RoomConn {
   who: Who | null;
   room: LobbyRoom | null;
   member: number;
-  /** The names it blocks, in lower case (the client's own list, until accounts keep theirs). */
+  /** The names it blocks, in lower case (the client's own list: a guest's, and the guests an account blocks; an account's blocks of accounts are the store's). */
   blocks: ReadonlySet<string>;
 }
 
@@ -56,6 +57,8 @@ export interface RoomHost {
   /** A guest played a match to its end: held for the account it may become (D65). */
   holdGuest(key: string, held: HeldMatch, now: number): void;
   log(line: string): void;
+  /** Whether account `a` blocks account `b` (one way; the store's: §7.4). */
+  blocks(a: number, b: number): boolean;
   /** Who an account is now (its levels, names and boons as the store has them). */
   whoOf(user: User): Who;
   /** A member is one no longer (it left, was removed, or is someone else now), or is one now. */
@@ -198,12 +201,45 @@ export class LobbyRoom {
     return this.lobby.kicked.includes(key);
   }
 
-  /** Whether `c` blocks a member of this room, or a member that is connected blocks `c` (by name). */
+  /** Whether `c` blocks a member of this room, or a member blocks `c`: by account (either way), or by the names a connection blocks. */
   blockedWith(c: RoomConn): boolean {
-    const name = (c.who as Who).identity.name.toLowerCase();
+    const who = c.who as Who;
+    const name = who.identity.name.toLowerCase();
     if (this.lobby.members.some((m) => c.blocks.has(m.name.toLowerCase()))) return true;
     for (const other of this.conns.values()) if (other.blocks.has(name)) return true;
+    if (who.user) for (const u of this.users.values()) if (u && u.id !== who.user.id && (this.host.blocks(who.user.id, u.id) || this.host.blocks(u.id, who.user.id))) return true;
     return false;
+  }
+
+  /** Whether the room's host blocks `who` (then a join by its code is refused as a full room, never as a block: §7.4). */
+  private hostBlocks(who: Who): boolean {
+    const host = this.lobby.host;
+    if (this.conns.get(host)?.blocks.has(who.identity.name.toLowerCase())) return true;
+    const user = this.users.get(host);
+    return !!user && !!who.user && user.id !== who.user.id && this.host.blocks(user.id, who.user.id);
+  }
+
+  /** Whether a member may invite: the host, or anyone if the host lets players invite (§4.3). */
+  mayInvite(member: number): boolean {
+    return member === this.lobby.host || this.lobby.invites;
+  }
+
+  /** The accounts of its members. */
+  memberUsers(): number[] {
+    return [...this.users.values()].flatMap((u) => (u ? [u.id] : []));
+  }
+
+  /**
+   * How a member (by its identity's key) stands, as its friends are told (§7.2): in a match, or in a lobby with the map
+   * and the seats; the code only where a friend may join from there (a public room, or a `friends` room it hosts).
+   */
+  presenceOf(key: string): Presence {
+    const l = this.lobby;
+    if (l.state === 'match') return { status: 'match', ranked: l.ranked, scenario: l.options.scenario };
+    const count = (state: string): number => l.slots.filter((s) => s.state === state).length;
+    const hosts = l.members.find((m) => m.id === l.host)?.key === key;
+    const joinable = l.state === 'lobby' && !l.hostLocked && count('open') > 0 && (l.visibility === 'public' || (l.visibility === 'friends' && hosts));
+    return { status: 'lobby', scenario: l.options.scenario, players: [count('player'), count('player') + count('open')], ...(joinable ? { code: l.code } : {}) };
   }
 
   /** Its host's account (null: a guest, or gone). */
@@ -217,7 +253,14 @@ export class LobbyRoom {
     if (!limit) this.chat.set(c.member, (limit = new ChatLimit()));
     if (!limit.take(now)) return false;
     const name = (c.who as Who).identity.name.toLowerCase();
-    for (const other of this.conns.values()) if (other === c || !other.blocks.has(name)) other.wire.send({ t: 'said', member: c.member, line });
+    const user = (c.who as Who).user;
+    for (const other of this.conns.values()) {
+      if (other !== c && other.blocks.has(name)) continue;
+      // (accounts that block each other, either way: neither is shown the other's lines)
+      const u = other.who?.user;
+      if (other !== c && user && u && (this.host.blocks(user.id, u.id) || this.host.blocks(u.id, user.id))) continue;
+      other.wire.send({ t: 'said', member: c.member, line });
+    }
     return true;
   }
 
@@ -238,6 +281,7 @@ export class LobbyRoom {
     // (one who left too many ranked matches today plays no ranked for a while: §11.4)
     const stop = !back && this.lobby.ranked && who.user ? this.host.stopped(who.user.id, now) : null;
     if (stop) return stop;
+    if (!back && this.hostBlocks(who)) return { ok: false, code: 'room-full', message: 'that room is full' };
     const r = reduce(this.lobby, SYSTEM, { t: 'join', who: who.identity }, now);
     if (!r.ok) return r;
     const member = r.member as number;
@@ -267,6 +311,8 @@ export class LobbyRoom {
   identify(member: number, who: Who, now: number): Refusal | null {
     const was = this.lobby.members.find((m) => m.id === member);
     if (!was) return { ok: false, code: 'not-member', message: 'not a member of this room' };
+    // (the join's checks again for who it is now: one the host blocks does not come in by another name, D61)
+    if (was.key !== who.identity.key && member !== this.lobby.host && this.hostBlocks(who)) return { ok: false, code: 'room-full', message: 'that room is full' };
     const r = reduce(this.lobby, member, { t: 'identify', who: who.identity }, now);
     if (!r.ok) return r;
     if (was.key !== who.identity.key) {
@@ -457,10 +503,16 @@ export class LobbyRoom {
   row(): RoomRow | null {
     const l = this.lobby;
     if (l.closed !== null || l.visibility !== 'public' || l.state !== 'lobby' || l.hostLocked || this.conns.size === 0) return null;
+    return this.summary(true);
+  }
+
+  /** The room in a row's words, for its list or for an invite (which is its code given to one person: §7.3); `open`: only with a seat open. */
+  summary(open_ = false): RoomRow | null {
+    const l = this.lobby;
     const count = (state: string): number => l.slots.filter((s) => s.state === state).length;
     const open = count('open');
     const host = l.members.find((m) => m.id === l.host);
-    if (open === 0 || !host) return null;
+    if ((open_ && open === 0) || !host) return null;
     const taken = count('player');
     return { code: l.code, host: { name: host.name, ...(host.look ? { look: host.look } : {}) }, scenario: l.options.scenario, mode: 'ffa', players: [taken, taken + open], computers: count('computer'), bugs: l.options.bugs, turnSeconds: l.options.turnSeconds, ranked: l.ranked, since: this.madeAt };
   }
