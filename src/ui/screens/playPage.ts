@@ -85,8 +85,12 @@ export class PlayPage {
     join.append(el('span', '', 'Join a room by its code'), this.code, go);
     join.addEventListener('submit', (e) => {
       e.preventDefault();
-      if (isCode(this.code.value)) hooks.join(this.code.value);
-      else this.say('A room code is four letters and digits.');
+      if (isCode(this.code.value)) {
+        // (the page lives on after that room: its code is not left in the field for the next one)
+        const code = this.code.value;
+        this.code.value = '';
+        hooks.join(code);
+      } else this.say('A room code is four letters and digits.');
     });
     // ---- the rooms that wait for players
     const head = el('div', 'play-head');
