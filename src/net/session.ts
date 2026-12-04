@@ -124,31 +124,6 @@ export function endSignIn(tab: TabStore, sessions: Sessions, token: string): boo
 /** The key a seat's token in room `code` of the server at `address` is kept under (for this tab only). */
 export const seatKey = (address: string, code: string): string => `room:${originOf(address)}:${code}`;
 
-const RETURN = 'online:return';
-
-/** Where the online side opens after a page load that came out of a room: its Play page, with a line to say (why a join failed). */
-export interface Return {
-  readonly note: string;
-}
-
-/** The page leaves a room, or could not enter one: the next load lands on the online side (P1 only: a room is a page load). */
-export function markReturn(tab: TabStore, note = ''): void {
-  tab.setItem(RETURN, JSON.stringify({ note }));
-}
-
-/** The mark `markReturn` left, taken (null: none). */
-export function takeReturn(tab: TabStore): Return | null {
-  const raw = tab.getItem(RETURN);
-  if (raw === null) return null;
-  tab.removeItem(RETURN);
-  try {
-    const v = JSON.parse(raw) as { note?: unknown };
-    return { note: typeof v.note === 'string' ? v.note.slice(0, 200) : '' };
-  } catch {
-    return { note: '' };
-  }
-}
-
 /** The text a player reads for what the room server said (protocol 1 says it in its own words; online plan, §12). */
 export function failureText(message: string): string {
   const m = message.toLowerCase();

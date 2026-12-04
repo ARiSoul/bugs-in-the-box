@@ -249,9 +249,9 @@
       #hub .make-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 2vh; } #hub .make-join em { font-style: normal; color: var(--dim); margin-right: 0.6em; } #hub .make-join small { color: var(--dim); margin-left: 0.8em; } #hub .make-foot .hub-note { margin-left: auto; }
       #hub .account-guest { padding-bottom: 1.4vh; border-bottom: 1px solid rgba(255, 255, 255, 0.1); }
       @media (max-width: 900px) { #hub .hub-main { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); } #hub .hub-menu { flex-direction: row; padding: 1vh; } #hub .hub-item span { display: none; } #gate .gate-ways, #hub .play-tiles, #hub .play-goals { grid-template-columns: 1fr; } #home .home-choices { flex-direction: column; bottom: 4vh; } }
-      #loading .online-wait { display: grid; justify-items: center; gap: 1.2vh; margin-top: 2vh; color: #f6efdf; } #loading .online-wait h2 { margin: 0; color: #ffb547; letter-spacing: 0.05em; }
-      #loading .online-code { font-size: 7vh; font-weight: 800; letter-spacing: 0.25em; color: #f6efdf; } #loading .online-wait small { color: #8d8478; user-select: all; }
-      #loading .online-row { display: flex; gap: 1vh; } #loading button { padding: 0.6em 1.1em; border: 0; border-radius: 3px; background: #2a221c; color: #f6efdf; font: inherit; cursor: pointer; } #loading button:hover { background: #3a2f26; }
+      #room .online-wait { display: grid; justify-items: center; gap: 1.2vh; margin-top: 2vh; padding: 2.6vh 4vh 3vh; background: rgba(13, 11, 10, 0.88); border-radius: 6px; color: #f6efdf; } #room .online-wait h2 { margin: 0; color: #ffb547; letter-spacing: 0.05em; }
+      #room .online-code { font-size: 7vh; font-weight: 800; letter-spacing: 0.25em; color: #f6efdf; } #room .online-wait small { color: #8d8478; user-select: all; }
+      #room .online-row { display: flex; gap: 1vh; } #room button { padding: 0.6em 1.1em; border: 0; border-radius: 3px; background: #2a221c; color: #f6efdf; font: inherit; cursor: pointer; } #room button:hover { background: #3a2f26; }
       #hud .goal-toasts { position: absolute; right: 1.6vh; top: 17vh; display: grid; gap: 0.8vh; justify-items: end; }
       #hud .goal-toast { display: grid; gap: 0.3vh; min-width: 24vh; max-width: 40vh; padding: 0.9vh 1.2em 1vh; background: rgba(19, 15, 12, 0.9); border-left: 0.5vh solid var(--amber); transform: skewX(-6deg); animation: goalin 0.35s cubic-bezier(0.2, 1.6, 0.4, 1) both; transition: opacity 0.4s, translate 0.4s; }
       #hud .goal-toast.out { opacity: 0; translate: 3vh 0; }
@@ -492,7 +492,8 @@
       #setup.leave .team-card { animation: none; } #setup.leave .team-card.side0 { transform: translateX(-125%); } #setup.leave .team-card.side1 { transform: translateX(125%); }
       #setup.leave .logo { transition: transform 0.3s ease-in; transform: translateY(-34vh); } #setup.leave .versus { display: none; }
       #loading { position: fixed; inset: 0; z-index: 20; background: #0d0b0a; display: grid; place-content: center; justify-items: center; gap: 2.4vh; font: 600 18px 'Bahnschrift', 'Segoe UI', system-ui, sans-serif; color: #c2bbac; }
-      #loading i { width: 13vh; height: 13vh; border: 1.6vh solid #26201a; border-radius: 50%; background: conic-gradient(#ff5a45 0 14%, transparent 14% 33.3%, #ffb547 33.3% 47.3%, transparent 47.3% 66.6%, #5fb4ff 66.6% 80.6%, transparent 80.6%); animation: spin 1s linear infinite; will-change: transform; }
+      #room { position: fixed; inset: 0; z-index: 10; display: grid; place-content: center; justify-items: center; gap: 2.4vh; background: rgba(13, 11, 10, 0.62); font: 600 18px 'Bahnschrift', 'Segoe UI', system-ui, sans-serif; color: #c2bbac; } #room[hidden], #room [hidden] { display: none; } div#room > i { width: 9vh; height: 9vh; border-width: 1.1vh; }
+      #loading i, #room > i { width: 13vh; height: 13vh; border: 1.6vh solid #26201a; border-radius: 50%; background: conic-gradient(#ff5a45 0 14%, transparent 14% 33.3%, #ffb547 33.3% 47.3%, transparent 47.3% 66.6%, #5fb4ff 66.6% 80.6%, transparent 80.6%); animation: spin 1s linear infinite; will-change: transform; }
       #flash { position: fixed; inset: 0; z-index: 9; background: radial-gradient(circle at 50% 58%, #fff3d8 0 30%, #ffdf9e 90%); opacity: 0; pointer-events: none; }
       #flash.on { animation: flash 0.1s linear; }
       @keyframes flash { 0%, 65% { opacity: 1; } 66%, 100% { opacity: 0; } }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beginSignIn, endSignIn, failureText, markReturn, onlineServer, originOf, seatKey, Sessions, takeReturn, type Kept, type TabStore } from '../src/net/session';
+import { beginSignIn, endSignIn, failureText, onlineServer, originOf, seatKey, Sessions, type Kept, type TabStore } from '../src/net/session';
 
 const kept = (first: Record<string, unknown> = {}): Kept & { all: Record<string, unknown> } => {
   const all: Record<string, unknown> = { ...first };
@@ -152,23 +152,11 @@ describe('a sign-in that leaves the page (Discord, D69)', () => {
   });
 });
 
-describe('seats and the way back', () => {
+describe('seats', () => {
   it("a seat's token is kept by server and room", () => {
     expect(seatKey('ws://localhost:8787', 'K7QF')).not.toBe(seatKey('ws://localhost:8795', 'K7QF'));
     expect(seatKey('ws://localhost:8787', 'K7QF')).not.toBe(seatKey('ws://localhost:8787', 'K7QG'));
     expect(seatKey('ws://localhost:8787', 'K7QF')).toBe(seatKey('http://localhost:8787', 'K7QF'));
-  });
-
-  it('a page that left a room lands on the online side once, with its line', () => {
-    const t = tab();
-    expect(takeReturn(t)).toBeNull();
-    markReturn(t, 'That room is full.');
-    expect(takeReturn(t)).toEqual({ note: 'That room is full.' });
-    expect(takeReturn(t)).toBeNull();
-    markReturn(t);
-    expect(takeReturn(t)).toEqual({ note: '' });
-    t.setItem('online:return', 'not json');
-    expect(takeReturn(t)).toEqual({ note: '' });
   });
 });
 
