@@ -97,5 +97,5 @@ export function letters(text: string, o: Lettering = {}): string {
   });
   const w = x - GAP;
   // (slanted: the top leans right)
-  return `<svg class="letters" viewBox="${-outline - 8} ${-outline - 4} ${w + outline * 2 + 34 + drop} ${100 + outline * 2 + 8 + drop}" role="img" aria-label="${text}"><g transform="matrix(1 0 -0.14 1 14 0)" fill="none" stroke-linejoin="miter" stroke-miterlimit="3">${lit}${body}</g></svg>`;
+  return `<svg class="letters" viewBox="${-outline - 8} ${-outline - 4} ${w + outline * 2 + 34 + drop} ${100 + outline * 2 + 8 + drop}" role="img" aria-label="${text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`)}"><g transform="matrix(1 0 -0.14 1 14 0)" fill="none" stroke-linejoin="miter" stroke-miterlimit="3">${lit}${body}</g></svg>`;
 }

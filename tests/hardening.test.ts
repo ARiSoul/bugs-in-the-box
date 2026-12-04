@@ -6,10 +6,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { drainLine, failText } from '../src/online/texts';
-import { PROTOCOL2 } from '../src/net/protocol2';
+import { Brain, SKILLS } from '../src/game/brain';
+import { Match, NO_INPUT, type MatchInput } from '../src/game/match';
+import { computerGrowth } from '../src/game/progress';
+import { SPECIES } from '../src/game/species';
+import { INPUT_FIELDS, isInputChange, readToServer } from '../src/net/protocol';
+import { PROTOCOL2, readToServer2 } from '../src/net/protocol2';
+import { copyInput, GONE, inputChange } from '../src/sim/record';
+import { SCENARIOS } from '../src/terrain/scenarios';
+import { Terrain } from '../src/terrain/Terrain';
 import { Api, banLine, hashPassword, REPORTS_LEAST } from '../server/api';
 import { addressOf, originOk } from '../server/front';
-import { DRAIN_LAST_MS } from '../server/limits';
+import { DRAIN_LAST_MS, LIMITS } from '../server/limits';
 import { LogMailer } from '../server/mail';
 import { bugNameOk, hasBadWord, isReserved, nameKey, playerNameWhy, spareName } from '../server/names';
 import { DELETED_NAME, SESSION_MS, SESSION_SLIDE_MS, SqliteStore, type User } from '../server/store';
@@ -573,6 +581,8 @@ describe('my data, and my account deleted (§11.7)', () => {
     expect(page.matches.map((m) => m.players.map((p) => p.name))).toEqual([[DELETED_NAME, 'Eva'], [DELETED_NAME, 'Eva']]);
     expect((await call('GET', '/api/players/Ana')).status).toBe(404);
     expect((await call('GET', `/api/players/${encodeURIComponent(DELETED_NAME)}`)).status).toBe(404);
+    // (an address that is no text at all, a broken escape: nobody's page, not an error of the server's)
+    expect((await call('GET', '/api/players/%E0%A4%A')).status).toBe(404);
     // (its connection is closed, and it is out of its room: the other is its host now)
     e.read();
     expect([a.wire.closed, e.state?.members.map((m) => m.name), e.state?.host]).toEqual([true, ['Eva'], e.me]);
@@ -611,6 +621,144 @@ describe('my data, and my account deleted (§11.7)', () => {
     const kept = w.store.matchesOf(w.users[1].id, 5);
     for (const m of kept) expect(m.players.find((p) => p.name !== 'Eva')?.user ?? null).toBeNull();
     expect(w.store.keptOf(w.users[0].id).experience).toEqual([]);
+  });
+});
+
+describe('what a batch of inputs may hold (§11.3)', () => {
+  it('only the fields of an input, each of its own type; a number is a real one, within bounds', () => {
+    // (every field of an input that is always there is known; an optional one may go)
+    for (const k of Object.keys(NO_INPUT)) expect(INPUT_FIELDS, k).toContain(k);
+    const good: Record<string, unknown>[] = [{}, { move: 1 }, { move: -1, turn: 0, aim: 1, jump: true, run: false, fire: true, weapon: 3 }, { faceX: 0.6, faceZ: -0.8, pitch: -0.02 }, { weapon: -1, item: 2, cancel: true, level: false }, { mark: [10.5, 20, 30] }, { mark: null }, { place: [1, 2, 3, 0, 1, 0] }, { place: null }, { pitch: GONE, cancel: GONE, mark: GONE, place: GONE, item: GONE, level: GONE }];
+    for (const c of good) expect(isInputChange(c), JSON.stringify(c)).toBe(true);
+    const bad: unknown[] = [null, [], 'x', 7, { nope: 1 }, { __proto__: 1, constructor: 1 }, { move: 2 }, { move: '1' }, { move: 0.5 }, { turn: null }, { aim: true }, { jump: 1 }, { fire: 'true' }, { weapon: 1.5 }, { weapon: -2 }, { weapon: '3' }, { weapon: 1e9 }, { item: 1e9 }, { item: {} }, { faceX: '0' }, { faceX: 1e6 }, { pitch: -1e6 }, { mark: [1, 2] }, { mark: [1, 2, 'x'] }, { mark: [1, 2, 1e9] }, { mark: {} }, { place: [1, 2, 3] }, { place: [1, 2, 3, 4, 5, null] }, { level: 0 }, { move: GONE }, { weapon: GONE }, { fire: GONE }, { faceX: GONE }];
+    for (const c of bad) expect(isInputChange(c), JSON.stringify(c)).toBe(false);
+    expect(isInputChange(JSON.parse('{"constructor":1}'))).toBe(false);
+    expect(isInputChange(JSON.parse('{"__proto__":{"move":1}}'))).toBe(false);
+    // (JSON reads these as infinity: never a number of the game's)
+    for (const text of ['{"faceX":1e999}', '{"pitch":-1e999}', '{"mark":[0,1e999,0]}', '{"place":[0,0,0,0,0,-1e999]}', '{"weapon":1e999}']) expect(isInputChange(JSON.parse(text)), text).toBe(false);
+    // (and so a batch that holds one is no message at all, for either protocol)
+    const batch = (change: string): string => `{"t":"inputs","from":0,"upTo":6,"changes":[[2,${change}]]}`;
+    expect(readToServer2(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
+    expect(readToServer(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
+    for (const change of ['{"faceX":1e999}', '{"move":"1"}', '{"nope":true}', '[]', 'null']) {
+      expect(readToServer2(batch(change)), change).toBeNull();
+      expect(readToServer(batch(change)), change).toBeNull();
+    }
+  });
+
+  it('whatever the game itself plays passes: every change of a match of four species played by the computer', () => {
+    const sc = SCENARIOS.find((s) => s.id === 'microwave') as (typeof SCENARIOS)[number];
+    const terrain = new Terrain(...((sc.mapSize ?? [5, 3, 5]) as [number, number, number]));
+    sc.generate(terrain, 4);
+    const species = ['ant', 'spider', 'cockroach', 'bee'].map((id) => SPECIES.find((q) => q.id === id) as (typeof SPECIES)[number]);
+    const specials = [['titan-lift', undefined, 'wing-storm', 'honey-fall'], [undefined, 'egg-sac', undefined, undefined]];
+    let changes = 0;
+    const seen = new Set<string>();
+    for (const [round, special] of specials.entries()) {
+      const m = new Match(terrain, species.map((s, i) => ({ name: 'abcd'[i], species: s, color: 0, size: 2, growth: computerGrowth(s.id, 9), special: special[i] })), 31 + round, { strictBounds: sc.strictBounds, spawnLevels: sc.spawnLevels === true, turntable: sc.turntable?.(terrain.W, terrain.H, terrain.D), confine: sc.confine?.(terrain.W, terrain.H, terrain.D) });
+      const brains = species.map((_, i) => new Brain(SKILLS[1], 8 + i + round));
+      let last: MatchInput = NO_INPUT;
+      for (let n = 0; n < 12_000 && m.phase !== 'over'; n++) {
+        const input = copyInput(brains[m.activeUnit.team].next(m));
+        const change = inputChange(last, input);
+        if (change) {
+          // (as it travels: through JSON)
+          const sent = JSON.parse(JSON.stringify(change)) as Record<string, unknown>;
+          if (!isInputChange(sent)) throw new Error(`tick ${n}: ${JSON.stringify(change)}`);
+          for (const k of Object.keys(sent)) seen.add(k);
+          changes++;
+        }
+        last = input;
+        m.step(input);
+      }
+    }
+    expect(changes).toBeGreaterThan(500);
+    for (const k of ['move', 'faceX', 'faceZ', 'fire', 'weapon', 'pitch', 'mark']) expect([...seen], k).toContain(k);
+  });
+});
+
+describe("the match's pace, and the rooms one may make (§11.6)", () => {
+  it('a batch of inputs covers ten seconds at most, and a room is stepped no faster than eight times the game', () => {
+    const w = world('Ana', 'Eva');
+    const a = new Client(w);
+    const b = new Client(w);
+    a.hello({ session: w.sessions[0] });
+    b.hello({ session: w.sessions[1] });
+    const code = makeRoom(a, { turnSeconds: 60 });
+    expect(b.ask({ t: 'room.join', code })).toBe('ok');
+    startMatch(w, a, [b]);
+    idle(w, [a, b], 1000);
+    const c = a.lock?.own ? a : b;
+    expect(c.lock?.own).toBe(true);
+    const send = (from: number, upTo: number): string[] => {
+      c.refused.length = 0;
+      c.raw(JSON.stringify({ t: 'inputs', from, upTo, changes: [] }));
+      c.read();
+      return [...c.refused];
+    };
+    // (one batch too long: refused whole, and nothing of it played)
+    expect(send(0, LIMITS.batchTicks + 1)).toEqual(['too many ticks at once']);
+    // (the longest one may be, twice: what a room may send at once; the third has to wait)
+    expect(send(0, 600)).toEqual([]);
+    expect(send(600, 1200)).toEqual([]);
+    expect(send(1200, 1800)).toEqual(['too many ticks at once']);
+    // (a second later: eight seconds of the game more, and no more)
+    w.time.now += 1000;
+    expect(send(1200, 1200 + LIMITS.ticksPerSecond)).toEqual([]);
+    expect(send(1200 + LIMITS.ticksPerSecond, 1260 + LIMITS.ticksPerSecond)).toEqual(['too many ticks at once']);
+    // (the game's own pace, for some seconds of it: never refused)
+    w.time.now += 10_000;
+    let at = 1200 + LIMITS.ticksPerSecond;
+    const refused: string[] = [];
+    for (let k = 0; k < 60; k++) {
+      w.time.now += 100;
+      refused.push(...send(at, at + 6));
+      at += 6;
+    }
+    expect(refused).toEqual([]);
+  });
+
+  it('matches that start together are made one a pulse, the room that waited longest first', () => {
+    const w = world();
+    const rooms = ['a', 'b', 'c'].map((d, i) => {
+      const host = new Client(w, `7.7.7.${i}`);
+      const other = new Client(w, `8.8.8.${i}`);
+      host.hello({ guest: guest(`Host ${d}`, d) });
+      other.hello({ guest: guest(`Other ${d}`, String(i + 1)) });
+      const code = makeRoom(host);
+      expect(other.ask({ t: 'room.join', code })).toBe('ok');
+      expect(other.ask({ t: 'lobby.ready', on: true })).toBe('ok');
+      return { host, other };
+    });
+    // (the three hosts press Start within the same moment: the countdowns end between two pulses)
+    for (const r of rooms) {
+      r.host.pace = 1;
+      expect(r.host.ask({ t: 'lobby.start' })).toBe('ok');
+    }
+    const states = (): string[] => rooms.map((r) => (r.host.read(), r.host.state?.state ?? ''));
+    w.time.now += 3050;
+    w.online.pulse(w.time.now);
+    expect(states()).toEqual(['match', 'countdown', 'countdown']);
+    w.time.now += 100;
+    w.online.pulse(w.time.now);
+    expect(states()).toEqual(['match', 'match', 'countdown']);
+    w.time.now += 100;
+    w.online.pulse(w.time.now);
+    expect(states()).toEqual(['match', 'match', 'match']);
+  });
+
+  it('rooms made by one address: so many a minute, a setting an admin changes with no restart', () => {
+    const w = world();
+    const c = new Client(w);
+    c.hello({ guest: guest('Rui', 'b') });
+    w.config.set('limits.roomsMinute', 2);
+    for (let k = 0; k < 2; k++) {
+      makeRoom(c);
+      expect(c.ask({ t: 'room.leave' })).toBe('ok');
+    }
+    expect(c.ask({ t: 'room.create', options: {}, visibility: 'public', ranked: false })).toBe('flood');
+    w.config.set('limits.roomsMinute', 3);
+    makeRoom(c);
   });
 });
 

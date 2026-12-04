@@ -204,7 +204,7 @@ describe('online: what a client may send', () => {
     // (rooms made: six a minute from one address)
     const c = same[0];
     c.hello({ guest: guest('Rui', 'b') });
-    for (let k = 0; k < LIMITS.createMinute; k++) {
+    for (let k = 0; k < 6; k++) {
       makeRoom(c);
       expect(c.ask({ t: 'room.leave' })).toBe('ok');
     }

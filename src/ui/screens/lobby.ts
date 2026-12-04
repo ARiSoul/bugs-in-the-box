@@ -271,6 +271,8 @@ export class LobbyPage {
     this.inviteBox.hidden = friends.length === 0 || (!this.inviteOpen && full);
     if (this.inviteBox.hidden) return;
     const f = this.hooks.friends;
+    // (the list is of friends who are not in the room: one who joined by an invite and left may be invited again)
+    for (const q of friends) f.notHere(q.id);
     this.inviteBox.replaceChildren(
       el('em', '', 'Invite friends'),
       ...friends.map((q) => {

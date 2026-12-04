@@ -27,6 +27,17 @@ export class Bucket {
     this.tokens -= 1;
     return true;
   }
+
+  /** `n` more, at `now` (ms): all of them, or none (false: over the limit). */
+  takeMany(n: number, now: number): boolean {
+    if (now > this.at) {
+      this.tokens = Math.min(this.burst, this.tokens + ((now - this.at) * this.rate) / 1000);
+      this.at = now;
+    }
+    if (this.tokens < n) return false;
+    this.tokens -= n;
+    return true;
+  }
 }
 
 /** How many of something happened in the last `ms`, by key: at most `most`. */
@@ -81,15 +92,20 @@ export const LIMITS = {
   /** Lobby messages (everything that is not the match's): a second, and at once. Over it: refused with `flood`. */
   lobbyPerSecond: 5,
   lobbyBurst: 10,
-  /** Rooms made: a minute and an hour, per address and per account (§11.4). */
-  createMinute: 6,
-  createHour: 30,
   /** Joins that failed: a minute, per connection and per address; then refused for a minute (D46). */
   joinFails: 10,
   /** The list of rooms is pushed to a connection that watches it at most once in this long (§6.3). */
   roomsEveryMs: 2_000,
   /** A connection whose send buffer grows beyond this (bytes) is closed. */
   bufferMost: 1024 * 1024,
+  /**
+   * The ticks of a match one batch may carry (ten seconds of play; a page sends a tenth of a second), and the ticks a
+   * room's players may send: so many a second (eight times the game's pace) and at once. More is refused: no batch
+   * stalls the loop, and no room has the server step its match much faster than it is played (§11.6).
+   */
+  batchTicks: 600,
+  ticksPerSecond: 480,
+  ticksBurst: 1200,
 } as const;
 
 /** Draining (D45): in the last so long before the server restarts, no room is made and no match starts (ms). */

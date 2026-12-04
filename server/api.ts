@@ -315,7 +315,14 @@ export class Api {
     // (what anyone may see: the rankings, a player's public page, a match)
     if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
     if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {
-      const p = this.player(decodeURIComponent(url.pathname.slice('/api/players/'.length)));
+      // (a name as an address carries it; one that is no text at all, a broken escape, is nobody's)
+      let name = '';
+      try {
+        name = decodeURIComponent(url.pathname.slice('/api/players/'.length));
+      } catch {
+        name = '';
+      }
+      const p = NAME_RULE.test(name) ? this.player(name) : null;
       return p ? send(res, 200, p) : send(res, 404, { error: 'no such player' });
     }
     if (req.method === 'GET' && /^\/api\/matches\/\d+$/.test(url.pathname)) {

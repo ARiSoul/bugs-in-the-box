@@ -147,7 +147,7 @@ export class RankingsPage {
     const r = me?.ratings.all;
     const sign = (n: number): string => (n >= 0 ? `+${n}` : String(n));
     const how = me ? (me.place === 1 ? 'Won' : `${ordinal(me.place)} of ${m.players.length}`) : '';
-    row.innerHTML = `<span class="when">${new Date(m.ended).toLocaleDateString()} · ${MAPS[m.scenario] ?? m.scenario} · ${m.minutes} min${m.ranked ? '' : ' · casual'}</span><b class="${me?.place === 1 ? 'won' : ''}">${how}${r ? ` · ${r.before} → ${r.after} (${sign(r.after - r.before)})` : ''}</b>`;
+    row.innerHTML = `<span class="when">${new Date(m.ended).toLocaleDateString()} · ${MAPS[m.scenario] ?? ''} · ${m.minutes} min${m.ranked ? '' : ' · casual'}</span><b class="${me?.place === 1 ? 'won' : ''}">${how}${r ? ` · ${r.before} → ${r.after} (${sign(r.after - r.before)})` : ''}</b>`;
     const who = document.createElement('span');
     who.className = 'others';
     for (const q of [...m.players].sort((a, b) => a.place - b.place)) {

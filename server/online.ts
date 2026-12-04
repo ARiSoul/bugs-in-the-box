@@ -108,8 +108,11 @@ export class Online implements RoomHost {
   private readonly lobbyConfig: LobbyConfig;
   private readonly taken: (code: string) => boolean;
   private nextConn = 1;
-  private readonly madeMinute = new Window(LIMITS.createMinute, MINUTE);
-  private readonly madeHour = new Window(LIMITS.createHour, 60 * MINUTE);
+  /** Rooms made by each address and by each identity, in the last minute and the last hour (how many may be: the server's settings). */
+  /** Whether a room made its match in the pulse that runs (see `RoomHost.mayStart`). */
+  private startedThisPulse = false;
+  private readonly madeMinute = new Window(Number.MAX_SAFE_INTEGER, MINUTE);
+  private readonly madeHour = new Window(Number.MAX_SAFE_INTEGER, 60 * MINUTE);
   private readonly joinFails = new Window(LIMITS.joinFails, MINUTE);
   private sweptAt = 0;
   /** The list of rooms as made for those that watch it, in one turn of the clock (null: to be made). */
@@ -129,6 +132,7 @@ export class Online implements RoomHost {
   private loop: ReturnType<typeof monitorEventLoopDelay> | null = null;
   private starts: number[] = [];
   private measuredAt = 0;
+  private cpuAt = process.cpuUsage();
 
   constructor(
     readonly store: Store,
@@ -494,6 +498,12 @@ export class Online implements RoomHost {
   }
 
   /** A match was made in `ms` (the map generated, on the loop): kept for `stats`. */
+  mayStart(): boolean {
+    if (this.startedThisPulse) return false;
+    this.startedThisPulse = true;
+    return true;
+  }
+
   made(ms: number): void {
     this.starts.push(ms);
     if (this.starts.length > 5000) this.starts.splice(0, this.starts.length - 5000);
@@ -501,14 +511,19 @@ export class Online implements RoomHost {
 
   /**
    * What the server measures of itself (§11.6): who is there, how long the event loop stalled (how late a 10 ms timer
-   * ran: its percentiles, ms), how long matches took to make, memory. `reset`: and it measures anew from now.
+   * ran: its percentiles, ms), how long matches took to make, memory, the processor's time it took (percent of one
+   * core). `reset`: and it measures anew from now.
    */
   stats(reset = false, now = this.clock()): Record<string, unknown> {
     if (!this.loop) {
       this.loop = monitorEventLoopDelay({ resolution: 10 });
       this.loop.enable();
       this.measuredAt = now;
+      this.cpuAt = process.cpuUsage();
     }
+    // (the processor's time this process took since it began to measure, as a share of one core)
+    const cpu = process.cpuUsage(this.cpuAt);
+    const wall = Math.max(1, now - this.measuredAt);
     const ms = (ns: number): number => Math.max(0, Math.round((ns / 1e6 - 10) * 10) / 10);
     const sorted = [...this.starts].sort((a, b) => a - b);
     const at = (p: number): number => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
@@ -526,9 +541,11 @@ export class Online implements RoomHost {
       draining: this.drainAt,
       loop: { p50: ms(this.loop.percentile(50)), p95: ms(this.loop.percentile(95)), p99: ms(this.loop.percentile(99)), max: ms(this.loop.max), samples: this.loop.count },
       starts: { n: sorted.length, p50: at(0.5), p95: at(0.95), max: sorted.length > 0 ? sorted[sorted.length - 1] : 0 },
-      memory: { rss: mb(mem.rss), heap: mb(mem.heapUsed) },
+      memory: { rss: mb(mem.rss), heap: mb(mem.heapUsed), buffers: mb(mem.arrayBuffers) },
+      cpu: Math.round(((cpu.user + cpu.system) / 1000 / wall) * 1000) / 10,
     };
     if (reset) {
+      this.cpuAt = process.cpuUsage();
       this.loop.reset();
       this.starts = [];
       this.measuredAt = now;
@@ -624,6 +641,13 @@ export class Online implements RoomHost {
     }
   }
 
+  /** Whether an address or an identity (`keys`) made as many rooms as it may, this minute or this hour (§11.4). */
+  private madeTooMany(keys: readonly string[], now: number): boolean {
+    const minute = this.config.get('createMinute');
+    const hour = this.config.get('createHour');
+    return keys.some((k) => this.madeMinute.count(k, now) >= minute || this.madeHour.count(k, now) >= hour);
+  }
+
   private create(c: Conn, m: ToServer2Of<'room.create'>, now: number): void {
     const who = c.who as Who;
     if (c.room) return this.no(c, m.n, 'in-room', 'already in a room');
@@ -632,7 +656,7 @@ export class Online implements RoomHost {
     if (stop) return this.no(c, m.n, stop.code, stop.message);
     const keys = [`addr:${c.wire.address}`, who.identity.key];
     if (this.closing(now)) return this.no(c, m.n, 'restart', 'the server restarts soon: no new room now');
-    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.madeTooMany(keys, now)) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
     // (a ranked room: the preset and the map are the server's, D34 and D35)
     const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: m.ranked, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed(), ...(m.ranked ? { scenario: this.scenario() } : {}) }, this.lobbyNow());
@@ -679,7 +703,7 @@ export class Online implements RoomHost {
     }
     const keys = [`addr:${c.wire.address}`, key];
     if (this.closing(now)) return this.no(c, m.n, 'restart', 'the server restarts soon: no new room now');
-    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.madeTooMany(keys, now)) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
     // (the map is the server's draw, D16)
     const r = createLobby({ code: this.newCode(), visibility: 'public', ranked: m.ranked, auto: true }, who.identity, now, { seed: this.seed(), scenario: this.scenario() }, this.lobbyNow());
@@ -856,7 +880,12 @@ export class Online implements RoomHost {
         c.wire.send({ t: 'ping', n: c.pingN });
       }
     }
-    for (const r of [...this.rooms.values()]) r.pulse(now);
+    // (one room's match made a pulse; the room that waited longest for it first)
+    this.startedThisPulse = false;
+    const rooms = [...this.rooms.values()];
+    const due = rooms.filter((r) => r.startDue(now) > 0).sort((a, b) => b.startDue(now) - a.startDue(now));
+    for (const r of due) r.pulse(now);
+    for (const r of rooms) if (!due.includes(r)) r.pulse(now);
     if (this.drainAt !== null && now >= this.drainAt) this.drainEnd(now);
     // (invites end with their two minutes, or with their room's lobby)
     if (this.invites.length > 0) {

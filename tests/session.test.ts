@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beginSignIn, endSignIn, onlineServer, originOf, seatKey, Sessions, type Kept, type TabStore } from '../src/net/session';
+import { beginSignIn, contentSecurityPolicy, endSignIn, onlineServer, originOf, seatKey, Sessions, type Kept, type TabStore } from '../src/net/session';
 
 const kept = (first: Record<string, unknown> = {}): Kept & { all: Record<string, unknown> } => {
   const all: Record<string, unknown> = { ...first };
@@ -149,6 +149,18 @@ describe('a sign-in that leaves the page (Discord, D69)', () => {
     const t = tab();
     t.setItem('online:signin', 'nonsense');
     expect(endSignIn(t, s, TOKEN)).toBe(false);
+  });
+});
+
+describe("a hosted page's policy (§11.5)", () => {
+  it("everything from its own origin, no script but the build's, and connections only to the servers the build names", () => {
+    const none = contentSecurityPolicy({});
+    expect(none.split('; ')).toEqual(["default-src 'self'", "script-src 'self'", "worker-src 'self' blob:", "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "connect-src 'self'", "object-src 'none'", "base-uri 'self'", "form-action 'self'"]);
+    expect(none).not.toMatch(/unsafe-eval|\*/);
+    // (a server: its socket and its API, the same host; the others the build lists too, each once)
+    const some = contentSecurityPolicy({ server: 'wss://play.example.com', servers: 'wss://play.example.com, ws://test.example.com:8787/x, nonsense' });
+    expect(some).toContain("connect-src 'self' https://play.example.com wss://play.example.com http://test.example.com:8787 ws://test.example.com:8787;");
+    expect(some).not.toContain('nonsense');
   });
 });
 
