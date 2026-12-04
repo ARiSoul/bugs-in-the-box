@@ -34,6 +34,19 @@ export function keysHelp(controls: Controls): string {
   );
 }
 
+/** The controls in a few lines, for one who is about to play a first match: what, and with which of the player's own keys. */
+export function controlLines(controls: Controls): [string, string][] {
+  const k = (action: Parameters<Controls['keysOf']>[0]): string => keyName(controls.keysOf(action)[0]);
+  return [
+    ['Move', `${k('forward')}/${k('back')} walk · ${k('left')}/${k('right')} turn`],
+    ['Jump, run', `${k('jump')} · ${k('run')}`],
+    ['Aim', `left mouse held, or ${k('aimUp')}/${k('aimDown')}`],
+    ['Fire', `hold ${k('fire')} to charge, release`],
+    ['Weapons', '1–6 · I: all you carry'],
+    ['The special', 'its slot, once it has loaded'],
+  ];
+}
+
 /**
  * The rows of `list`, one per action with its key: click it, then press the new key (Escape keeps the old one).
  * Returns the function that draws them again (after a reset, or when they are shown); `drawn` runs after each.

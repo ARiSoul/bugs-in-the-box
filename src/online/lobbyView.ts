@@ -211,7 +211,11 @@ export function lobbyView(room: InRoom, you: You | null = null, left: number | n
     const n = left === null ? '' : ` in ${Math.max(1, Math.ceil(left))}…`;
     main = isHost ? { ask: 'cancel', label: 'Cancel', enabled: true, line: `Starting${n}` } : mySeat >= 0 ? { ask: 'unready', label: 'Wait!', enabled: true, line: `Starting${n}` } : { ask: null, label: '', enabled: false, line: `Starting${n}` };
   } else if (s.state !== 'lobby') main = { ask: null, label: '', enabled: false, line: s.state === 'results' ? 'The match is over.' : mySeat >= 0 ? 'Starting the match…' : 'The match is on.' };
-  else if (isHost) main = { ask: 'start', label: 'Start', enabled: waits === '', line: waits };
+  else if (s.auto && mySeat >= 0) {
+    // (a Quick Match room, D16: each player's Ready is their Start, the host's too)
+    const open = s.slots.some((q) => q.state === 'open');
+    main = ready ? { ask: 'unready', label: 'Not ready', enabled: true, line: open ? 'Waiting for a player.' : 'The match starts when everyone is ready.' } : { ask: 'ready', label: 'Ready', enabled: may({ t: 'ready', on: true }), line: open ? 'Pick your team. The match starts when the room is full and everyone is ready.' : 'Pick your team, then press Ready: the match starts when everyone is ready.' };
+  } else if (isHost) main = { ask: 'start', label: 'Start', enabled: waits === '', line: waits };
   else if (mySeat < 0) main = { ask: null, label: '', enabled: false, line: 'Sit in an open seat to play.' };
   else if (ready) main = { ask: 'unready', label: 'Not ready', enabled: true, line: waits || 'Waiting for the host to start.' };
   else main = { ask: 'ready', label: 'Ready', enabled: may({ t: 'ready', on: true }), line: s.ranked ? 'Pick your team, then press Ready: Ready locks your pick.' : 'Pick your team, then press Ready.' };
@@ -220,7 +224,7 @@ export function lobbyView(room: InRoom, you: You | null = null, left: number | n
     code: s.code,
     phase: s.state,
     isHost,
-    header: `${s.ranked ? 'Ranked' : 'Casual'} · ${VISIBILITY_NAMES[s.visibility]}${s.locked && (s.state === 'lobby' || s.state === 'countdown') ? ' · locked' : ''} · ${scenarioById(s.options.scenario).name}`,
+    header: `${s.auto ? 'Quick Match · ' : ''}${s.ranked ? 'Ranked' : 'Casual'} · ${VISIBILITY_NAMES[s.visibility]}${s.locked && (s.state === 'lobby' || s.state === 'countdown') ? ' · locked' : ''} · ${scenarioById(s.options.scenario).name}`,
     seats,
     members,
     main,

@@ -222,7 +222,13 @@ export class Online implements RoomHost {
   }
 
   private welcome(c: Conn, now: number, room?: Entered): void {
-    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs, sameOpponentDaily: this.config.get('sameOpponentDaily'), rankedWaitMs: this.config.get('rankedWait') * 1000 }, ...(room ? { room } : {}) });
+    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs, sameOpponentDaily: this.config.get('sameOpponentDaily'), rankedWaitMs: this.config.get('rankedWait') * 1000, ...this.quickLimits() }, ...(room ? { room } : {}) });
+  }
+
+  /** The rules a Quick Match room is made with, as numbers a client is told (so that its lobby can say what is not standard: §6.2). */
+  private quickLimits(): Record<string, number> {
+    const q = this.lobbyNow().quick;
+    return { quickBugs: q.bugs, quickTurnSeconds: q.turnSeconds, quickWind: q.wind, quickBoxes: q.boxes ? 1 : 0, quickLevels: q.levels ? 1 : 0 };
   }
 
   /** The lobby's settings as a room is made with them: the ranked preset is the server's settings' (D34). */

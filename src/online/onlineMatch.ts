@@ -1,3 +1,4 @@
+import { capLine } from './finding';
 import { NO_INPUT, type Match, type MatchInput } from '../game/match';
 import { SIDES } from '../game/sides';
 import { Lockstep } from '../net/lockstep';
@@ -263,7 +264,7 @@ const UNRATED: Readonly<Record<string, string>> = {
 };
 
 /** What the server's result says to `seat`, for the end screen (null: it has nothing for that seat). */
-export function resultText(m: Pick<Result, 'players' | 'ranked' | 'goals'> & { readonly ended?: Result['ended'] }, seat: number, names: readonly string[] = []): string | null {
+export function resultText(m: Pick<Result, 'players' | 'ranked' | 'goals'> & { readonly ended?: Result['ended']; readonly computer?: Result['computer'] }, seat: number, names: readonly string[] = []): string | null {
   const p = m.players.find((q) => q.seat === seat);
   if (!p) return null;
   const r = p.ratings.all;
@@ -285,6 +286,8 @@ export function resultText(m: Pick<Result, 'players' | 'ranked' | 'goals'> & { r
   const why = p.why ? (UNRATED[p.why] ?? 'not rated') : 'not rated';
   const rating = !m.ranked ? ' · not ranked' : p.rated === false && r ? ` · rating ${r.after} · ${why}` : r ? ` · rating ${r.before} → ${r.after} (${sign(r.after - r.before)})` : p.rated === false && p.why ? ` · ${why}` : '';
   let text = `${head}${rating}${p.xp > 0 ? ` · +${p.xp} xp on your account` : ''}`;
+  // (against the computer alone: how much of the day's experience of that kind is had, O7)
+  if (m.computer) text += `\n${capLine(m.computer)}${m.computer.today >= m.computer.cap ? ': no more today (goals still count)' : ''}`;
   // (a guest is told the truth: what the match is worth, and how it becomes theirs, D65)
   if (p.would && p.would.xp > 0) text += `\nThis match is worth ${p.would.xp} experience. Create an account, or sign in, and it is yours, with any goals it moves.`;
   // (and the goals it moved: the ones done first, with what they gave)

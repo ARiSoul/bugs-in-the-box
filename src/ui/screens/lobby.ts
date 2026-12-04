@@ -1,8 +1,11 @@
 import { SPECIES } from '../../game/species';
 import { MAX_TEAMS } from '../../game/sides';
+import type { GoalView } from '../../net/account';
+import { CHAT_LINES } from '../../net/chat';
 import type { Answer, OnlineSession } from '../../net/onlineSession';
 import type { OptionsChange, RoomState, TeamPick, ToServer2 } from '../../net/protocol2';
 import { changeLines, lobbyView, nextSkill, pickNextClass, pickNextSpecial, pickSpecies, skillName, type LobbyView, type SeatView } from '../../online/lobbyView';
+import { alone, notStandard, quickRules, saidLine, SOLO_LINE, truthLine, type AloneWay, type Social } from '../../online/finding';
 import { failText, MAP_SOON } from '../../online/texts';
 import { OptionsPanel } from '../pickers/optionsPanel';
 import type { SetupChoice } from '../pickers/picks';
@@ -20,6 +23,12 @@ export interface LobbyHooks {
   names(species: string): readonly string[] | undefined;
   /** What the server said the last match was worth to this player ('': nothing said). */
   result(): string;
+  /** The open goals a match may move, for the player's own seat card (§8.4; none: a guest, or not known yet). */
+  ahead?(): readonly GoalView[];
+  /** Who this player blocks and mutes (kept on this device). */
+  social: Social;
+  /** The controls, a line each (what, with which keys), with the player's own keys (§5). */
+  controls(): readonly (readonly [string, string])[];
 }
 
 type Body = ToServer2 extends infer M ? (M extends unknown ? Omit<M, 'n'> : never) : never;
@@ -44,6 +53,14 @@ export class LobbyPage {
   private readonly results = el('div', 'lobby-results');
   /** A ranked room's own line: what it plays by, and whether the next match will be rated. */
   private readonly rankedBox = el('div', 'lobby-ranked');
+  /** A Quick Match room's own lines (it is listed, who is there, the ways on when alone), or what a hosted room plays that is not standard. */
+  private readonly quickBox = el('div', 'lobby-quick');
+  /** The room whose "keep waiting" was pressed (its code; '': none): its ways on are folded away. */
+  private waiting = '';
+  private readonly controlsBox = el('div', 'lobby-controls');
+  private readonly chatBox = el('div', 'lobby-chat');
+  private readonly chatLines = el('div', 'chat-lines');
+  private chatOpen = false;
   private readonly seatsBox = el('div', 'lobby-seats');
   private readonly joinBox = el('div', 'lobby-join');
   private readonly line = el('p', 'lobby-line');
@@ -56,7 +73,7 @@ export class LobbyPage {
   private panel: OptionsPanel | null = null;
   private panelEditable: boolean | null = null;
   /** Each seat's box, and its two cards (one to pick with, one that only shows). */
-  private readonly seats: { root: HTMLElement; head: HTMLElement; body: HTMLElement; acts: HTMLElement; pick: TeamCard; show: TeamCard }[] = [];
+  private readonly seats: { root: HTMLElement; head: HTMLElement; body: HTMLElement; goals: HTMLElement; acts: HTMLElement; pick: TeamCard; show: TeamCard }[] = [];
   private readonly lines: string[] = [];
   private was: RoomState | null = null;
   private view: LobbyView | null = null;
@@ -81,7 +98,11 @@ export class LobbyPage {
     const top = el('div', 'lobby-top');
     const side = el('div', 'lobby-side');
     this.log.setAttribute('role', 'log');
-    side.append(el('em', '', 'In the room'), this.people, this.log);
+    side.append(el('em', '', 'In the room'), this.people, this.log, this.chatBox, this.controlsBox);
+    this.controlsBox.hidden = true;
+    this.quickBox.hidden = true;
+    this.quickBox.setAttribute('role', 'note');
+    this.chatLines.hidden = true;
     top.append(this.optionsBox, side);
     // ---- the seats
     for (let i = 0; i < MAX_TEAMS; i++) {
@@ -89,6 +110,8 @@ export class LobbyPage {
       const headBox = el('div', 'seat-head');
       const body = el('div', 'seat-body');
       const acts = el('div', 'seat-acts');
+      const goals = el('div', 'seat-goals');
+      goals.hidden = true;
       const hooksOf = {
         onSpecies: (k: number) => this.pick(i, (slot) => pickSpecies(SPECIES[((k % SPECIES.length) + SPECIES.length) % SPECIES.length].id, slot), true),
         onSpecial: () => this.pick(i, (slot) => (this.slot(i) ? pickNextSpecial(this.slot(i) as RoomState['slots'][number], this.session.room?.state.options.levels ?? false, slot) : null), true),
@@ -97,8 +120,8 @@ export class LobbyPage {
       };
       const pick = new TeamCard(i, hooksOf, { compact: true, players: [] });
       const show = new TeamCard(i, hooksOf, { compact: true, players: [], editable: false });
-      root.append(headBox, body, acts);
-      this.seats.push({ root, head: headBox, body, acts, pick, show });
+      root.append(headBox, body, goals, acts);
+      this.seats.push({ root, head: headBox, body, goals, acts, pick, show });
       this.seatsBox.append(root);
     }
     // ---- the foot: who may join, what it waits for, the main button
@@ -108,7 +131,7 @@ export class LobbyPage {
     this.results.hidden = true;
     this.rankedBox.hidden = true;
     this.rankedBox.setAttribute('role', 'note');
-    this.root.append(head, this.rankedBox, top, this.results, this.seatsBox, foot);
+    this.root.append(head, this.rankedBox, this.quickBox, top, this.results, this.seatsBox, foot);
     this.off = session.watch(() => {
       if (this.open_) this.refresh();
       else this.note();
@@ -116,6 +139,7 @@ export class LobbyPage {
     session.on((m) => {
       if (m.t === 'notice' && m.code === 'room-idle') this.sayIdle();
       else if (m.t === 'notice' && m.code === 'broken') this.say(failText('broken'));
+      else if (m.t === 'said') this.heard(m.member, m.line);
     });
   }
 
@@ -151,6 +175,98 @@ export class LobbyPage {
     this.lines.push(text);
     while (this.lines.length > LOG_MOST) this.lines.shift();
     this.log.replaceChildren(...this.lines.map((l) => el('p', '', l)));
+  }
+
+  /** A member said a quick chat line: into the log, unless that player is muted or blocked (§4.11). */
+  private heard(member: number, line: string): void {
+    const room = this.session.room;
+    if (!room) return;
+    const who = room.state.members.find((m) => m.id === member);
+    if (who && member !== room.me && !this.hooks.social.hears(who.name)) return;
+    this.say(saidLine(room.state, member, line, room.me));
+  }
+
+  /** The quick chat: a button that opens the lines (each a button: no free text, D26), and "mute all". */
+  private drawChat(): void {
+    const social = this.hooks.social;
+    const open = button(this.chatOpen ? 'Close chat' : 'Chat', 'lobby-small', () => {
+      this.chatOpen = !this.chatOpen;
+      this.drawChat();
+    });
+    open.setAttribute('aria-expanded', String(this.chatOpen));
+    const mute = button(social.muteAll ? 'Chat muted' : 'Mute all', `lobby-small${social.muteAll ? ' on' : ''}`, () => {
+      social.muteAll = !social.muteAll;
+      this.drawChat();
+    });
+    mute.setAttribute('aria-pressed', String(social.muteAll));
+    mute.title = "nobody's chat lines are shown; remembered from match to match";
+    const row = el('div', 'chat-row');
+    row.append(open, mute);
+    this.chatLines.hidden = !this.chatOpen;
+    if (this.chatOpen && this.chatLines.childElementCount === 0) {
+      for (const l of CHAT_LINES) {
+        const b = button(l.text, `lobby-small${l.kind === 'emote' ? ' emote' : ''}`, () => void this.ask({ t: 'say', line: l.id }));
+        this.chatLines.append(b);
+      }
+    }
+    this.chatBox.replaceChildren(row, this.chatLines);
+  }
+
+  /** One of the ways on of one who waits alone in a Quick Match room (D56, §6.2). */
+  private way(way: AloneWay): void {
+    const code = this.session.room?.state.code ?? '';
+    this.hooks.onPick(way === 'solo');
+    if (way === 'solo') void this.ask({ t: 'lobby.solo' });
+    else if (way === 'casual') void this.ask({ t: 'lobby.casual' });
+    else if (way === 'wait') {
+      this.waiting = code;
+      this.refresh();
+    } else {
+      // (friends come later: for now, the room's link, to send to one)
+      void navigator.clipboard?.writeText(this.hooks.link(code)).then(
+        () => this.say("The room's link is copied: send it to a friend."),
+        () => this.say(`Send a friend the room's code: ${code}`),
+      );
+    }
+  }
+
+  /** A Quick Match room's lines, or what a hosted room plays that is not the standard rules (§6.2). */
+  private drawQuick(s: RoomState): void {
+    const room = this.session.room;
+    if (!room) return;
+    const state = alone(room);
+    const odd = s.state === 'lobby' && s.host !== room.me ? notStandard(s, quickRules(this.session.limits)) : '';
+    this.quickBox.hidden = !state && odd === '';
+    if (this.quickBox.hidden) return;
+    if (!state) return void this.quickBox.replaceChildren(el('b', 'odd', odd));
+    const counts = this.session.rooms;
+    const text = el('div', 'quick-text');
+    // (who is there, D55: alone online, that says it all)
+    text.append(el('b', '', state.listed), el('span', '', !counts ? state.line : counts.online <= 1 ? truthLine(counts.online, counts.waiting) : `${state.line} ${truthLine(counts.online, counts.waiting)}.`));
+    this.quickBox.replaceChildren(text);
+    if (this.waiting === s.code) return;
+    const ways = el('div', 'quick-ways');
+    for (const w of state.ways) {
+      const b = button(w.label, w.way === 'solo' ? 'hub-go' : 'hub-small', () => this.way(w.way));
+      b.title = w.about;
+      ways.append(b);
+    }
+    this.quickBox.append(ways);
+    if (state.kind === 'casual') this.quickBox.append(el('small', '', `Play the computer now: ${SOLO_LINE.charAt(0).toLowerCase()}${SOLO_LINE.slice(1)}`));
+  }
+
+  /** The controls, while the player waits alone, and for an account with no online match yet (§5). */
+  private drawControls(s: RoomState): void {
+    const waitsAlone = s.state === 'lobby' && s.members.length === 1 && s.slots.some((q) => q.state === 'open');
+    const show = waitsAlone || (this.session.you?.first ?? false);
+    this.controlsBox.hidden = !show;
+    if (!show || this.controlsBox.childElementCount > 0) return;
+    this.controlsBox.append(el('em', '', 'How to play'));
+    for (const [what, keys] of this.hooks.controls()) {
+      const row = el('div', 'control');
+      row.append(el('span', '', what), el('b', '', keys));
+      this.controlsBox.append(row);
+    }
   }
 
   private sayIdle(): void {
@@ -289,6 +405,9 @@ export class LobbyPage {
     // ---- a ranked room: its rules are the server's, and whether the next match counts is said before Start
     this.rankedBox.hidden = !v.ranked;
     if (v.ranked) this.rankedBox.replaceChildren(el('span', '', v.rules), el('b', s.rated.on ? '' : 'off', v.rated));
+    this.drawQuick(s);
+    this.drawControls(s);
+    this.drawChat();
     this.syncOptions(v, s.options);
     // ---- one who reads the results here (the page was loaded again on them): what the match was worth, and the way back
     const me = s.members.find((m) => m.id === room.me);
@@ -297,6 +416,8 @@ export class LobbyPage {
     if (reading) {
       const back = button('Back to the lobby', 'hub-go', () => void this.ask({ t: 'lobby.back' }));
       this.results.replaceChildren(el('b', '', 'The match is over.'), el('p', '', this.hooks.result() || 'Its result is kept by the server.'), back);
+      // (after "Play the computer now": the room may be listed again, as it was first asked for, §3.8)
+      if (s.soloed && v.isHost) this.results.append(button('Look for a player again', 'hub-small', () => void this.ask({ t: 'lobby.again' })));
     }
     // ---- who is here
     this.people.replaceChildren(
@@ -312,6 +433,26 @@ export class LobbyPage {
         const may = seat?.may ?? (v.isHost && !m.me && s.state === 'lobby' ? { kick: true, host: true } : { kick: false, host: false });
         if (may.host) row.append(this.small('Make host', `Make ${m.name} the host`, () => void this.ask({ t: 'lobby.host', member: m.id })));
         if (may.kick) row.append(this.small('Remove', `Remove ${m.name} from the room`, () => void this.ask({ t: 'lobby.kick', member: m.id })));
+        if (!m.me) {
+          // (this player's own lists, kept on this device: whose chat is not shown, who Quick Match never puts them with)
+          const social = this.hooks.social;
+          const blocked = social.blocked(m.name);
+          const muted = social.isMuted(m.name);
+          if (!blocked)
+            row.append(
+              this.small(muted ? 'Unmute' : 'Mute', `${muted ? 'Show' : 'Hide'} ${m.name}'s chat lines`, () => {
+                social.mute(m.name, !muted);
+                this.refresh();
+              }),
+            );
+          row.append(
+            this.small(blocked ? 'Unblock' : 'Block', blocked ? `Unblock ${m.name}` : `Block ${m.name}: no chat from them, and Quick Match never puts you together`, () => {
+              social.block(m.name, !blocked);
+              this.say(blocked ? `${m.name} is not blocked any more.` : `${m.name} is blocked: you do not see their chat, and Quick Match will not put you together.`);
+              this.refresh();
+            }),
+          );
+        }
         return row;
       }),
     );
@@ -402,10 +543,21 @@ export class LobbyPage {
       const text = q.hidden && q.state === 'player' ? (q.ready ? 'Ready. Its team shows when the match starts.' : 'Picking its team: hidden until the match starts.') : q.state === 'open' ? 'Waiting for a player' : q.state === 'closed' ? 'Not in the match' : '';
       seat.body.replaceChildren(el('p', 'seat-empty', text));
     }
+    // ---- the goals this match can move, on the player's own seat (§8.4)
+    const ahead = q.mine && (s.state === 'lobby' || s.state === 'countdown') ? (this.hooks.ahead?.() ?? []).slice(0, 2) : [];
+    seat.goals.hidden = ahead.length === 0;
+    const goalsKey = ahead.map((g) => `${g.id}:${g.value}`).join();
+    if (seat.goals.dataset.key !== goalsKey) {
+      seat.goals.dataset.key = goalsKey;
+      seat.goals.replaceChildren(...(ahead.length > 0 ? [el('em', '', 'Goals this match can move')] : []), ...ahead.map((g) => el('p', '', `${g.text} · ${g.value}/${g.need}`)));
+    }
     // ---- what may be done with it
     seat.acts.replaceChildren();
     const act = (text: string, label: string, m: Body): void => void seat.acts.append(this.small(text, label, () => void this.ask(m)));
     if (q.may.left >= 0) act('‹', `Move ${q.side} one seat to the left`, { t: 'lobby.swap', a: i, b: q.may.left });
+    // (alone in a casual Quick Match room: the computer may take the open seat at once, D56)
+    const room = this.session.room;
+    if (q.state === 'open' && room && alone(room)?.kind === 'casual') seat.acts.append(this.small('Play the computer now', `Play the computer now. ${SOLO_LINE}`, () => this.way('solo')));
     if (q.may.sit) act('Sit here', `Sit in the ${q.side} seat`, { t: 'lobby.sit', slot: i });
     if (q.may.skill && q.skill) act(`Skill: ${skillName(q.skill)}`, `The computer's skill: ${skillName(q.skill)}. Another.`, { t: 'lobby.slot', slot: i, set: { computer: nextSkill(q.skill) } });
     if (q.may.computer) act('Computer', `Give the ${q.side} seat to the computer`, { t: 'lobby.slot', slot: i, set: { computer: 'normal' } });

@@ -68,7 +68,8 @@ import { Terrain } from './terrain/Terrain';
 import { HAND, Hud, type HudState } from './ui/hud';
 import { EndScreen, SetupScreen, type SetupChoice } from './ui/setup';
 import { canStartMatch } from './ui/menuGate';
-import { setupKeysMenu } from './ui/keys';
+import { controlLines, setupKeysMenu } from './ui/keys';
+import { MatchChat } from './ui/matchChat';
 import { SoundMenu } from './ui/sound';
 import { readPlayerSettings, type PlayerSettings } from './ui/playerSettings';
 import { SettingsPage } from './ui/settingsPage';
@@ -82,6 +83,7 @@ import { guestKey, OnlineSession, type Who } from './net/onlineSession';
 import type { RoomState, ToClient2Of } from './net/protocol2';
 import { GoalToasts } from './ui/goalToast';
 import { isCode, type HoldWhy } from './net/protocol';
+import { saidLine, Social } from './online/finding';
 import { OnlineMatch, resultText, seen, teamOf, type Lost } from './online/onlineMatch';
 import { OnlineStatus } from './online/status';
 import { failText } from './online/texts';
@@ -2068,6 +2070,15 @@ const gate = new GateScreen(account, accountPane, {
   setGuest: (name) => data.settings.set('name', name),
   dev: import.meta.env.DEV,
 });
+/** Who this player blocks and mutes, kept on this device (the server is told the block list on every connection). */
+const social = new Social(data.settings, (names) => session.setBlocks(names));
+session.setBlocks(social.blocks);
+/** Quick chat over an online match. */
+const matchChat = new MatchChat((line) => {
+  void session.request({ t: 'say', line }).then((a) => {
+    if (!a.ok) matchChat.heard(failText(a.code, a.message));
+  });
+});
 /** Which page the hub opens on next, and a line for its Play page (why a join failed). */
 const hubNext: { page: HubPage; note: string } = { page: 'play', note: '' };
 /** A link of an email is being answered: the hub's Account page is open to anyone. */
@@ -2079,7 +2090,10 @@ const hub = new Hub(
   {
     // (a room is made with the server's defaults: its map, its teams and its rules are chosen in its lobby)
     create: (visibility, solo, ranked) => session.request({ t: 'room.create', options: {}, visibility, ranked, ...(solo ? { solo: 'normal' as const } : {}) }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
+    quick: (ranked) => session.request({ t: 'room.quick', ranked }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
     join: (code) => session.request({ t: 'room.join', code }).then((a) => (a.ok ? '' : failText(a.code, a.message))),
+    social,
+    controls: () => controlLines(controls),
     mapName: (id) => scenarioById(id).name,
     onPick: (strong) => sound.play(strong ? 'select' : 'tick'),
     guestName,
@@ -2184,6 +2198,14 @@ const ending = new EndScreen(
     if (online) return leaveRoom();
     closeEnding();
     openSetup('local');
+  },
+  () => {
+    // (after "Play the computer now": the room is listed again, with its seat open, and its lobby comes, §3.8)
+    resultLine = '';
+    void session.request({ t: 'lobby.again' }).then((a) => {
+      if (!a.ok) hub.notice(failText(a.code, a.message));
+    });
+    abandonMatch('', 'room');
   },
 );
 function randomSeed(): number {
@@ -2491,6 +2513,7 @@ session.on((m) => {
     const seat = online?.seat ?? (state && session.room ? teamOf(state, session.room.me) : -1);
     resultLine = resultText(m, seat, online?.names) ?? '';
     if (online) ending.rated(resultLine);
+    if (online) ending.looking((state?.soloed ?? false) && state?.host === session.room?.me);
     // (a ranked match ended by a leave, D64: the game on this side is not over, and the end screen comes on the server's word)
     if (online && m.ended === 'left' && match.phase !== 'over' && !menus.over) {
       leftEnd = m.players.find((q) => q.place === 1 && m.players.some((o) => o.place !== 1))?.seat ?? -1;
@@ -2501,7 +2524,12 @@ session.on((m) => {
     hub.away(m.ask);
     callBack('Still there?');
   } else if (m.t === 'claimed') hub.claimed(m.xp);
-  else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
+  else if (m.t === 'said') {
+    // (in the match: over it; in the lobby, the lobby's own log has it)
+    const state = session.room?.state;
+    const who = state?.members.find((q) => q.id === m.member);
+    if (online && state && session.room && (m.member === session.room.me || !who || social.hears(who.name))) matchChat.heard(saidLine(state, m.member, m.line, session.room.me));
+  } else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
   else if (m.t === 'kicked') outOfRoom(failText('kicked'));
   else if (m.t === 'notice') {
     if (m.code === 'room-left') outOfRoom(failText('room-left'));
@@ -2564,6 +2592,7 @@ function startOnline(o: OnlineMatch): void {
   o.onGoal = (goal) => goalToasts.show(goal);
   onlineStatus.show(`Room ${o.code}`);
   onlineStatus.root.hidden = false;
+  matchChat.show(true);
   // (online, a match is not played again from its start: it is the room's)
   pauseMenu.withRestart(false);
   hud.seed.value = String(seed);
@@ -2576,6 +2605,7 @@ function putAwayOnline(): void {
   leftEnd = null;
   giveBackLocal();
   onlineStatus.root.hidden = true;
+  matchChat.show(false);
   pauseMenu.withRestart(true);
   pauseMenu.note('');
   ending.rated('');

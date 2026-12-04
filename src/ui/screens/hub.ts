@@ -1,4 +1,4 @@
-import type { AccountClient, GoalsPage as GoalsData, Me } from '../../net/account';
+import type { AccountClient, GoalsPage as GoalsData, GoalView, Me } from '../../net/account';
 import type { OnlineSession } from '../../net/onlineSession';
 import { roomLine } from '../../online/lobbyView';
 import { failText } from '../../online/texts';
@@ -14,7 +14,7 @@ import { PlayPage, type PlayHooks } from './playPage';
 /** The hub's pages (`room`: the lobby of the room the player is in). */
 export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account';
 
-export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount'>, LobbyHooks {
+export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount' | 'computer' | 'first' | 'ratedCap' | 'serverNow'>, Omit<LobbyHooks, 'ahead'> {
   /** The guest's name kept in the client's data ('': none). */
   guestName(): string;
   setGuest(name: string): void;
@@ -87,7 +87,11 @@ export class Hub {
     this.root.setAttribute('aria-label', 'Online');
     this.play = new PlayPage({
       ...hooks,
-      rooms: () => this.client.rooms().then((r) => (r.ok ? (r.value.rows ?? []) : null)),
+      rooms: () => this.session.rooms,
+      computer: () => this.goals?.computer ?? null,
+      first: () => this.session.you?.first ?? false,
+      ratedCap: () => this.session.limits.sameOpponentDaily ?? 0,
+      serverNow: () => this.session.serverNow(),
       today: () => (this.goals ? { goals: this.goals.daily, dayEnds: this.goals.dayEnds, boons: this.goals.boons } : null),
       guest: () => !this.signedIn,
       room: () => (this.session.room ? { code: this.session.room.state.code, line: roomLine(this.session.room.state) } : null),
@@ -95,7 +99,7 @@ export class Hub {
       mayRank: () => this.session.you?.confirmed ?? false,
       onAccount: () => this.go('account'),
     });
-    this.lobby = new LobbyPage(session, hooks);
+    this.lobby = new LobbyPage(session, { ...hooks, ahead: () => this.ahead() });
     this.goalsPage = new GoalsPage(client);
     this.rankings = new RankingsPage(client, () => this.me?.user.name ?? null);
     this.account = new AccountPage(pane, { guest: () => hooks.guestName(), setGuest: (n) => this.setGuest(n) });
@@ -140,6 +144,14 @@ export class Hub {
     session.watch(() => this.heard());
   }
 
+  /** The signed-in player's open goals that a match may move (§8.4): today's first, then the week's, then the rest. */
+  private ahead(): readonly GoalView[] {
+    const g = this.goals;
+    if (!g || !g.ahead) return [];
+    const ids = new Set(g.ahead);
+    return [...g.daily, ...g.weekly, ...g.quests, ...g.achievements].filter((q) => ids.has(q.id) && !q.done);
+  }
+
   /** Someone is signed in, as far as the hub knows (a kept session not yet checked counts). */
   private get signedIn(): boolean {
     return this.me !== null || this.client.signedIn;
@@ -166,6 +178,7 @@ export class Hub {
   hide(): void {
     this.open = false;
     this.root.hidden = true;
+    this.session.watchRooms(false);
     this.asked++;
     this.play.close();
     this.lobby.close();
@@ -342,6 +355,8 @@ export class Hub {
   private draw(): void {
     const guest = !this.signedIn;
     const link = this.session.link;
+    // (the list of rooms and the counts come while the Play page is up, or a Quick Match room's lobby: §6.3, D55)
+    this.session.watchRooms(this.open && (this.page === 'play' || (this.page === 'room' && (this.session.room?.state.auto ?? false))));
     const cls = link === 'on' ? 'on' : link === 'unreachable' || link === 'stopped' ? 'off' : 'connecting';
     this.light.className = `hub-light ${cls}`;
     this.light.textContent = link === 'on' ? 'Online' : link === 'unreachable' || link === 'stopped' ? 'Offline' : link === 'lost' ? 'Reconnecting…' : link === 'off' ? 'Not connected' : 'Connecting…';
@@ -356,7 +371,7 @@ export class Hub {
       const mine = s.slots.find((q) => q.state === 'player' && q.member === room.me);
       this.roomBar.replaceChildren(el('span', '', roomLine(s)));
       // (the player's own Ready: browsing never takes it back)
-      if (mine && s.state === 'lobby' && s.host !== room.me) {
+      if (mine && s.state === 'lobby' && (s.host !== room.me || s.auto)) {
         const ready = button(mine.ready ? 'Ready ✓' : 'Ready', `hub-small${mine.ready ? ' on' : ''}`, () => void this.session.request({ t: 'lobby.ready', on: !mine.ready }));
         ready.setAttribute('aria-pressed', String(mine.ready));
         this.roomBar.append(ready);

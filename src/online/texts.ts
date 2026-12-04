@@ -56,7 +56,9 @@ const TEXTS: Readonly<Record<string, string>> = {
   species: 'That creature is not in the game.',
   special: 'That creature has no such special at its level.',
   classes: 'That creature has no such class.',
-  'not-alone': 'A solo room is for one player.',
+  'not-alone': 'Someone else is in the room.',
+  'not-soloed': 'Only after a match against the computer in a Quick Match room.',
+  'chat-fast': 'One line each 2 seconds, ten a minute.',
   bad: 'The server did not understand that.',
 };
 
