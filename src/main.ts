@@ -83,7 +83,7 @@ import { guestKey, OnlineSession, type Who } from './net/onlineSession';
 import type { RoomState, ToClient2Of } from './net/protocol2';
 import { GoalToasts } from './ui/goalToast';
 import { isCode, type HoldWhy } from './net/protocol';
-import { saidLine, Social } from './online/finding';
+import { saidColour, saidLine, Social } from './online/finding';
 import { Friends } from './online/friends';
 import { personActs } from './ui/screens/people';
 import { OnlineMatch, resultText, seen, teamOf, type Lost } from './online/onlineMatch';
@@ -1924,6 +1924,16 @@ if (hooks.fly) {
 
 // The menu (seed, benchmark, key help) starts closed after the setup screen, open without it.
 (document.getElementById('panel') as HTMLDetailsElement).open = hooks.fly || params.get('play') === '1';
+/**
+ * That menu is a tool, not a player's (a new match on any seed, the free camera, the game's numbers): it is there for
+ * an admin's account, and in development where the address asks for it (`?god=1`, or a debug way in: `?play=1`, the
+ * free camera). A player's own settings are on the settings page.
+ */
+const showTools = (): void => {
+  (document.getElementById('panel') as HTMLElement).hidden = !(account.admin || (import.meta.env.DEV && (params.get('god') === '1' || params.get('play') === '1' || hooks.fly)));
+};
+account.onAdmin = showTools;
+showTools();
 hud.seed.value = String(seed);
 /** Keep the seed in the address, so a reload (the free camera's switch) shows the same map. */
 const keepSeed = (): void => {
@@ -2576,7 +2586,7 @@ session.on((m) => {
     // (in the match: over it; in the lobby, the lobby's own log has it)
     const state = session.room?.state;
     const who = state?.members.find((q) => q.id === m.member);
-    if (online && state && session.room && (m.member === session.room.me || !who || social.hears(who.name))) matchChat.heard(saidLine(state, m.member, m.line, session.room.me));
+    if (online && state && session.room && (m.member === session.room.me || !who || social.hears(who.name))) matchChat.heard(saidLine(state, m.member, m.line, session.room.me), saidColour(state, m.member));
   } else if (m.t === 'closed') outOfRoom(failText(`closed-${m.code}`));
   else if (m.t === 'kicked') outOfRoom(failText('kicked'));
   else if (m.t === 'notice') {

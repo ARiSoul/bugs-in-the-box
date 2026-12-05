@@ -5,7 +5,7 @@ import type { FriendsData, InvitesFrom, ReportReason } from './social';
 
 /** Who is signed in, as the server says. */
 export interface Me {
-  readonly user: { readonly id: number; readonly name: string; readonly discord: boolean; readonly email: string | null; readonly confirmed: boolean };
+  readonly user: { readonly id: number; readonly name: string; readonly discord: boolean; readonly email: string | null; readonly confirmed: boolean; readonly admin?: boolean };
   readonly profile: { readonly teams: Readonly<Record<string, readonly string[]>> };
   /** The account may not play online: till when (ms; null: for good), and why. */
   readonly ban?: { readonly until: number | null; readonly reason: string };
@@ -111,6 +111,10 @@ export class AccountClient {
     private readonly keep: (token: string | null) => void,
   ) {}
 
+  /** Whether who is signed in is an admin (as the server last said); told when it changes. */
+  admin = false;
+  onAdmin: (() => void) | null = null;
+
   get signedIn(): boolean {
     return this.token !== null;
   }
@@ -208,6 +212,10 @@ export class AccountClient {
     if (!this.token) return { ok: false, why: 'not signed in' };
     const r = await this.call<Me>('GET', '/api/me');
     if (!r.ok && r.why === 'not signed in') this.set(null);
+    if (r.ok && this.admin !== (r.value.user.admin === true)) {
+      this.admin = r.value.user.admin === true;
+      this.onAdmin?.();
+    }
     return r;
   }
 
@@ -290,6 +298,10 @@ export class AccountClient {
   private set(token: string | null): void {
     this.token = token;
     this.keep(token);
+    if (token === null && this.admin) {
+      this.admin = false;
+      this.onAdmin?.();
+    }
   }
 
   private async call<T>(method: string, path: string, body?: unknown): Promise<Answer<T>> {

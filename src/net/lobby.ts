@@ -274,11 +274,11 @@ const SPECIES_IDS: readonly string[] = SPECIES.map((s) => s.id);
 const knownScenario = (id: unknown): id is string => typeof id === 'string' && SCENARIOS.some((s) => s.id === id);
 const uint = (n: number): number => n >>> 0;
 
-/** A squad nobody picked: a player's is its species' plain class; the computer's, its classes in turn, the other ones first (as locally). */
-export function defaultSquad(species: string, size: number, mixed = false): string[] {
+/** A squad nobody picked, a player's or the computer's: its species' classes in turn, the other ones first (as locally: each bug of three a different class). */
+export function defaultSquad(species: string, size: number): string[] {
   const list = classesOf(species).map((q) => q.id);
   if (list.length === 0) return [];
-  return Array.from({ length: size }, (_, k) => (mixed ? list[(k + 1) % list.length] : list[0]));
+  return Array.from({ length: size }, (_, k) => list[(k + 1) % list.length]);
 }
 
 const draft = (l: Lobby): Draft => ({
@@ -317,7 +317,7 @@ function fix(d: Draft): void {
     // (a slot whose pick is hidden from this side: left as it is)
     if (!SPECIES_IDS.includes(s.species)) continue;
     const own = classesOf(s.species).map((q) => q.id);
-    const fresh = defaultSquad(s.species, d.options.bugs, s.state === 'computer');
+    const fresh = defaultSquad(s.species, d.options.bugs);
     s.classes = Array.from({ length: d.options.bugs }, (_, k) => (own.includes(s.classes[k]) ? s.classes[k] : fresh[k]));
     const open = specialsAt(s.species, slotLevel(d, i)).map((w) => w.id);
     if (!open.includes(s.special)) s.special = open[0] ?? '';
@@ -686,7 +686,7 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
           } else {
             if (s.state === 'computer' && s.skill === computer) return false;
             // (a computer nobody picked for takes a mix of its species' classes)
-            if (s.state !== 'computer') s.classes = defaultSquad(s.species, d.options.bugs, true);
+            if (s.state !== 'computer') s.classes = defaultSquad(s.species, d.options.bugs);
             s.state = 'computer';
             s.skill = computer;
           }
@@ -738,7 +738,7 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
           if (!SPECIES_IDS.includes(a.species)) return no('species', 'no such creature');
           s.species = a.species;
           s.special = '';
-          s.classes = defaultSquad(s.species, d.options.bugs, s.state === 'computer');
+          s.classes = defaultSquad(s.species, d.options.bugs);
         }
         if (a.classes !== undefined) {
           const own = classesOf(s.species).map((q) => q.id);
@@ -839,7 +839,7 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
           if (s.state !== 'open') continue;
           s.state = 'computer';
           s.skill = 'normal';
-          s.classes = defaultSquad(s.species, d.options.bugs, true);
+          s.classes = defaultSquad(s.species, d.options.bugs);
         }
         d.visibility = 'private';
         d.auto = false;

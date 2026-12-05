@@ -5,7 +5,7 @@ import { CHAT_LINES } from '../../net/chat';
 import type { Answer, OnlineSession } from '../../net/onlineSession';
 import type { OptionsChange, RoomState, TeamPick, ToServer2 } from '../../net/protocol2';
 import { changeLines, lobbyView, nextSkill, pickNextClass, pickNextSpecial, pickSpecies, skillName, type LobbyView, type SeatView } from '../../online/lobbyView';
-import { alone, notStandard, quickRules, saidLine, SOLO_LINE, truthLine, type AloneWay, type Social } from '../../online/finding';
+import { alone, notStandard, quickRules, saidColour, saidLine, saidParts, SOLO_LINE, truthLine, type AloneWay, type Social } from '../../online/finding';
 import { inviteWord, type Friends } from '../../online/friends';
 import { failText, MAP_SOON } from '../../online/texts';
 import { OptionsPanel } from '../pickers/optionsPanel';
@@ -87,7 +87,7 @@ export class LobbyPage {
   private panelEditable: boolean | null = null;
   /** Each seat's box, and its two cards (one to pick with, one that only shows). */
   private readonly seats: { root: HTMLElement; head: HTMLElement; body: HTMLElement; goals: HTMLElement; acts: HTMLElement; pick: TeamCard; show: TeamCard }[] = [];
-  private readonly lines: string[] = [];
+  private readonly lines: { text: string; colour: string }[] = [];
   private was: RoomState | null = null;
   private view: LobbyView | null = null;
   private timer = 0;
@@ -190,11 +190,23 @@ export class LobbyPage {
   }
 
   /** A line in the lobby's log (the last few stay in sight). */
-  say(text: string): void {
+  say(text: string, colour = ''): void {
     if (!text) return;
-    this.lines.push(text);
+    this.lines.push({ text, colour });
     while (this.lines.length > LOG_MOST) this.lines.shift();
-    this.log.replaceChildren(...this.lines.map((l) => el('p', '', l)));
+    this.log.replaceChildren(
+      ...this.lines.map((l) => {
+        // (a chat line's speaker, in its side's colour)
+        const { who, rest } = saidParts(l.text, l.colour);
+        const p = el('p', '', rest);
+        if (who) {
+          const name = el('b', '', who);
+          name.style.color = l.colour;
+          p.prepend(name);
+        }
+        return p;
+      }),
+    );
   }
 
   /** A member said a quick chat line: into the log, unless that player is muted or blocked (§4.11). */
@@ -203,7 +215,7 @@ export class LobbyPage {
     if (!room) return;
     const who = room.state.members.find((m) => m.id === member);
     if (who && member !== room.me && !this.hooks.social.hears(who.name)) return;
-    this.say(saidLine(room.state, member, line, room.me));
+    this.say(saidLine(room.state, member, line, room.me), saidColour(room.state, member));
   }
 
   /** The quick chat: a button that opens the lines (each a button: no free text, D26), and "mute all". */

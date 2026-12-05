@@ -268,8 +268,10 @@ describe('alone in a Quick Match room (D55, D56)', () => {
     expect(a.state?.slots.map((s) => s.state)).toEqual(['player', 'open', 'closed', 'closed']);
     expect(lobbyProblem(roomOf(w, a).lobby)).toBeNull();
     expect(w.online.listed().map((r) => r.code)).toEqual([code]);
-    quick(b);
-    expect(b.state?.code).toBe(code);
+    // (Rui said nothing all match long and was dropped for it: one who comes now)
+    const c = hi(w, 'Bia');
+    quick(c);
+    expect(c.state?.code).toBe(code);
     // (an account that has played is no longer new)
     const again = hi(w, 0);
     expect(again.you?.first).toBeUndefined();

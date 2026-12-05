@@ -230,11 +230,16 @@ describe('an online match, as a seat has it', () => {
     // ---- the seat that watches
     const b = seat(1);
     b.o.attach(setUp(SETUP).match);
+    // (nothing of the other's to play: for a moment that is only the gap between two batches, so the line holds; then it waits)
+    expect(b.o.status(null, HASH).text).toBe("Room K7QF · Ana vs Rui · Ana's turn");
+    b.clock.now += 1400;
+    expect(b.o.status(null, HASH).text).toBe("Room K7QF · Ana vs Rui · Ana's turn");
+    b.clock.now += 200;
     expect(b.o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · waiting for Ana…');
     b.wire.say({ t: 'inputs', from: 0, upTo: 6, changes: [] });
     expect(b.o.status(30, HASH).text).toBe("Room K7QF · Ana vs Rui · Ana's turn");
     b.wire.say({ t: 'held', seat: 0, why: 'reading', left: 12 });
-    b.clock.now = 2500;
+    b.clock.now += 2500;
     expect(b.o.status(null, HASH).text).toBe('Room K7QF · Ana vs Rui · Ana is reading · 10 s left');
     b.wire.say({ t: 'held', seat: 0, why: null, left: 0 });
     b.o.seen({ here: [false, true], names: ['', 'Rui'] });

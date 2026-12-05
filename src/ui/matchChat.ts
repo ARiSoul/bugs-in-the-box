@@ -1,4 +1,5 @@
 import { CHAT_LINES } from '../net/chat';
+import { saidParts } from '../online/finding';
 
 /** How long a line that was said stays in sight (ms). */
 const SHOWN_MS = 7000;
@@ -44,6 +45,10 @@ export class MatchChat {
     }
     this.root.append(this.said, this.lines, this.open);
     document.body.append(this.root);
+    // (a click anywhere else closes the lines: they are over the match only while a line is being picked)
+    document.addEventListener('pointerdown', (e) => {
+      if (!this.lines.hidden && !this.root.contains(e.target as Node)) this.toggle(false);
+    });
   }
 
   private toggle(on: boolean): void {
@@ -62,10 +67,19 @@ export class MatchChat {
   }
 
   /** A line was said (already worded: "Rui: Nice shot"). */
-  heard(text: string): void {
+  heard(text: string, colour = ''): void {
     if (!text || this.root.hidden) return;
     const p = document.createElement('p');
-    p.textContent = text;
+    // (its speaker in its side's colour)
+    const { who, rest } = saidParts(text, colour);
+    p.textContent = rest;
+    if (who) {
+      const name = document.createElement('b');
+      name.textContent = who;
+      name.style.color = colour;
+      p.prepend(name);
+      p.style.borderLeftColor = colour;
+    }
     this.said.append(p);
     while (this.said.childElementCount > MOST) this.said.firstElementChild?.remove();
     window.setTimeout(() => p.remove(), SHOWN_MS);

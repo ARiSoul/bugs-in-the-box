@@ -1,3 +1,4 @@
+import { SIDES } from '../game/sides';
 import { chatLine } from '../net/chat';
 import type { InRoom } from '../net/onlineSession';
 import type { RoomOptions, RoomRow, RoomState } from '../net/protocol2';
@@ -149,6 +150,18 @@ export function saidLine(s: Pick<RoomState, 'members'>, member: number, line: st
   if (!l) return '';
   const who = member === me ? 'You' : (s.members.find((m) => m.id === member)?.name ?? 'A player');
   return `${who}: ${l.text}`;
+}
+
+/** The colour (CSS) of the side a member sits on, for its name in the chat ('': it has no seat). */
+export function saidColour(s: Pick<RoomState, 'slots'>, member: number): string {
+  const seat = s.slots.findIndex((q) => q.state === 'player' && q.member === member);
+  return seat >= 0 ? (SIDES[seat]?.css ?? '') : '';
+}
+
+/** A chat line's element: its speaker's name (what comes before ": ") in `colour`, when it has one. */
+export function saidParts(text: string, colour: string): { who: string; rest: string } {
+  const at = colour ? text.indexOf(': ') : -1;
+  return at < 0 ? { who: '', rest: text } : { who: text.slice(0, at), rest: text.slice(at) };
 }
 
 /** What is kept between visits, as the social lists need it. */

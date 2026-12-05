@@ -35,6 +35,8 @@ export type Result = Result2;
 
 /** How far behind the others' inputs a seat that watches may be before it plays faster than the clock (ticks). */
 const BEHIND = 10;
+/** The other's inputs missing for this long: the line says the match waits for them. */
+const STALL_MS = 1500;
 
 /**
  * Who plays each team of a room's match, and whether they are there: the room's seats that are not closed, in order,
@@ -232,6 +234,17 @@ export class OnlineMatch {
    * `pause`: this side's pause box is open, with so many seconds of its reserve left (null: it is not); `tuning`: the
    * hash of the settings this page plays by.
    */
+  /**
+   * Whether the other's inputs have been missing for a while. Between two of their batches this page has always played
+   * all it was sent, for a moment: said at once, the line flickered between "waiting for" and "'s turn" all turn long.
+   */
+  private stalledAt: number | null = null;
+  private stalled(missing: boolean): boolean {
+    if (!missing) this.stalledAt = null;
+    else this.stalledAt ??= this.now();
+    return this.stalledAt !== null && this.now() - this.stalledAt >= STALL_MS;
+  }
+
   status(pause: number | null, tuning: string): { text: string; warn: boolean } {
     const l = this.lock;
     if (!l) return { text: `Room ${this.code}`, warn: false };
@@ -241,7 +254,7 @@ export class OnlineMatch {
     const hold = this.held && !l.own ? `${them} ${this.held.why === 'reading' ? 'is reading' : 'paused'} · ${Math.max(0, Math.ceil((this.held.until - this.now()) / 1000))} s left` : '';
     const mine = l.own && pause !== null ? (pause > 0 ? ` · paused: ${Math.ceil(pause)} s left` : ' · no pause left: your turn goes on') : '';
     const away = !l.own && this.here[other] === false;
-    const turn = l.own ? `your turn${mine}` : this.standIn[other] ? (this.names[other] === 'Computer' ? "the computer's turn" : `${them} is away: the computer plays for them`) : away ? `${them} is away` : hold || (!l.ready ? `waiting for ${them}…` : `${them}'s turn`);
+    const turn = l.own ? `your turn${mine}` : this.standIn[other] ? (this.names[other] === 'Computer' ? "the computer's turn" : `${them} is away: the computer plays for them`) : away ? `${them} is away` : hold || (this.stalled(!l.ready) ? `waiting for ${them}…` : `${them}'s turn`);
     const off = this.desync >= 0 ? ` · out of step since tick ${this.desync}` : tuning !== this.setup.tuning.hash ? ' · another version of the game' : '';
     const teams = this.setup.teams.map((_, i) => this.names[i] || SIDES[i].name).join(' vs ');
     // (a ranked match waits for someone, D64: that is the line)

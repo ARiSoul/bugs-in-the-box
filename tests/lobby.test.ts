@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { Brain, SKILLS } from '../src/game/brain';
-import { classesOf } from '../src/game/classes';
+import { classesOf, mixedSquad } from '../src/game/classes';
 import { computerGrowth, type Growth } from '../src/game/progress';
 import { SIDES } from '../src/game/sides';
 import { TUNING } from '../src/game/tuning';
@@ -256,7 +256,7 @@ describe('lobby: who may change what', () => {
     l = act(l, 0, { t: 'options', options: { bugs: 2 } });
     expect(l.slots[0].classes).toEqual(['soldier', 'scout']);
     l = act(l, 0, { t: 'options', options: { bugs: 4 } });
-    expect(l.slots[0].classes).toEqual(['soldier', 'scout', 'worker', 'worker']);
+    expect(l.slots[0].classes).toEqual(['soldier', 'scout', 'worker', defaultSquad('ant', 4)[3]]);
   });
 
   it('who may join, Locked and invites take no Ready back', () => {
@@ -288,7 +288,7 @@ describe('lobby: who may change what', () => {
     expect(tryIt(l, 0, { t: 'slot', slot: 0, set: { computer: 'easy' } })).toBe('seated');
     l = act(l, 0, { t: 'slot', slot: 3, set: { computer: 'easy' } });
     expect(l.slots[3]).toMatchObject({ state: 'computer', skill: 'easy' });
-    expect(l.slots[3].classes).toEqual(defaultSquad(l.slots[3].species, 3, true));
+    expect(l.slots[3].classes).toEqual(defaultSquad(l.slots[3].species, 3));
     l = act(l, 0, { t: 'slot', slot: 3, set: { computer: 'hard' } });
     expect(l.slots[3].skill).toBe('hard');
     l = act(l, 0, { t: 'slot', slot: 3, set: 'open' });
@@ -384,7 +384,7 @@ describe('lobby: picks', () => {
     expect(tryIt(l, 1, { t: 'pick', slot: 3, species: 'ant' })).toBe('not-yours');
     expect(tryIt(l, 0, { t: 'pick', slot: 2, species: 'ant' })).toBe('not-yours');
     l = act(l, 0, { t: 'pick', slot: 3, species: 'spider', special: 'web-bow' });
-    expect(l.slots[3]).toMatchObject({ species: 'spider', special: 'web-bow', classes: defaultSquad('spider', 3, true) });
+    expect(l.slots[3]).toMatchObject({ species: 'spider', special: 'web-bow', classes: defaultSquad('spider', 3) });
     expect(tryIt(l, 0, { t: 'pick', slot: 9, species: 'ant' })).toBe('slot');
   });
 
@@ -398,11 +398,13 @@ describe('lobby: picks', () => {
     expect(tryIt(l, 1, { t: 'pick', species: 'bee', classes: ['drone', 'guard', 'forager'], special: 'queens-flight' })).toBe('ok');
   });
 
-  it('another creature takes its first special and its plain squad, unless they are picked with it', () => {
+  it('another creature takes its first special and a squad of its classes in turn, unless they are picked with it', () => {
     const l = act(three(), 1, { t: 'pick', species: 'bee' });
     expect(l.slots[1].special).toBe(specialsOf('bee')[0].id);
     expect(l.slots[1].classes).toEqual(defaultSquad('bee', 3));
-    expect(l.slots[1].classes.every((q) => q === classesOf('bee')[0].id)).toBe(true);
+    // (each bug of three a class of its own: a player's squad starts mixed, as the computer's and as locally)
+    expect(new Set(l.slots[1].classes).size).toBe(3);
+    expect(l.slots[1].classes).toEqual(mixedSquad('bee', 3));
   });
 
   it('with levels on, a special must be open at the level the slot plays at; a guest plays at level 1', () => {
@@ -1076,7 +1078,7 @@ describe('lobby: the setup of its match', () => {
     expect(setup.teams.map((t) => [t.species, t.special, t.members])).toEqual([
       ['ant', 'titan-lift', ['soldier', 'scout', 'worker']],
       ['bee', 'honey-fall', ['drone', 'drone', 'guard']],
-      ['spider', 'web-bow', ['weaver', 'weaver', 'weaver']],
+      ['spider', 'web-bow', mixedSquad('spider', 3)],
     ]);
     // (an account's from its profile, as many as it has bugs; a guest's from its pick; none: none)
     expect(setup.teams.map((t) => t.names)).toEqual([['Zé', 'Tó', 'Quim'], undefined, ['Bip', '', 'Bop']]);
@@ -1133,7 +1135,7 @@ describe('lobby: the setup of its match', () => {
       l = join(l, EVA);
       // (the seats nobody took: the computer's, at one skill and another)
       for (let i = 2; i < teams; i++) l = act(l, 0, { t: 'slot', slot: i, set: { computer: i === 2 ? 'easy' : 'hard' } });
-      if (teams > 2) l = act(l, 0, { t: 'pick', slot: 2, species: 'bee', classes: defaultSquad('bee', l.options.bugs, true) });
+      if (teams > 2) l = act(l, 0, { t: 'pick', slot: 2, species: 'bee', classes: defaultSquad('bee', l.options.bugs) });
       l = act(l, 1, { t: 'pick', species: 'cockroach' });
       l = started(l);
       const { setup, seats, computers, sides } = built(l, { growths: { 0: { level: 4, passives: [], items: {} } } });
