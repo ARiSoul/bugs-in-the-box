@@ -1932,7 +1932,10 @@ if (hooks.fly) {
 const showTools = (): void => {
   (document.getElementById('panel') as HTMLElement).hidden = !(account.admin || (import.meta.env.DEV && (params.get('god') === '1' || params.get('play') === '1' || hooks.fly)));
 };
-account.onAdmin = showTools;
+account.onAdmin = () => {
+  showTools();
+  hub.adminChanged();
+};
 showTools();
 hud.seed.value = String(seed);
 /** Keep the seed in the address, so a reload (the free camera's switch) shows the same map. */

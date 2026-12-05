@@ -3,6 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
 import { emailWhy, NAME_RULE, passwordWhy, readTeams } from '../src/net/accounts';
+import { HISTORY_PAGE, undoRefusal, type AdminEntry, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminWhat } from '../src/net/admin';
 import { levelOf } from '../src/game/progress';
 import { PROTOCOL2 } from '../src/net/protocol2';
 import type { RoomRow } from '../src/net/protocol2';
@@ -13,7 +14,7 @@ import { Window } from './limits';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
 import { bugNameOk, NAME_REFUSED, playerNameWhy, spareName } from './names';
 import { Social, type Reply } from './social';
-import { SESSION_MS, type MatchRecordRow, type Store, type User } from './store';
+import { DELETED_NAME, SESSION_MS, type AdminLogRow, type MatchRecordRow, type ReportRow, type Store, type User } from './store';
 
 /** How long a link to confirm an email lasts (ms), and one to set a new password. */
 export { SESSION_MS };
@@ -143,9 +144,11 @@ export interface Live {
   draining(): number | null;
   /** What the server measures of itself (connections, rooms, the loop's stall, memory, how long matches took to make); `reset`: and it measures anew from now. */
   stats(reset: boolean): Record<string, unknown>;
+  /** Whether an account has a connection now (an admin's to know, whatever the account shows its friends). */
+  connected(user: number): boolean;
 }
 
-const NOT_LIVE: Live = { sessionEnded: () => {}, banned: () => {}, renamed: () => {}, deleted: () => {}, drain: () => {}, draining: () => null, stats: () => ({}) };
+const NOT_LIVE: Live = { sessionEnded: () => {}, banned: () => {}, renamed: () => {}, deleted: () => {}, drain: () => {}, draining: () => null, stats: () => ({}), connected: () => false };
 
 /** What an account reads of its ban: till when (a day, UTC; none: for good), and why. */
 export function banLine(b: { readonly until: number | null; readonly reason: string }): string {
@@ -179,7 +182,10 @@ export function banLine(b: { readonly until: number | null; readonly reason: str
  *   in a week, the names that clash, the bans), `POST /api/admin/reports` `{ id, handled }`; `POST /api/admin/ban`
  *   `{ name, reason, days }` (`days` null: for good; `{ name, off: true }`: lifted); `POST /api/admin/rename`
  *   `{ name, to }` (no `to`: "Player 48213"); `POST /api/admin/drain` `{ minutes }` (null: not after all);
- *   `GET /api/admin/stats` (`?reset=1`: measured anew from now);
+ *   `GET /api/admin/stats` (`?reset=1`: measured anew from now); `GET /api/admin/player?name=` (what an admin may
+ *   know of a player: no email, §11.7); every one of those that changes something is written down:
+ *   `GET /api/admin/history?offset=&limit=` (the newest first), `POST /api/admin/undo` `{ id }` (an entry put back,
+ *   where that has a meaning and nothing changed since: 409 and why, else);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
  *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
  * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
@@ -405,8 +411,13 @@ export class Api {
       if (req.method === 'PUT') {
         const body = (await this.body(req)) ?? {};
         const value = body.value === null ? null : typeof body.value === 'number' ? body.value : Number.NaN;
-        const why = this.config.set(typeof body.id === 'string' ? body.id : '', value);
-        return why ? send(res, 400, { error: why }) : send(res, 200, { settings: this.config.all() });
+        const id = typeof body.id === 'string' ? body.id : '';
+        const from = this.store.configValues()[id] ?? null;
+        const why = this.config.set(id, value);
+        if (why) return send(res, 400, { error: why });
+        // (written down, unless nothing changed)
+        if (from !== value) this.noted(user, null, { kind: 'setting', id, from, to: value });
+        return send(res, 200, { settings: this.config.all() });
       }
     }
     if (url.pathname.startsWith('/api/admin/')) {
@@ -532,26 +543,132 @@ export class Api {
     };
   }
 
-  /** The admin's calls (§11.4, D45): reports, bans, names, draining, what the server measures. */
+  /** What an admin did is written down (the history); the entry's id. */
+  private noted(admin: User, target: number | null, what: AdminWhat): number {
+    return this.store.addAdminLog({ at: this.clock(), by: admin.id, target, what: JSON.stringify(what) });
+  }
+
+  /** An entry of the history as an admin reads it: an account deleted since is not named. */
+  private entry(r: AdminLogRow): AdminEntry {
+    const gone = r.target !== null && !this.store.userById(r.target);
+    const scrub = (w: AdminWhat): AdminWhat => (!gone ? w : w.kind === 'ban' || w.kind === 'unban' ? { ...w, name: DELETED_NAME } : w.kind === 'rename' ? { ...w, from: DELETED_NAME, to: DELETED_NAME } : w.kind === 'report' ? { ...w, about: DELETED_NAME } : w.kind === 'undo' ? { ...w, what: scrub(w.what) } : w);
+    return { id: r.id, at: r.at, by: this.store.userById(r.by)?.name ?? DELETED_NAME, what: scrub(JSON.parse(r.what) as AdminWhat), undone: r.undone };
+  }
+
+  private reportOf(r: ReportRow): AdminReport {
+    const nameOf = (id: number | null): string | null => (id === null ? null : (this.store.userById(id)?.name ?? null));
+    return { id: r.id, by: nameOf(r.by), about: r.aboutName, now: nameOf(r.about), room: r.room, match: r.match, reason: r.reason, created: r.created, handled: r.handled };
+  }
+
+  /**
+   * An entry of the history is undone, where that has a meaning (`undoRefusal`) and nothing changed since: a setting
+   * goes back to what it was before if it still has the value the entry set; a ban is lifted if it is still that ban; a
+   * name goes back if the account still has the one the entry gave and the old one is free and passes the check; a
+   * report is as it was before; a restart is called off if it is still the one the entry set. Why not (null: done).
+   */
+  private undo(admin: User, r: AdminLogRow): { status: number; why: string } | null {
+    const now = this.clock();
+    const what = JSON.parse(r.what) as AdminWhat;
+    const never = undoRefusal({ what, undone: r.undone });
+    if (never) return { status: 409, why: never };
+    const changed = (why: string): { status: number; why: string } => ({ status: 409, why });
+    if (what.kind === 'setting') {
+      if ((this.store.configValues()[what.id] ?? null) !== what.to) return changed('that setting was changed since: nothing done');
+      const why = this.config.set(what.id, what.from);
+      if (why) return changed(why);
+    } else if (what.kind === 'ban') {
+      const ban = r.target === null ? null : this.store.banOf(r.target, now);
+      if (!ban) return changed('that ban is over already');
+      if (ban.created !== what.created) return changed('that player was banned anew since: lift that ban instead');
+      this.store.endBan(ban.user);
+    } else if (what.kind === 'rename') {
+      const u = r.target === null ? null : this.store.userById(r.target);
+      if (!u) return changed('that account is no more');
+      if (u.name !== what.to) return changed('that player has another name since: nothing done');
+      const why = playerNameWhy(what.from);
+      if (why) return changed(`the old name: ${why}`);
+      if (!this.store.renameUser(u.id, what.from)) return changed('the old name is taken now');
+      this.live.renamed(u.id);
+    } else if (what.kind === 'report') {
+      const report = this.store.reportById(what.report);
+      if (!report) return changed('that report is no more');
+      if (report.handled !== what.handled) return changed('that report was changed since: nothing done');
+      this.store.setReportHandled(report.id, !what.handled);
+    } else if (what.kind === 'drain') {
+      if (this.live.draining() !== what.until) return changed('the server is not set to restart at that time any more');
+      this.live.drain(null);
+    }
+    this.store.setAdminLogUndone(r.id, this.noted(admin, r.target, { kind: 'undo', of: r.id, what }));
+    return null;
+  }
+
+  /** The admin's calls (§11.4, D45): reports, bans, names, draining, what the server measures; the history and its undo. */
   private async admin(req: IncomingMessage, res: ServerResponse, url: URL, route: string, admin: User): Promise<void> {
     const now = this.clock();
     const nameOf = (id: number | null): string | null => (id === null ? null : (this.store.userById(id)?.name ?? null));
     if (route === 'GET /api/admin/stats') return send(res, 200, this.live.stats(url.searchParams.get('reset') === '1'));
     if (route === 'GET /api/admin/reports')
       return send(res, 200, {
-        reports: this.store.reports(200).map((r) => ({ id: r.id, by: nameOf(r.by), about: r.aboutName, now: nameOf(r.about), room: r.room, match: r.match, reason: r.reason, created: r.created, handled: r.handled })),
+        reports: this.store.reports(200).map((r) => this.reportOf(r)),
         // (three different accounts in a week: the admin's list; nothing is done by itself)
-        often: this.store.reportedOften(now - REPORTS_MS, REPORTS_LEAST).flatMap((q) => (nameOf(q.user) ? [{ name: nameOf(q.user), by: q.by }] : [])),
+        often: this.store.reportedOften(now - REPORTS_MS, REPORTS_LEAST).flatMap((q) => {
+          const name = nameOf(q.user);
+          return name ? [{ name, by: q.by }] : [];
+        }),
         clashes: this.store.nameClashes().map((u) => u.name),
-        bans: this.store.bans(now).flatMap((b) => (nameOf(b.user) ? [{ name: nameOf(b.user), until: b.until, reason: b.reason, by: nameOf(b.by), created: b.created }] : [])),
-      });
+        bans: this.store.bans(now).flatMap((b) => {
+          const name = nameOf(b.user);
+          return name ? [{ name, until: b.until, reason: b.reason, by: nameOf(b.by), created: b.created }] : [];
+        }),
+      } satisfies AdminReports);
+    if (route === 'GET /api/admin/history') {
+      const int = (k: string, least: number, most: number, or: number): number => {
+        const v = Number(url.searchParams.get(k) ?? or);
+        return Number.isInteger(v) ? Math.max(least, Math.min(most, v)) : or;
+      };
+      const offset = int('offset', 0, Number.MAX_SAFE_INTEGER, 0);
+      return send(res, 200, { entries: this.store.adminLog(offset, int('limit', 1, HISTORY_PAGE, HISTORY_PAGE)).map((r) => this.entry(r)), total: this.store.adminLogCount(), offset } satisfies AdminHistory);
+    }
+    // (what an admin may know of a player: no email and no id, §11.7)
+    if (route === 'GET /api/admin/player') {
+      const name = url.searchParams.get('name') ?? '';
+      const u = NAME_RULE.test(name) ? this.store.userByName(name) : null;
+      if (!u) return send(res, 404, { error: 'no such player' });
+      const ban = this.store.banOf(u.id, now);
+      return send(res, 200, {
+        name: u.name,
+        created: u.created,
+        confirmed: u.confirmed,
+        admin: u.admin,
+        online: this.live.connected(u.id),
+        ban: ban ? { until: ban.until, reason: ban.reason, by: nameOf(ban.by), created: ban.created } : null,
+        reports: this.store.reportsAbout(u.id, 50).map((r) => this.reportOf(r)),
+      } satisfies AdminPlayer);
+    }
     const body = (await this.body(req)) ?? {};
     const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
-    if (route === 'POST /api/admin/reports') return this.store.setReportHandled(typeof body.id === 'number' ? body.id : -1, body.handled !== false) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'no such report' });
+    if (route === 'POST /api/admin/undo') {
+      const r = typeof body.id === 'number' ? this.store.adminLogById(body.id) : null;
+      if (!r) return send(res, 404, { error: 'no such entry' });
+      const no = this.undo(admin, r);
+      return no ? send(res, no.status, { error: no.why }) : send(res, 200, { ok: true });
+    }
+    if (route === 'POST /api/admin/reports') {
+      const report = typeof body.id === 'number' ? this.store.reportById(body.id) : null;
+      const handled = body.handled !== false;
+      if (!report) return send(res, 404, { error: 'no such report' });
+      if (report.handled !== handled) {
+        this.store.setReportHandled(report.id, handled);
+        this.noted(admin, report.about, { kind: 'report', report: report.id, handled, about: report.aboutName });
+      }
+      return send(res, 200, { ok: true });
+    }
     if (route === 'POST /api/admin/drain') {
       const minutes = body.minutes === null ? null : typeof body.minutes === 'number' && Number.isFinite(body.minutes) && body.minutes >= 0 && body.minutes <= 24 * 60 ? body.minutes : Number.NaN;
       if (Number.isNaN(minutes)) return send(res, 400, { error: 'minutes: from 0 to 1440, or null for not after all' });
+      const was = this.live.draining();
       this.live.drain(minutes === null ? null : now + Math.round((minutes as number) * 60_000));
+      if (was !== this.live.draining()) this.noted(admin, null, { kind: 'drain', until: this.live.draining() });
       return send(res, 200, { draining: this.live.draining() });
     }
     if (route === 'POST /api/admin/ban' || route === 'POST /api/admin/rename') {
@@ -559,9 +676,12 @@ export class Api {
       if (!target) return send(res, 404, { error: 'no such player' });
       if (route === 'POST /api/admin/ban') {
         if (body.off === true) {
+          const stood = this.store.banOf(target.id, now);
           this.store.endBan(target.id);
+          if (stood) this.noted(admin, target.id, { kind: 'unban', name: target.name, until: stood.until, reason: stood.reason });
           return send(res, 200, { ok: true });
         }
+        // (nor themselves: an admin is one)
         if (target.admin) return send(res, 400, { error: 'not an admin' });
         const days = body.days === null || body.days === undefined ? null : typeof body.days === 'number' && body.days > 0 && body.days <= 3650 ? body.days : Number.NaN;
         const reason = str('reason').trim();
@@ -569,6 +689,7 @@ export class Api {
         const until = days === null ? null : now + Math.round((days as number) * 24 * 3600 * 1000);
         this.store.setBan(target.id, until, reason, admin.id, now);
         this.live.banned(target.id, banLine({ until, reason }));
+        this.noted(admin, target.id, { kind: 'ban', name: target.name, until, reason, created: now });
         return send(res, 200, { ok: true, until });
       }
       // (another name: the one asked for, or "Player 48213"; it passes the same check as any, and is nobody else's)
@@ -581,6 +702,7 @@ export class Api {
       if (why) return send(res, 400, { error: why });
       if (!this.store.renameUser(target.id, to)) return send(res, 409, { error: 'that name is taken' });
       this.live.renamed(target.id);
+      if (to !== target.name) this.noted(admin, target.id, { kind: 'rename', from: target.name, to });
       return send(res, 200, { ok: true, name: to });
     }
     return send(res, 404, { error: 'no such call' });

@@ -465,6 +465,10 @@ export class Online implements RoomHost {
     if (until !== null && now >= until) this.drainEnd(now);
   }
 
+  connected(user: number): boolean {
+    return this.byKey.has(accountKey(user));
+  }
+
   draining(): number | null {
     return this.drainAt;
   }
