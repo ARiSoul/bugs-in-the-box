@@ -30,7 +30,7 @@ npm run perf:lift -- 5174 desk 4 0   # a Titan Lift played with real keys, twice
 npm run perf:steady -- 5174 menu pc-case   # 8 s of the idle menu or of a standing match (`match desk ant,spider,cockroach,bee`)
 npm run server      # the room server for online play (ws://localhost:8787)
 npm run load:online     # the room server under load: 200 connections, 50 rooms played by the computer, the loop's stall measured (a server of its own; about 4 minutes)
-npm run hostile:online  # a hostile client against a room server of its own: frames, floods, every lobby message in every state by every role (about 7 minutes)
+npm run hostile:online  # a hostile client against a room server of its own: frames, floods, every lobby message in every state by every role (7 to 12 minutes)
 ```
 
 Before any commit: `npm run typecheck && npm run test` (the golden replays included: a change that must leave the game as it was must keep them; one that changes the game rewrites them with `npm run golden` in the same commit). Every change brings its tests: unit tests for pure parts, integration tests through a `Match`, regression through the golden replays. For changes in `src/terrain/` or the mesher: also run `npm run bench` and compare against the reference numbers below.
