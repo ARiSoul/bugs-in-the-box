@@ -10,7 +10,7 @@ import { Brain, SKILLS } from '../src/game/brain';
 import { Match, NO_INPUT, type MatchInput } from '../src/game/match';
 import { computerGrowth } from '../src/game/progress';
 import { SPECIES } from '../src/game/species';
-import { INPUT_FIELDS, isInputChange, readToServer } from '../src/net/protocol';
+import { INPUT_FIELDS, isInputChange } from '../src/net/protocol';
 import { PROTOCOL2, readToServer2 } from '../src/net/protocol2';
 import { copyInput, GONE, inputChange } from '../src/sim/record';
 import { SCENARIOS } from '../src/terrain/scenarios';
@@ -687,13 +687,11 @@ describe('what a batch of inputs may hold (§11.3)', () => {
     expect(isInputChange(JSON.parse('{"__proto__":{"move":1}}'))).toBe(false);
     // (JSON reads these as infinity: never a number of the game's)
     for (const text of ['{"faceX":1e999}', '{"pitch":-1e999}', '{"mark":[0,1e999,0]}', '{"place":[0,0,0,0,0,-1e999]}', '{"weapon":1e999}']) expect(isInputChange(JSON.parse(text)), text).toBe(false);
-    // (and so a batch that holds one is no message at all, for either protocol)
+    // (and so a batch that holds one is no message at all)
     const batch = (change: string): string => `{"t":"inputs","from":0,"upTo":6,"changes":[[2,${change}]]}`;
     expect(readToServer2(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
-    expect(readToServer(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
     for (const change of ['{"faceX":1e999}', '{"move":"1"}', '{"nope":true}', '[]', 'null']) {
       expect(readToServer2(batch(change)), change).toBeNull();
-      expect(readToServer(batch(change)), change).toBeNull();
     }
   });
 

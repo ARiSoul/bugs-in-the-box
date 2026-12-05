@@ -1,5 +1,4 @@
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
-import type { RoomListed } from './protocol';
 import type { RoomRow } from './protocol2';
 import type { FriendsData, InvitesFrom, ReportReason } from './social';
 
@@ -228,8 +227,8 @@ export class AccountClient {
     return this.call('GET', `/api/rankings?scope=${encodeURIComponent(scope)}`);
   }
 
-  /** The rooms that wait for players (those made to be listed). */
-  rooms(): Promise<Answer<{ rooms: RoomListed[]; rows?: RoomRow[] }>> {
+  /** The public rooms that wait for players in their lobby. */
+  rooms(): Promise<Answer<{ rows: RoomRow[] }>> {
     return this.call('GET', '/api/rooms');
   }
 

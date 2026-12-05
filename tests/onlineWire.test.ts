@@ -6,7 +6,6 @@ import { NO_INPUT } from '../src/game/match';
 import { TUNING } from '../src/game/tuning';
 import { DEFAULT_CONFIG } from '../src/net/lobby';
 import { Lockstep } from '../src/net/lockstep';
-import { PROTOCOL, type ToClient } from '../src/net/protocol';
 import { PROTOCOL2, type RoomRow, type ToClient2, type ToClient2Of } from '../src/net/protocol2';
 import { EVERY, setUp, type MatchSetup } from '../src/sim';
 import { Api } from '../server/api';
@@ -14,25 +13,19 @@ import { Config } from '../server/config';
 import { addressOf, attach } from '../server/front';
 import { Online } from '../server/online';
 import { Results } from '../server/results';
-import { Rooms } from '../server/rooms';
 import { SqliteStore } from '../server/store';
 import { BUILD, guest, QUICK } from './helpers/online';
 
 /** The room server as `server/index.ts` puts it together, on a port of its own, with a short countdown. */
-async function serve(): Promise<{ port: number; rooms: Rooms; online: Online; close: () => Promise<void> }> {
+async function serve(): Promise<{ port: number; online: Online; close: () => Promise<void> }> {
   const store = new SqliteStore(':memory:');
   const results = new Results(store, new Config(store));
-  const rooms = new Rooms(results);
-  const online = new Online(store, results, { lobby: { ...DEFAULT_CONFIG, countdownMs: 150 }, taken: (code) => rooms.byCode.has(code) });
+  const online = new Online(store, results, { lobby: { ...DEFAULT_CONFIG, countdownMs: 150 } });
   const api = new Api(store);
-  api.rooms = () => rooms.open();
   api.rows = () => online.listed();
   const http: Server = createServer((req, res) => void api.handles(req, res));
-  const wss = attach(http, rooms, online);
-  const clock = setInterval(() => {
-    rooms.pulse();
-    online.pulse();
-  }, 20);
+  const wss = attach(http, online);
+  const clock = setInterval(() => online.pulse(), 20);
   await new Promise<void>((r) => http.listen(0, '127.0.0.1', r));
   const close = async (): Promise<void> => {
     clearInterval(clock);
@@ -40,7 +33,7 @@ async function serve(): Promise<{ port: number; rooms: Rooms; online: Online; cl
     await new Promise<void>((r) => wss.close(() => r()));
     await new Promise<void>((r) => http.close(() => r()));
   };
-  return { port: (http.address() as { port: number }).port, rooms, online, close };
+  return { port: (http.address() as { port: number }).port, online, close };
 }
 
 /** A real WebSocket to the server: what came, and a way to wait for a message. */
@@ -192,7 +185,7 @@ describe('online, over real WebSockets', () => {
     expect(s.online.size).toBe(1);
   }, 30_000);
 
-  it('a client that speaks protocol 1 is served as before, on the same server; the list of rooms has both kinds, each in its own shape', async () => {
+  it('a client that speaks protocol 1 is told it is not understood and closed, as any that says no hello; the others go on, and the list of rooms has theirs', async () => {
     const s = (server = await serve());
     const setup: MatchSetup = {
       scenario: 'pc-case',
@@ -206,38 +199,24 @@ describe('online, over real WebSockets', () => {
       tuning: { version: TUNING.defaults().version, changed: {}, hash: TUNING.defaults().hash },
       fresh: true,
     };
-    const old = new Sock<ToClient>(s.port);
+    const old = new Sock(s.port);
     const p2 = new Sock(s.port);
     await Promise.all([old.open(), p2.open()]);
     for (let k = 0; k < 100 && s.online.connections < 2; k++) await settle(20);
-    old.send({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup, listed: true });
-    const seat = await old.next((m): m is Extract<ToClient, { t: 'seat' }> => m.t === 'seat');
-    expect(seat.seat).toBe(0);
-    // (it is protocol 1's from its first message: protocol 2 counts it no more, and asks no hello of it)
+    old.send({ t: 'create', protocol: 1, name: 'Ana', setup, listed: true });
+    expect(await old.next(of('bye'))).toMatchObject({ t: 'bye', code: 'protocol' });
+    for (let k = 0; k < 100 && old.closed === null; k++) await settle(20);
+    expect(old.closed).not.toBeNull();
     expect(s.online.connections).toBe(1);
     expect(await p2.ask({ t: 'hello', protocol: PROTOCOL2, build: BUILD, guest: guest('Rui', 'b') })).toBe('ok');
     expect(await p2.ask({ t: 'room.create', options: { ...QUICK, teams: 3 }, visibility: 'public', ranked: false })).toBe('ok');
     const mine = (await p2.next(of('room'))).state.code;
-    expect(mine).not.toBe(seat.code);
-    // (a protocol 2 room is not protocol 1's to join, nor the other way round)
-    const lost = new Sock<ToClient>(s.port);
-    await lost.open();
-    lost.send({ t: 'join', protocol: PROTOCOL, code: mine, name: 'Eva' });
-    expect((await lost.next((m): m is Extract<ToClient, { t: 'error' }> => m.t === 'error')).message).toBe(`no room ${mine}`);
-    expect(await p2.ask({ t: 'room.leave' })).toBe('ok');
-    expect(await p2.ask({ t: 'room.join', code: seat.code })).toBe('no-room');
-    expect(await p2.ask({ t: 'room.create', options: { ...QUICK, teams: 3 }, visibility: 'public', ranked: false })).toBe('ok');
-    const again = (await p2.next((m): m is ToClient2Of<'room'> => m.t === 'room' && m.state.code !== mine)).state.code;
-    const listed = (await (await fetch(`http://127.0.0.1:${s.port}/api/rooms`)).json()) as { rooms: { code: string; by: string }[]; rows: RoomRow[] };
-    expect(listed.rooms.map((r) => [r.code, r.by])).toEqual([[seat.code, 'Ana']]);
-    expect(listed.rows).toEqual([{ code: again, host: { name: 'Rui' }, scenario: 'microwave', mode: 'ffa', players: [1, 3], computers: 0, bugs: 1, turnSeconds: 15, ranked: false, since: s.online.rooms.get(again)?.madeAt }]);
-    // (protocol 1 goes on: a second seat, and the match starts)
-    const other = new Sock<ToClient>(s.port);
-    await other.open();
-    other.send({ t: 'join', protocol: PROTOCOL, code: seat.code, name: 'Rui' });
-    await Promise.all([old.next((m): m is Extract<ToClient, { t: 'start' }> => m.t === 'start'), other.next((m): m is Extract<ToClient, { t: 'start' }> => m.t === 'start')]);
-    expect(s.rooms.byCode.get(seat.code)?.started).toBe(true);
-    for (const q of [old, p2, lost, other]) q.ws.close();
+    // (said after its hello, protocol 1's `join` is one more message nobody understands: refused, the connection lives)
+    expect(await p2.ask({ t: 'join', protocol: 1, code: mine, name: 'Eva' })).toBe('bad');
+    const listed = (await (await fetch(`http://127.0.0.1:${s.port}/api/rooms`)).json()) as { rooms?: unknown; rows: RoomRow[] };
+    expect(listed.rooms).toBeUndefined();
+    expect(listed.rows).toEqual([{ code: mine, host: { name: 'Rui' }, scenario: 'microwave', mode: 'ffa', players: [1, 3], computers: 0, bugs: 1, turnSeconds: 15, ranked: false, since: s.online.rooms.get(mine)?.madeAt }]);
+    for (const q of [old, p2]) q.ws.close();
   }, 30_000);
 });
 

@@ -5,7 +5,6 @@ import { TUNING } from '../src/game/tuning';
 import { emailWhy, NAME_RULE, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
 import { PROTOCOL2 } from '../src/net/protocol2';
-import type { RoomListed } from '../src/net/protocol';
 import type { RoomRow } from '../src/net/protocol2';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
@@ -217,8 +216,6 @@ export class Api {
   private readonly fetcher: typeof fetch;
   /** The server's settings (the rankings' numbers), changed by an admin. */
   readonly config: Config;
-  /** The rooms that wait for players, as the lobby lists them (set by the server; none: no list). */
-  rooms: () => readonly RoomListed[] = () => [];
   /** The public rooms that wait in their lobby (protocol 2), as the room browser's rows (set by the server; none: no list). */
   rows: () => readonly RoomRow[] = () => [];
   /** A player's goals (daily, weekly, quests, achievements). */
@@ -312,7 +309,7 @@ export class Api {
       return send(res, 200, { discord: this.discord !== null, protocol: PROTOCOL2, tuning: { version: t.version, hash: t.hash }, draining: this.live.draining() });
     }
     // (the rooms that wait for players and are listed: for anyone)
-    if (route === 'GET /api/rooms') return send(res, 200, { rooms: this.rooms(), rows: this.rows() });
+    if (route === 'GET /api/rooms') return send(res, 200, { rows: this.rows() });
     // (what anyone may see: the rankings, a player's public page, a match)
     if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
     if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {
