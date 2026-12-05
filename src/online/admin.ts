@@ -1,15 +1,16 @@
 import { REPORT_REASONS } from '../net/social';
-import { undoRefusal, type AdminEntry, type AdminPlayer, type AdminReport, type AdminSetting, type AdminStats, type AdminWhat } from '../net/admin';
+import { SEARCH_LEAST, SEARCH_ROWS, undoRefusal, type AdminAccounts, type AdminEntry, type AdminPlayer, type AdminPlayerRow, type AdminPlayers, type AdminReport, type AdminSetting, type AdminStats, type AdminWhat } from '../net/admin';
 
 /**
  * The admin page as its screen shows it: the words of each row, what may be pressed and why not, which actions ask
  * first. Pure (no DOM, no server): the page draws what these say.
  */
 
-export type AdminTab = 'reports' | 'players' | 'server' | 'settings' | 'history';
+export type AdminTab = 'reports' | 'players' | 'accounts' | 'server' | 'settings' | 'history';
 export const ADMIN_TABS: readonly (readonly [AdminTab, string])[] = [
   ['reports', 'Reports'],
   ['players', 'Players'],
+  ['accounts', 'Accounts'],
   ['server', 'Server'],
   ['settings', 'Settings'],
   ['history', 'History'],
@@ -99,12 +100,32 @@ export const reportTarget = (r: AdminReport): string | null => r.now;
 
 // ---- a player
 
+/** Why a search cannot be sent ('': it can). */
+export const searchWhy = (find: string): string => (find.trim().length < SEARCH_LEAST ? `Type ${SEARCH_LEAST} characters or more: a part of a name or of an email.` : '');
+
+/** When a player was last on the online side, in a few words. */
+export const seenLine = (p: Pick<AdminPlayerRow, 'online' | 'seen'>): string => (p.online ? 'online now' : p.seen === null ? 'never online' : `last online ${when(p.seen)}`);
+
+/** A row of a search: the name, and the rest in one line. */
+export function playerRow(r: AdminPlayerRow): { readonly name: string; readonly rest: string } {
+  return { name: r.name, rest: [r.email === null ? 'no email (Discord)' : `${r.email}${r.confirmed ? '' : ' (not confirmed)'}`, ...(r.banned ? ['banned'] : []), seenLine(r)].join(' · ') };
+}
+
+/** What a search came to, in one sentence. */
+export function searchLine(found: AdminPlayers): string {
+  const n = found.rows.length;
+  if (n === 0) return 'No player’s name or email holds that.';
+  if (found.more) return `More than ${SEARCH_ROWS} players match: the first ${SEARCH_ROWS} are shown. Narrow the search.`;
+  return n === 1 ? '1 player matches.' : `${n} players match.`;
+}
+
 /** What an admin reads of a player, a line each. */
 export function playerLines(p: AdminPlayer): string[] {
   return [
     p.email === null ? 'No email (an account made with Discord)' : `Email: ${p.email} (${p.confirmed ? 'confirmed' : 'not confirmed'})`,
     `Account since ${when(p.created)}`,
-    p.online ? 'Online now' : 'Not online',
+    p.online ? 'Online now' : p.seen === null ? 'Not online (never was)' : `Not online (last ${when(p.seen)})`,
+    ...(p.reset ? ['Password reset by an admin: the player has not set a new one yet'] : []),
     ...(p.admin ? ['An admin'] : []),
     p.ban ? `Banned ${banTill(p.ban.until)}: ${p.ban.reason}${p.ban.by ? ` (by ${p.ban.by}, ${when(p.ban.created)})` : ''}` : 'Not banned',
     p.reports.length === 0 ? 'No reports about them' : `${p.reports.length} ${p.reports.length === 1 ? 'report' : 'reports'} about them (${p.reports.filter((r) => !r.handled).length} not handled)`,
@@ -112,12 +133,13 @@ export function playerLines(p: AdminPlayer): string[] {
 }
 
 /** What may be pressed for a player, and why not ('': it may). `me`: the admin's own name. */
-export function playerMay(p: Pick<AdminPlayer, 'name' | 'admin' | 'ban'>, me: string): { readonly ban: string; readonly lift: string; readonly rename: string } {
+export function playerMay(p: Pick<AdminPlayer, 'name' | 'admin' | 'ban' | 'discord' | 'reset'>, me: string): { readonly ban: string; readonly lift: string; readonly rename: string; readonly reset: string } {
   const self = p.name.toLowerCase() === me.toLowerCase();
   return {
     ban: self ? 'you cannot ban yourself' : p.admin ? 'an admin cannot be banned' : '',
     lift: p.ban ? '' : 'not banned',
     rename: '',
+    reset: p.discord ? 'an account made with Discord has no password' : self ? 'your own password: "Forgot your password?" on the sign-in form' : p.admin ? 'an admin’s password is not reset by another' : p.reset ? 'reset already: the player has not set a new one yet' : '',
   };
 }
 
@@ -138,6 +160,7 @@ export const banDays = (days: string): number | null => (days.trim() === '' ? nu
 export type AdminAct =
   | { readonly t: 'ban'; readonly name: string; readonly days: number | null }
   | { readonly t: 'rename'; readonly name: string; readonly to: string }
+  | { readonly t: 'reset'; readonly name: string; readonly confirmed: boolean }
   | { readonly t: 'drain'; readonly minutes: number }
   | { readonly t: 'shipped-group'; readonly group: string; readonly n: number };
 
@@ -149,6 +172,8 @@ export type AdminAct =
 export function sureOf(a: AdminAct): string {
   if (a.t === 'ban') return a.days === null ? `Ban ${a.name} for good? They are put out now and cannot play online till the ban is lifted.` : '';
   if (a.t === 'rename') return `Rename ${a.name} to ${a.to === '' ? 'a spare name ("Player NNNNN")' : a.to}? Their matches and their friends show the new name at once.`;
+  if (a.t === 'reset')
+    return `Reset the password of ${a.name}? They are signed out everywhere now, their password works no more, and they set a new one with a link sent to their own email when they next sign in. This is not undone.${a.confirmed ? '' : ' Their email is not confirmed: if it is not theirs, they cannot come back.'}`;
   if (a.t === 'drain') return `Restart the server in ${a.minutes} ${a.minutes === 1 ? 'minute' : 'minutes'}? Every player sees a bar; no new room or match after that time.`;
   return a.n === 0 ? '' : `Put ${a.n} ${a.n === 1 ? 'setting' : 'settings'} of "${groupName(a.group)}" back as shipped? They take effect at once.`;
 }
@@ -186,6 +211,37 @@ export function statRows(s: AdminStats, now: number): (readonly [string, string]
   ];
 }
 
+// ---- the accounts in numbers
+
+const share = (n: number, of: number): string => (of === 0 ? String(n) : `${n} (${Math.round((100 * n) / of)}%)`);
+
+/** The accounts in numbers, as rows of a name and a value. */
+export function accountRows(a: AdminAccounts): (readonly [string, string])[] {
+  const t = a.total;
+  return [
+    ['Accounts', String(t)],
+    ['Email confirmed', share(a.confirmed, t)],
+    ['Email not confirmed', share(t - a.confirmed, t)],
+    ['Sign in with a password', share(a.email, t)],
+    ['Sign in with Discord', share(a.discord, t)],
+    ['Online now', String(a.online)],
+    ['Banned now', String(a.banned)],
+    ['Active in the last day', share(a.active.d1, t)],
+    ['Active in the last 7 days', share(a.active.d7, t)],
+    ['Active in the last 30 days', share(a.active.d30, t)],
+    ['Not active for more than 30 days', share(a.inactive.d30, t)],
+    ['Not active for more than 90 days', share(a.inactive.d90, t)],
+    ['Not active for more than a year', share(a.inactive.d365, t)],
+    ['Never online', share(a.never, t)],
+  ];
+}
+
+/** The new accounts of each day as bars: the day (UTC), how many, and the bar's length as a share of the longest. */
+export function dayBars(days: AdminAccounts['days']): { readonly day: string; readonly n: number; readonly share: number }[] {
+  const most = days.reduce((m, d) => Math.max(m, d.n), 0);
+  return days.map((d) => ({ day: new Date(d.day).toISOString().slice(0, 10), n: d.n, share: most === 0 ? 0 : d.n / most }));
+}
+
 // ---- the history
 
 const settingName = (id: string, labels: ReadonlyMap<string, string>): string => labels.get(id) ?? id;
@@ -200,6 +256,8 @@ export function whatLine(w: AdminWhat, labels: ReadonlyMap<string, string> = new
   if (w.kind === 'drain') return w.until === null ? 'Called the restart off' : `Set the server to restart at ${when(w.until)}`;
   if (w.kind === 'report') return w.handled ? `Handled report ${w.report} (about ${w.about})` : `Opened report ${w.report} again (about ${w.about})`;
   if (w.kind === 'lookup') return w.name === '' ? 'Looked for an email that is no account’s' : w.by === 'email' ? `Found ${w.name} by its email` : `Looked ${w.name} up, and saw its email`;
+  if (w.kind === 'search') return `Searched the players ${w.searches === 1 ? 'once' : `${w.searches} times`}: ${w.rows} ${w.rows === 1 ? 'row' : 'rows'} shown, emails with them`;
+  if (w.kind === 'reset') return `Reset the password of ${w.name}`;
   return `Undid entry ${w.of}: ${whatLine(w.what, labels)}`;
 }
 

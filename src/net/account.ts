@@ -1,4 +1,4 @@
-import type { AdminHistory, AdminPlayer, AdminReports, AdminSetting, AdminStats } from './admin';
+import type { AdminHistory, AdminAccounts, AdminPlayer, AdminPlayers, AdminReports, AdminSetting, AdminStats } from './admin';
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
 import type { RoomRow } from './protocol2';
 import type { FriendsData, InvitesFrom, ReportReason } from './social';
@@ -311,9 +311,24 @@ export class AccountClient {
     return this.call('GET', `/api/admin/stats${reset ? '?reset=1' : ''}`);
   }
 
-  /** A player by its whole name, or its whole email (in a body: no address in a log holds an email). */
-  adminPlayer(find: string): Promise<Answer<AdminPlayer>> {
+  /** The players whose name or email holds `find` (in a body: no address in a log holds an email). */
+  adminPlayers(find: string): Promise<Answer<AdminPlayers>> {
     return this.call('POST', '/api/admin/player', { find });
+  }
+
+  /** A player's card, by its whole name. */
+  adminPlayer(name: string): Promise<Answer<AdminPlayer>> {
+    return this.call('POST', '/api/admin/player', { name });
+  }
+
+  /** The accounts in numbers. */
+  adminAccounts(): Promise<Answer<AdminAccounts>> {
+    return this.call('GET', '/api/admin/accounts');
+  }
+
+  /** A player's password reset: signed out everywhere, a new one set by their own email. */
+  adminResetPassword(name: string): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/admin/reset', { name });
   }
 
   adminHistory(offset = 0): Promise<Answer<AdminHistory>> {

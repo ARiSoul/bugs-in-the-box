@@ -1336,15 +1336,54 @@ For one small Node process the aim is: cheap to refuse, bounded memory, no singl
 
 ### 11.7 Privacy
 
-- Emails are seen only by their owner (`ownUser`), with one exception (D70): an admin, in the admin's player
-  look-up, for support and security. Nowhere else: no list, page, room or message of the protocol carries one, nor a
-  ranking, the export of another account, another admin call, or a line of the server's log.
-- D70. **An admin may see an account's email, and find an account by its email** (the owner's decision, 2026-12-05;
-  before it, nobody but the owner saw one). Only in the look-up (`POST /api/admin/player {find}`: a whole name, or a
-  whole email, case-folded; no search by a part, no list of emails; asked in a body, so that no address holds an
-  email). An admin's reading of personal data leaves a trace: every look-up by email, found or not, and every look-up
-  that showed an email, is an entry of the admin history (who, when, which account: its name, never the email), with
-  no undo; the same admin reading the same account again within 10 minutes writes no second entry.
+- Emails are seen only by their owner (`ownUser`), with one exception (D70): an admin, on the admin page's Players
+  tab (the rows of a search and a player's card), for support and security. Nowhere else: no list, page, room or
+  message of the protocol carries one, nor a ranking, the export of another account, another admin call (the
+  accounts in numbers, the history), or a line of the server's log.
+- D70. **An admin may see an account's email, and find accounts by a part of a name or of an email** (the owner's
+  decisions, 2026-12-05; before them, nobody but the owner saw one). The first form of it found by the whole name or
+  the whole email only; the owner then made the search by a part his mandatory requirement, the same day: "the search
+  by email and by name must allow partials (contains)". So: `POST /api/admin/player {find}` answers the accounts
+  whose name or email holds the text (case-folded; `%` and `_` are letters like any other; 2 characters at least; 25
+  rows at most, with "more than 25: narrow the search" said; the one that is it whole first, then those that begin
+  with it, then the rest, by name), each row with the name, the email, confirmed, banned, online, last seen; and
+  `{name}` answers one player's card, by its whole name. Asked in a body, so that no address holds an email. No
+  index helps a search by a part: every account's name and email are read (measured: 7 to 16 ms at 100 000 accounts,
+  on the developer's PC; an admin's call, counted by the limit on calls as every call is). An admin's reading of
+  personal data leaves a trace in the admin history, with no undo: a card that shows an email is an entry (who, when,
+  the account's name; once in 10 minutes for the same admin and account, since the page reads a card again after
+  each thing done to it), and an admin's searches that showed emails are one entry for each 10 minutes, which counts
+  the searches and the rows they showed. Never what was typed, never an email.
+- D71. **An admin may reset an account's password; an admin never changes an account's email, and never makes a
+  recovery link** (the owner's design, 2026-12-05). Refused by the owner, and not built: an admin changing an
+  account's email ("a high-risk security action, I would not do it... maybe in the future, migration between accounts
+  with strong proof"), and a recovery link made by an admin ("high risk... no links travelling who knows where").
+  What there is, in his words: "an action that resets the password: it closes every active session and makes the
+  user, at the next sign-in, set a new password with confirmation in their own email; the action is wholly the user's
+  responsibility. Reset of the password, with a log in the history, is the safest action." So `POST /api/admin/reset
+  {name}`: every session of the account ends (its live connection as "Sign out everywhere" ends it: a match in play
+  keeps its seat to its end, D61), its password signs in no more, and an entry is written (who, when, which account),
+  with no undo. Nothing is sent and nothing is made that an admin could see or pass on: no link, no token, no
+  password. The account sets a new password by the flow there already was ("Forgot your password?": a link to its
+  own email, good once, for an hour), and is signed in by it.
+  - The password is marked, not dropped (`reset:` before what is kept): the server can then tell the account's owner
+    from anyone else. Signing in with that very password answers "your password was reset: set a new one, by your
+    email", and the game goes to the form that asks the email (which the server never names). Any other password,
+    and a name that is nobody's, get the one sentence they always got, in the same time: who does not know the
+    password learns nothing, not even that the account is there. The kept hash signs nobody in, and goes when the
+    new password is set.
+  - Not for an account made by Discord (it has no password), nor for an admin's, one's own included (an admin uses
+    "Forgot your password?"; no admin locks another out). An email that is not confirmed is said in the question the
+    page asks first: if the address is not the player's, they cannot come back, since nobody changes it for them.
+  - With no mail provider set (development), the link is written in the server's log as every mail is; in production
+    `RESEND_API_KEY` and `MAIL_FROM` must be set (docs/ARCHITECTURE.md, the server's settings).
+- D72. **The accounts in numbers** (approved by the owner, 2026-12-05): `GET /api/admin/accounts`, the admin page's
+  Accounts tab. How many accounts, confirmed or not, by how they sign in (a password, Discord), online now, banned
+  now, active in the last 1, 7 and 30 days, not active for more than 30, 90 and 365 days, never online, and the new
+  accounts of each of the last 14 days (UTC). An account is active when it was last on the online side (`seen`,
+  written when a connection says who it is and when it ends, not at each message); one that never was counts by the
+  day it was made. Deleted accounts are in none of it. Nothing of any one account is in it, so reading it is no entry
+  of the history.
 - Account ids never leave the server in room messages (members have small per-room ids); friends are referred to by
   a friendship id.
 - Matches are public by id as today (no setup, no inputs, no account ids).
@@ -1711,7 +1750,9 @@ Each has a recommendation; the plan above assumes it.
 | O16 | **Alone in a casual Quick Match room: "Play the computer now"** (D56). | **Yes**, with its line that it counts for goals and experience and not for rankings. It is the player's own click, so it is not the silent routing that was refused. | No button: the player goes back and picks the solo tile themselves. |
 | O17 | **A guest who signs up or in on the results gets that match's experience and any goals it moves** (D65). | **Yes**: one match, held 30 minutes, counted at the claim. The best moment to ask for an account is right after a good match. | No: an account starts from its next match (simpler; the results then only say what an account would give). |
 | O18 | **Creature levels in casual Quick Match rooms** (D16). | **Off.** The first match against a person is on equal terms; hosted casual rooms keep the host's choice (default on), and the solo room keeps levels on. | On (as hosted rooms): progress shows everywhere, and a new player or a guest at creature level 1 meets levelled accounts in their first human match. |
-| O19 | **May an admin see an account's email?** (decided 2026-12-05) | **Yes, in the admin's player look-up only, for support and security** (D70): the look-up finds by name or by the whole email, shows the email, and every such reading is written in the admin history. | Nobody but the owner sees it (the plan until this date): support cannot find an account by the address its owner writes from. |
+| O19 | **May an admin see an account's email?** (decided 2026-12-05) | **Yes, on the admin page's Players tab only, for support and security** (D70): the search finds by a part of a name or of an email ("must allow partials (contains)", the owner's mandatory requirement, the same day), shows the emails, and every such reading is written in the admin history. | Nobody but the owner sees it (the plan until this date): support cannot find an account by the address its owner writes from. Or by the whole name or email only (the first form, replaced the same day). |
+| O20 | **What may an admin do about an account its owner cannot get into?** (decided 2026-12-05) | **Reset its password, and nothing else** (D71): the sessions end, the password signs in no more, the owner sets a new one by their own email; written in the history, no undo. | Change the account's email (refused: "a high-risk security action"; maybe later, a migration between accounts with strong proof). Make a recovery link to hand to the player (refused: "no links travelling who knows where"). |
+| O21 | **An Accounts tab on the admin page?** (decided 2026-12-05) | **Yes** (D72): the accounts in numbers, nothing of any one account. | None. |
 
 ---
 

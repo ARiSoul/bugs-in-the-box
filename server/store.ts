@@ -77,6 +77,12 @@ export interface ReportRow {
   readonly handled: boolean;
 }
 
+/** What marks a kept password as reset by an admin: what follows it is the password that signs in no more. */
+export const PASS_RESET = 'reset:';
+
+/** Whether a kept password is one an admin reset, and the password it was (null: it is not). */
+export const passwordReset = (kept: string | null): string | null => (kept !== null && kept.startsWith(PASS_RESET) ? kept.slice(PASS_RESET.length) : null);
+
 /**
  * What an admin did, as kept (the history): who, when, what (JSON: `AdminWhat` of `src/net/admin.ts`), the account it
  * was done to (if one: its names are not shown once it is deleted), and the entry that undid it (null: it stands).
@@ -287,6 +293,26 @@ export interface Store extends ConfigStore {
   adminLogById(id: number): AdminLogRow | null;
   /** Whether `by` wrote this very entry (`what`, about `target`) since `since`. */
   adminLogHas(by: number, target: number | null, what: string, since: number): boolean;
+  /** The last entry `by` wrote since `since` whose text begins with `start` (null: none). */
+  adminLogLast(by: number, start: string, since: number): AdminLogRow | null;
+  /** An entry's text is another (an entry that counts: the searches of its time). */
+  setAdminLogWhat(id: number, what: string): void;
+  /**
+   * The accounts whose name or email holds `text` (lower case; its `%`, `_` and `\` are letters like any other), `limit`
+   * at most: those that are it whole first, then those that begin with it, then the rest; by name. With when each was
+   * last on the online side. No index helps a search by a part: every account's name and email are read.
+   */
+  findUsers(text: string, limit: number): (User & { seen: number | null })[];
+  /**
+   * The accounts counted (deleted ones are not): `seen[i]`, how many were last on the online side at `since[i]` or
+   * after (one that never was: made then or after); `days`, how many were made each UTC day from `from` on.
+   */
+  countUsers(since: readonly number[], from: number): { total: number; confirmed: number; discord: number; never: number; seen: number[]; days: { day: number; n: number }[] };
+  /**
+   * An account's password is reset: the one it has signs in no more (it is kept, marked, only to know its owner by:
+   * `passwordReset`); a new one is set as any is. False: it has none (made by Discord), or it is reset already.
+   */
+  resetPassword(user: number): boolean;
   /** An entry was undone, by the entry `by`. */
   setAdminLogUndone(id: number, by: number): void;
   /** An account left a ranked match (§11.4). */
@@ -485,6 +511,38 @@ export class SqliteStore implements Store {
 
   adminLogHas(by: number, target: number | null, what: string, since: number): boolean {
     return this.db.prepare('SELECT 1 FROM admin_log WHERE by = ? AND target IS ? AND what = ? AND at >= ? LIMIT 1').get(by, target, what, since) !== undefined;
+  }
+
+  adminLogLast(by: number, start: string, since: number): AdminLogRow | null {
+    const r = this.db.prepare("SELECT id, at, by, target, what, undone FROM admin_log WHERE by = ? AND at >= ? AND substr(what, 1, ?) = ? ORDER BY id DESC LIMIT 1").get(by, since, start.length, start) as Record<string, unknown> | undefined;
+    return r ? logRow(r) : null;
+  }
+
+  setAdminLogWhat(id: number, what: string): void {
+    this.db.prepare('UPDATE admin_log SET what = ? WHERE id = ?').run(what, id);
+  }
+
+  findUsers(text: string, limit: number): (User & { seen: number | null })[] {
+    const part = text.replace(/[\\%_]/g, '\\$&');
+    const rows = this.db
+      .prepare(
+        `SELECT ${COLS}, seen FROM users WHERE deleted IS NULL AND (name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\')
+         ORDER BY CASE WHEN lower(name) = ? OR email = ? THEN 0 WHEN name LIKE ? ESCAPE '\\' OR email LIKE ? ESCAPE '\\' THEN 1 ELSE 2 END, name COLLATE NOCASE LIMIT ?`,
+      )
+      .all(`%${part}%`, `%${part}%`, text, text, `${part}%`, `${part}%`, limit) as unknown as (Row & { seen: number | null })[];
+    return rows.map((r) => ({ ...user(r), seen: r.seen === null ? null : Number(r.seen) }));
+  }
+
+  countUsers(since: readonly number[], from: number): { total: number; confirmed: number; discord: number; never: number; seen: number[]; days: { day: number; n: number }[] } {
+    const sums = since.map((_, i) => `SUM(COALESCE(seen, created) >= ?) AS s${i}`).join(', ');
+    const r = this.db.prepare(`SELECT COUNT(*) AS total, SUM(confirmed) AS confirmed, SUM(discord IS NOT NULL) AS discord, SUM(seen IS NULL) AS never${sums ? `, ${sums}` : ''} FROM users WHERE deleted IS NULL`).get(...since) as Record<string, number | null>;
+    const days = this.db.prepare('SELECT created / 86400000 AS day, COUNT(*) AS n FROM users WHERE deleted IS NULL AND created >= ? GROUP BY day ORDER BY day').all(from) as { day: number; n: number }[];
+    const n = (k: string): number => Number(r[k] ?? 0);
+    return { total: n('total'), confirmed: n('confirmed'), discord: n('discord'), never: n('never'), seen: since.map((_, i) => n(`s${i}`)), days: days.map((d) => ({ day: Number(d.day) * 86_400_000, n: Number(d.n) })) };
+  }
+
+  resetPassword(u: number): boolean {
+    return Number(this.db.prepare("UPDATE users SET pass = ? || pass WHERE id = ? AND deleted IS NULL AND pass IS NOT NULL AND substr(pass, 1, ?) <> ?").run(PASS_RESET, u, PASS_RESET.length, PASS_RESET).changes) > 0;
   }
 
   setAdminLogUndone(id: number, by: number): void {

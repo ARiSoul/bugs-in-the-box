@@ -469,6 +469,12 @@ export class Online implements RoomHost {
     return this.byKey.has(accountKey(user));
   }
 
+  accounts(): number {
+    let n = 0;
+    for (const c of this.byKey.values()) if (c.who?.user) n++;
+    return n;
+  }
+
   draining(): number | null {
     return this.drainAt;
   }

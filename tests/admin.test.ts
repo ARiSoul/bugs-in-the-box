@@ -5,9 +5,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HISTORY_PAGE, LOOKUP_ONCE_MS, undoRefusal, type AdminEntry, type AdminPlayer, type AdminWhat } from '../src/net/admin';
-import { Api } from '../server/api';
-import { LogMailer } from '../server/mail';
+import { ACCOUNT_DAYS, HISTORY_PAGE, LOOKUP_ONCE_MS, PASSWORD_WAS_RESET, SEARCH_LEAST, SEARCH_ROWS, undoRefusal, type AdminAccounts, type AdminEntry, type AdminPlayer, type AdminPlayers, type AdminWhat } from '../src/net/admin';
+import { Api, hashPassword } from '../server/api';
+import { LogMailer, type Mail } from '../server/mail';
 import { DELETED_NAME, SqliteStore } from '../server/store';
 import { Client, world, type World } from './helpers/online';
 
@@ -27,7 +27,7 @@ const DAY = 24 * 3600 * 1000;
 type Answer = { status: number; body: Record<string, unknown> };
 type Call = (method: string, path: string, body?: unknown, token?: string) => Promise<Answer>;
 
-async function apiOf(w: World): Promise<{ call: Call; api: Api }> {
+async function apiOf(w: World): Promise<{ call: Call; api: Api; mails: Mail[] }> {
   const mail = new LogMailer();
   mail.send = (m) => (mail.sent.push(m), Promise.resolve(true));
   const api = new Api(w.store, { mailer: mail, clock: () => w.time.now });
@@ -42,17 +42,17 @@ async function apiOf(w: World): Promise<{ call: Call; api: Api }> {
     const text = await r.text();
     return { status: r.status, body: text ? (JSON.parse(text) as Record<string, unknown>) : {} };
   };
-  return { call, api };
+  return { call, api, mails: mail.sent };
 }
 
 /** A world with an admin (Boss) and two players, and its API. */
-async function office(): Promise<{ w: World; call: Call; boss: string; ana: string; history: () => Promise<AdminEntry[]>; undo: (id: number) => Promise<Answer> }> {
+async function office(): Promise<{ w: World; call: Call; mails: Mail[]; boss: string; ana: string; history: () => Promise<AdminEntry[]>; undo: (id: number) => Promise<Answer> }> {
   const w = world('Boss', 'Ana', 'Eva');
   w.store.setAdmin('Boss', true);
-  const { call } = await apiOf(w);
+  const { call, mails } = await apiOf(w);
   const [boss, ana] = w.sessions;
   const history = async (): Promise<AdminEntry[]> => (await call('GET', '/api/admin/history', undefined, boss)).body.entries as AdminEntry[];
-  return { w, call, boss, ana, history, undo: (id) => call('POST', '/api/admin/undo', { id }, boss) };
+  return { w, call, mails, boss, ana, history, undo: (id) => call('POST', '/api/admin/undo', { id }, boss) };
 }
 
 /** Every route an admin has: all of them, so that a new one cannot be left open. */
@@ -68,8 +68,11 @@ const ROUTES: readonly (readonly [string, string, unknown?])[] = [
   ['POST', '/api/admin/drain', { minutes: null }],
   ['GET', '/api/admin/stats'],
   ['GET', '/api/admin/stats?reset=1'],
-  ['POST', '/api/admin/player', { find: 'Eva' }],
-  ['POST', '/api/admin/player', { find: 'eva@example.pt' }],
+  ['POST', '/api/admin/player', { find: 'ev' }],
+  ['POST', '/api/admin/player', { find: '@example.pt' }],
+  ['POST', '/api/admin/player', { name: 'Eva' }],
+  ['GET', '/api/admin/accounts'],
+  ['POST', '/api/admin/reset', { name: 'Eva' }],
   ['GET', '/api/admin/history'],
   ['POST', '/api/admin/undo', { id: 1 }],
   ['GET', '/api/admin/anything-else'],
@@ -88,16 +91,20 @@ describe('the admin routes are an admin\'s only', () => {
     expect(await history()).toEqual([]);
     expect(w.store.banOf(w.users[2].id, w.time.now)).toBeNull();
     expect(w.store.userByName('Eva')?.name).toBe('Eva');
+    expect(w.store.userByName('Eva')?.pass).toBe('h');
+    expect(w.store.session(w.sessions[2], w.time.now)).toBe(w.users[2].id);
     expect(w.store.configValues()).toEqual({});
     expect(w.online.draining()).toBeNull();
     expect(w.store.reports(10)[0].handled).toBe(false);
     // (and the admin does get them)
+    expect((await call('POST', '/api/admin/player', { name: 'Eva' }, boss)).status).toBe(200);
     expect((await call('POST', '/api/admin/player', { find: 'Eva' }, boss)).status).toBe(200);
+    expect((await call('GET', '/api/admin/accounts', undefined, boss)).status).toBe(200);
   });
 });
 
 describe('what an admin may know of a player (§11.7, D70)', () => {
-  it('the name, the email, since when, confirmed, admin, online, the ban, the reports about them: no id', async () => {
+  it('a card, by the whole name: the email, since when, last seen, confirmed, admin, online, the ban, the reports; no id', async () => {
     const { w, call, boss } = await office();
     const eva = w.users[2];
     const reported = w.time.now - 5;
@@ -105,84 +112,150 @@ describe('what an admin may know of a player (§11.7, D70)', () => {
     w.store.addReport({ by: w.users[1].id, about: null, aboutName: 'Somebody', room: 'ABCD', match: null, reason: 'x', created: w.time.now });
     const c = new Client(w);
     expect(c.hello({ session: w.sessions[2] })).toBe('ok');
+    const seen = w.time.now;
     await call('POST', '/api/admin/ban', { name: 'Ana', reason: 'spoiling', days: 2 }, boss);
-    const r = await call('POST', '/api/admin/player', { find: 'eva' }, boss);
+    const r = await call('POST', '/api/admin/player', { name: 'eva' }, boss);
     expect(r.status).toBe(200);
     const p = r.body as unknown as AdminPlayer;
-    expect(Object.keys(p).sort()).toEqual(['admin', 'ban', 'confirmed', 'created', 'email', 'name', 'online', 'reports']);
-    expect(p).toMatchObject({ name: 'Eva', email: 'eva@example.pt', created: 0, confirmed: true, admin: false, online: true, ban: null });
+    expect(Object.keys(p).sort()).toEqual(['admin', 'ban', 'confirmed', 'created', 'discord', 'email', 'name', 'online', 'reports', 'reset', 'seen']);
+    expect(p).toMatchObject({ name: 'Eva', email: 'eva@example.pt', created: 0, seen, confirmed: true, admin: false, online: true, discord: false, reset: false, ban: null });
     expect(p.reports).toEqual([{ id: 1, by: 'Ana', about: 'Eva', now: 'Eva', room: 'ABCD', match: 7, reason: 'rude', created: reported, handled: false }]);
     // (the account's own email, and nobody else's: not the reporter's, not the admin's)
     expect(JSON.stringify(r.body).match(/[\w.]+@[\w.]+/g)).toEqual(['eva@example.pt']);
-    const ana = (await call('POST', '/api/admin/player', { find: 'Ana' }, boss)).body as unknown as AdminPlayer;
-    expect(ana.online).toBe(false);
+    const ana = (await call('POST', '/api/admin/player', { name: 'Ana' }, boss)).body as unknown as AdminPlayer;
+    expect([ana.online, ana.seen]).toEqual([false, null]);
     expect(ana.ban).toEqual({ until: w.time.now + 2 * DAY, reason: 'spoiling', by: 'Boss', created: w.time.now });
-    expect(((await call('POST', '/api/admin/player', { find: 'Boss' }, boss)).body as unknown as AdminPlayer).admin).toBe(true);
-    // (an account made by Discord has no email)
+    expect(((await call('POST', '/api/admin/player', { name: 'Boss' }, boss)).body as unknown as AdminPlayer).admin).toBe(true);
+    // (an account made by Discord has no email, and no password)
     w.store.createUser('Dina', null, null, 'discord-1', 5);
-    expect(((await call('POST', '/api/admin/player', { find: 'Dina' }, boss)).body as unknown as AdminPlayer).email).toBeNull();
-  });
-
-  it('found by the whole email, whatever its case; nobody: one answer for a name and for an email; nothing by a part', async () => {
-    const { w, call, boss } = await office();
-    for (const find of ['eva@example.pt', ' EVA@Example.PT ']) {
-      const r = await call('POST', '/api/admin/player', { find }, boss);
-      expect([r.status, r.body.name, r.body.email], find).toEqual([200, 'Eva', 'eva@example.pt']);
-    }
-    // (one email, one account: the store keeps emails unique, and an account made by Discord has none)
-    expect(w.store.createUser('Eva Two', 'eva@example.pt', 'h', null, 5)).toBeNull();
-    for (const find of ['Nobody', '', 'x', 'nobody@example.pt', 'eva@', '@example.pt', 'eva@example', 'eva', '%@example.pt', "a'; DROP", 'e_a@example.pt']) {
-      if (find === 'eva') continue;
-      const none = await call('POST', '/api/admin/player', { find }, boss);
-      expect([none.status, none.body], find).toEqual([404, { error: 'no such player' }]);
-    }
+    expect((await call('POST', '/api/admin/player', { name: 'Dina' }, boss)).body).toMatchObject({ email: null, discord: true, reset: false });
+    // (a card is by the whole name: not by a part, not by an email, not by nothing)
+    for (const name of ['Ev', 'eva@example.pt', '', 'Nobody', "a'; DROP"]) expect([(await call('POST', '/api/admin/player', { name }, boss)).status, name]).toEqual([404, name]);
     // (the old way of asking, in the address, is no route: an email is never in an address)
     expect((await call('GET', '/api/admin/player?name=Eva', undefined, boss)).status).toBe(404);
-    expect((await call('POST', '/api/admin/player', undefined, boss)).status).toBe(404);
   });
 
-  it('an email read by an admin is written in the history: the account, never the email; once in ten minutes', async () => {
+  it('a search, by a part of a name or of an email, whatever its case: whole first, then what begins with it, then the rest; by name', async () => {
+    const { w, call, boss } = await office();
+    const find = async (q: unknown): Promise<AdminPlayers> => (await call('POST', '/api/admin/player', { find: q }, boss)).body as unknown as AdminPlayers;
+    const names = async (q: string): Promise<string[]> => (await find(q)).rows.map((r) => r.name);
+    w.store.createUser('Steve', 'steve@example.pt', 'h', null, 5);
+    w.store.createUser('Evan', 'evan@other.pt', 'h', null, 5);
+    w.store.createUser('Nieva', 'someone@example.pt', 'h', null, 5);
+    w.store.createUser('Zed', 'the.eva.fan@example.pt', 'h', null, 5);
+    w.store.createUser('Dina', null, null, 'discord-1', 5);
+    // (by name: the whole name, those that begin with it, those that hold it, in a name or in an email)
+    expect(await names('eva')).toEqual(['Eva', 'Evan', 'Nieva', 'Zed']);
+    expect(await names(' EVA ')).toEqual(['Eva', 'Evan', 'Nieva', 'Zed']);
+    expect(await names('ev')).toEqual(['Eva', 'Evan', 'Nieva', 'Steve', 'Zed']);
+    // (by email: a part, the domain, the whole)
+    expect(await names('@other')).toEqual(['Evan']);
+    expect(await names('example.pt')).toEqual(['Ana', 'Boss', 'Eva', 'Nieva', 'Steve', 'Zed']);
+    expect(await names('steve@example.pt')).toEqual(['Steve']);
+    expect(await names('someone@')).toEqual(['Nieva']);
+    // (an account with no email is found by its name, and shows none)
+    expect((await find('din')).rows).toEqual([{ name: 'Dina', email: null, confirmed: true, banned: false, online: false, seen: null }]);
+    expect(await names('nobody')).toEqual([]);
+    // (a row: the name, the email, confirmed, banned, online, last seen; no id)
+    const c = new Client(w);
+    expect(c.hello({ session: w.sessions[2] })).toBe('ok');
+    const seen = w.time.now;
+    await call('POST', '/api/admin/ban', { name: 'Evan', reason: 'x', days: 1 }, boss);
+    const found = await find('eva');
+    expect(found.more).toBe(false);
+    expect(found.rows.slice(0, 2)).toEqual([
+      { name: 'Eva', email: 'eva@example.pt', confirmed: true, banned: false, online: true, seen },
+      { name: 'Evan', email: 'evan@other.pt', confirmed: false, banned: true, online: false, seen: null },
+    ]);
+    // (a deleted account is in no search)
+    w.store.deleteUser(w.store.userByName('Evan')?.id ?? -1, null, w.time.now);
+    expect(await names('evan')).toEqual([]);
+    expect(await names('other.pt')).toEqual([]);
+  });
+
+  it('a search takes two characters at least, shows 25 rows at most, and reads % and _ as the letters they are', async () => {
+    const { w, call, boss } = await office();
+    const ask = (q: unknown): Promise<Answer> => call('POST', '/api/admin/player', { find: q }, boss);
+    const names = async (q: string): Promise<string[]> => ((await ask(q)).body as unknown as AdminPlayers).rows.map((r) => r.name);
+    for (const q of ['', 'e', ' e ', '%', '_', 7, null, 'x'.repeat(255)]) {
+      const r = await ask(q);
+      expect([r.status, r.body], String(q)).toEqual([400, { error: `a part of a name or of an email: ${SEARCH_LEAST} characters or more` }]);
+    }
+    expect((await call('POST', '/api/admin/player', undefined, boss)).status).toBe(400);
+    // (wildcards are letters: they find what holds them, and nothing else)
+    w.store.createUser('Odd', 'a_b%c@example.pt', 'h', null, 5);
+    w.store.createUser('Axb', 'axbxc@example.pt', 'h', null, 5);
+    w.store.createUser('Under_score', 'u@example.pt', 'h', null, 5);
+    expect(await names('a_b')).toEqual(['Odd']);
+    expect(await names('b%c')).toEqual(['Odd']);
+    expect(await names('r_s')).toEqual(['Under_score']);
+    for (const q of ['%%', '__', 'e%a', 'e_a', '%@example.pt', 'a\\', '\\%', "a'; DROP TABLE users; --", '" OR 1=1']) expect([await names(q), q]).toEqual([[], q]);
+    expect(w.store.userByName('Eva')?.name).toBe('Eva');
+    // (more than 25: the first 25 by name, and "more")
+    for (let k = 1; k <= SEARCH_ROWS + 5; k++) w.store.createUser(`Bulk ${String(k).padStart(2, '0')}`, `bulk${k}@example.pt`, 'h', null, 5);
+    const many = (await ask('bulk')).body as unknown as AdminPlayers;
+    expect([many.rows.length, many.more, many.rows[0].name, many.rows[SEARCH_ROWS - 1].name]).toEqual([SEARCH_ROWS, true, 'Bulk 01', `Bulk ${SEARCH_ROWS}`]);
+    // (the one that is it whole comes first, however many hold it)
+    w.store.createUser('ulk', 'ulk@example.pt', 'h', null, 5);
+    expect(((await ask('ulk')).body as unknown as AdminPlayers).rows[0].name).toBe('ulk');
+    const few = (await ask('bulk 0')).body as unknown as AdminPlayers;
+    expect([few.rows.length, few.more]).toEqual([9, false]);
+  });
+
+  it('emails read by an admin are written in the history: a card (the account, once in ten minutes), the searches of ten minutes (how many, how many rows); never what was typed, never an email', async () => {
     const { w, call, boss, history, undo } = await office();
+    const card = (name: string, token = boss): Promise<Answer> => call('POST', '/api/admin/player', { name }, token);
     const find = (q: string, token = boss): Promise<Answer> => call('POST', '/api/admin/player', { find: q }, token);
     const whats = async (): Promise<unknown[]> => (await history()).map((e) => e.what).reverse();
-    await find('Eva');
+    await card('Eva');
     expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }]);
     // (the page reads the account again after each thing done: no second entry within the window)
     w.time.now += 60_000;
-    await find('Eva');
-    await find('eva');
+    await card('Eva');
+    await card('eva');
     expect((await whats()).length).toBe(1);
-    // (by its email: written, though it was just looked up by name; and then again by name, nothing more)
-    await find('eva@example.pt');
-    await find('EVA@example.pt');
-    await find('Eva');
-    expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }, { kind: 'lookup', name: 'Eva', by: 'email' }]);
-    // (another account; an email that is nobody's: both written, the second with no name and no email)
-    await find('Ana');
-    await find('nobody@example.pt');
-    await find('nobody-else@example.pt');
-    expect((await whats()).slice(2)).toEqual([{ kind: 'lookup', name: 'Ana', by: 'name' }, { kind: 'lookup', name: '', by: 'email' }]);
-    // (a name that is nobody's shows nothing: not written; nor an account with no email)
+    // (another account: its own entry; a name that is nobody's, and an account with no email, show none: not written)
     w.store.createUser('Dina', null, null, 'discord-1', 5);
-    await find('Nobody');
-    await find('Dina');
-    expect((await whats()).length).toBe(4);
-    // (after the window: written again; another admin: its own entry)
-    w.time.now += LOOKUP_ONCE_MS + 1;
-    await find('Eva');
-    expect((await whats()).length).toBe(5);
+    await card('Ana');
+    await card('Nobody');
+    await card('Dina');
+    expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }, { kind: 'lookup', name: 'Ana', by: 'name' }]);
+    // (a search that shows emails: one entry, which counts the searches of its ten minutes and their rows)
+    const first = w.time.now;
+    await find('example.pt');
+    expect((await whats())[2]).toEqual({ kind: 'search', searches: 1, rows: 3 });
+    w.time.now += 60_000;
+    await find('eva');
+    await find('an');
+    expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }, { kind: 'lookup', name: 'Ana', by: 'name' }, { kind: 'search', searches: 3, rows: 5 }]);
+    expect((await history())[0].at).toBe(first);
+    // (a search that shows no email is not one: no row, a row with no email, a search refused)
+    await find('nobody');
+    await find('dina');
+    await find('e');
+    expect((await whats())[2]).toEqual({ kind: 'search', searches: 3, rows: 5 });
+    // (after the window: a new entry, and the card's again; another admin: its own entries)
+    w.time.now = first + LOOKUP_ONCE_MS + 1;
+    await find('eva');
+    await card('Eva');
+    expect((await whats()).slice(3)).toEqual([{ kind: 'search', searches: 1, rows: 1 }, { kind: 'lookup', name: 'Eva', by: 'name' }]);
     w.store.setAdmin('Ana', true);
-    await find('Eva', w.sessions[1]);
+    await find('eva', w.sessions[1]);
+    await card('Eva', w.sessions[1]);
+    await find('eva');
     const all = await history();
-    expect([all.length, all[0].by, all[0].what]).toEqual([6, 'Ana', { kind: 'lookup', name: 'Eva', by: 'name' }]);
-    // (no entry holds an email; none is undone)
-    expect(JSON.stringify(all)).not.toContain('@');
-    for (const e of all) expect((await undo(e.id)).body.error).toBe('a look-up is not undone');
+    expect(all.slice(0, 2).map((e) => [e.by, e.what])).toEqual([['Ana', { kind: 'lookup', name: 'Eva', by: 'name' }], ['Ana', { kind: 'search', searches: 1, rows: 1 }]]);
+    expect(all.length).toBe(7);
+    expect(all[3].what).toEqual({ kind: 'search', searches: 2, rows: 2 });
+    // (no entry holds an email or what was typed; none is undone)
+    expect(JSON.stringify(all)).not.toMatch(/@|example|"eva"|"an"/);
+    for (const e of all) expect((await undo(e.id)).body.error).toBe(e.what.kind === 'search' ? 'a search is not undone' : 'a look-up is not undone');
+    // (an entry written before the search took parts still reads)
     expect(undoRefusal({ what: { kind: 'lookup', name: 'Eva', by: 'email' }, undone: null })).toBe('a look-up is not undone');
-    // (the account deleted: its name goes from the entries; its own export never held them)
+    // (the account's own export never held them; deleted, its name goes from the entries)
     const mine = await call('GET', '/api/me/export', undefined, w.sessions[2]);
     expect(mine.status).toBe(200);
-    expect(JSON.stringify(mine.body)).not.toMatch(/lookup|admin_log|Boss/);
+    expect(JSON.stringify(mine.body)).not.toMatch(/lookup|search|admin_log|Boss/);
     w.store.deleteUser(w.users[2].id, null, w.time.now);
     expect(JSON.stringify(await history())).not.toContain('Eva');
   });
@@ -196,7 +269,9 @@ describe('what an admin may know of a player (§11.7, D70)', () => {
     await call('POST', '/api/friends/request', { to: 'Boss' }, ana);
     await call('POST', '/api/friends/request', { to: 'eva@example.pt' }, boss);
     await call('POST', '/api/admin/ban', { name: 'Eva', reason: 'x', days: 1 }, boss);
-    await call('POST', '/api/admin/player', { find: 'eva@example.pt' }, boss);
+    await call('POST', '/api/admin/player', { find: 'example.pt' }, boss);
+    await call('POST', '/api/admin/player', { name: 'Eva' }, boss);
+    await call('POST', '/api/admin/reset', { name: 'Eva' }, boss);
     // (as Ana, an account that is no admin: her own email only, and only where it is hers to read)
     const own = new Set(['GET /api/me', 'GET /api/me/export']);
     for (const [method, path] of [['GET', '/api/info'], ['GET', '/api/rooms'], ['GET', '/api/rankings'], ['GET', '/api/players/Eva'], ['GET', '/api/players/Boss'], ['GET', `/api/matches/${match}`], ['GET', '/api/me'], ['GET', '/api/me/export'], ['GET', '/api/goals'], ['GET', '/api/friends']] as const) {
@@ -206,9 +281,139 @@ describe('what an admin may know of a player (§11.7, D70)', () => {
       expect(JSON.stringify(r.body), `${method} ${path}`).not.toContain('eva@example.pt');
     }
     // (the admin's other calls: none)
-    for (const path of ['/api/admin/reports', '/api/admin/history', '/api/admin/stats', '/api/admin/config']) expect(JSON.stringify((await call('GET', path, undefined, boss)).body), path).not.toContain('@');
+    for (const path of ['/api/admin/reports', '/api/admin/history', '/api/admin/stats', '/api/admin/config', '/api/admin/accounts']) expect(JSON.stringify((await call('GET', path, undefined, boss)).body), path).not.toContain('@');
     // (the friends' page of the one who asked by email keeps what they typed, their own doing; the other side has none)
     expect(JSON.stringify((await call('GET', '/api/friends', undefined, w.sessions[2])).body)).not.toContain('@');
+  });
+});
+
+describe('the accounts in numbers', () => {
+  it('how many, confirmed, by how they sign in, online, active and not, new each day, banned; reading it is written nowhere', async () => {
+    const { w, call, boss, history } = await office();
+    // (Boss is online now; Ana was three days ago; Eva never was, and was made long ago)
+    const c = new Client(w);
+    expect(c.hello({ session: boss })).toBe('ok');
+    const now = w.time.now;
+    const today = Math.floor(now / DAY) * DAY;
+    w.store.setSeen(w.users[1].id, now - 3 * DAY);
+    w.store.createUser('Newer', 'newer@example.pt', 'h', null, now - 2 * DAY);
+    w.store.createUser('Dina', null, null, 'discord-1', now);
+    const old = w.store.createUser('Old', 'old@example.pt', 'h', null, now - 100 * DAY) as { id: number };
+    w.store.setSeen(old.id, now - 40 * DAY);
+    const gone = w.store.createUser('Gone', 'gone@example.pt', 'h', null, now) as { id: number };
+    w.store.deleteUser(gone.id, null, now);
+    await call('POST', '/api/admin/ban', { name: 'Ana', reason: 'x', days: 1 }, boss);
+    const before = (await history()).length;
+    const r = await call('GET', '/api/admin/accounts', undefined, boss);
+    expect(r.status).toBe(200);
+    const a = r.body as unknown as AdminAccounts;
+    expect({ ...a, days: null }).toEqual({ at: now, total: 6, confirmed: 4, email: 5, discord: 1, online: 1, banned: 1, never: 3, active: { d1: 2, d7: 4, d30: 4 }, inactive: { d30: 2, d90: 1, d365: 1 }, days: null });
+    expect(a.days.length).toBe(ACCOUNT_DAYS);
+    expect(a.days.map((d) => d.day)).toEqual(Array.from({ length: ACCOUNT_DAYS }, (_, i) => today - (ACCOUNT_DAYS - 1 - i) * DAY));
+    expect(a.days.map((d) => d.n)).toEqual([...Array.from({ length: ACCOUNT_DAYS - 3 }, () => 0), 1, 0, 1]);
+    // (nothing of any one account, and no entry for reading it)
+    expect(JSON.stringify(r.body)).not.toMatch(/@|Ana|Eva|Boss/);
+    expect((await history()).length).toBe(before);
+    // (a day begins at midnight, UTC: later the same day, the same days)
+    w.time.now += 5 * 3600_000;
+    const later = (await call('GET', '/api/admin/accounts', undefined, boss)).body as unknown as AdminAccounts;
+    expect(later.days.map((d) => d.day)).toEqual(a.days.map((d) => d.day));
+    // (no account at all but the admin's own)
+    const empty = world('Boss');
+    empty.store.setAdmin('Boss', true);
+    server?.close();
+    const e = await apiOf(empty);
+    expect((await e.call('GET', '/api/admin/accounts', undefined, empty.sessions[0])).body).toMatchObject({ total: 1, discord: 0, banned: 0, online: 0, never: 1 });
+  });
+});
+
+describe('a password reset (the owner\'s design, D71)', () => {
+  const OLD = 'the old password 1';
+  const NEW = 'a new password 22';
+  const PLAIN = { error: 'no such name, or not its password' };
+
+  /** The office, and Rita: an account with a real password, signed in twice and connected. */
+  async function withRita(): Promise<Awaited<ReturnType<typeof office>> & { id: number; tokens: string[]; c: Client }> {
+    const o = await office();
+    const rita = o.w.store.createUser('Rita', 'rita@example.pt', await hashPassword(OLD), null, 5) as { id: number };
+    o.w.store.setConfirmed(rita.id);
+    const tokens: string[] = [];
+    for (let k = 0; k < 2; k++) tokens.push((await o.call('POST', '/api/login', { name: 'Rita', password: OLD })).body.token as string);
+    const c = new Client(o.w);
+    expect(c.hello({ session: tokens[0] })).toBe('ok');
+    return { ...o, id: rita.id, tokens, c };
+  }
+
+  it('every session ends, the connection too; the old password signs in no more; the account sets a new one by its own email, and the admin sees no link', async () => {
+    const { w, call, mails, boss, id, tokens, history, undo } = await withRita();
+    expect(w.online.connected(id)).toBe(true);
+    const r = await call('POST', '/api/admin/reset', { name: 'rita' }, boss);
+    expect([r.status, r.body]).toEqual([200, { ok: true }]);
+    // (nothing is sent, and nothing the admin could pass on is made)
+    expect(mails.length).toBe(0);
+    for (const t of tokens) expect((await call('GET', '/api/me', undefined, t)).status).toBe(401);
+    expect(w.online.connected(id)).toBe(false);
+    expect(((await call('POST', '/api/admin/player', { name: 'Rita' }, boss)).body as unknown as AdminPlayer).reset).toBe(true);
+    // (the old password: told so, and not signed in. Any other, and a name that is nobody's: the one sentence)
+    const old = await call('POST', '/api/login', { name: 'Rita', password: OLD });
+    expect([old.status, old.body]).toEqual([403, { error: PASSWORD_WAS_RESET }]);
+    expect(old.body.token).toBeUndefined();
+    for (const [name, password] of [['Rita', 'a wrong password'], ['Rita', ''], ['Nobody', OLD]]) {
+      const no = await call('POST', '/api/login', { name, password });
+      expect([no.status, no.body], `${name} ${password}`).toEqual([401, PLAIN]);
+    }
+    // (the history: who, which account; no undo, and why)
+    const all = await history();
+    expect(all.map((e) => e.what)).toEqual([{ kind: 'lookup', name: 'Rita', by: 'name' }, { kind: 'reset', name: 'Rita' }]);
+    expect(all[1].by).toBe('Boss');
+    const no = await undo(all[1].id);
+    expect([no.status, no.body.error]).toEqual([409, 'a password reset is not undone: the old password does not come back, the player sets a new one by their own email']);
+    expect((await call('POST', '/api/login', { name: 'Rita', password: OLD })).status).toBe(403);
+    // (again, before a new one is set: nothing more to do, nothing written)
+    expect((await call('POST', '/api/admin/reset', { name: 'Rita' }, boss)).status).toBe(200);
+    expect((await history()).length).toBe(2);
+    // (the new password: by the link sent to the account's own email, asked for as a forgotten one is)
+    expect((await call('POST', '/api/forgot', { email: 'rita@example.pt', back: 'http://localhost:5173/' })).status).toBe(200);
+    await new Promise((done) => setTimeout(done, 20));
+    expect(mails.map((m) => m.to)).toEqual(['rita@example.pt']);
+    const token = /#reset=([\w-]+)/.exec(mails[0].text)?.[1] ?? '';
+    expect(token).not.toBe('');
+    const set = await call('POST', '/api/reset', { token, password: NEW });
+    expect(set.status).toBe(200);
+    expect((await call('GET', '/api/me', undefined, set.body.token as string)).status).toBe(200);
+    expect((await call('POST', '/api/login', { name: 'Rita', password: NEW })).status).toBe(200);
+    // (the old one is a wrong password like any other now)
+    const after = await call('POST', '/api/login', { name: 'Rita', password: OLD });
+    expect([after.status, after.body]).toEqual([401, PLAIN]);
+    expect(((await call('POST', '/api/admin/player', { name: 'Rita' }, boss)).body as unknown as AdminPlayer).reset).toBe(false);
+    // (and it may be reset again: a new entry)
+    expect((await call('POST', '/api/admin/reset', { name: 'Rita' }, boss)).status).toBe(200);
+    expect((await history()).filter((e) => e.what.kind === 'reset').length).toBe(2);
+    expect((await call('POST', '/api/login', { name: 'Rita', password: NEW })).status).toBe(403);
+    // (deleted since: not named)
+    w.store.deleteUser(id, null, w.time.now);
+    expect(JSON.stringify(await history())).not.toContain('Rita');
+  });
+
+  it('not of an account with no password, of an admin (oneself too), of nobody; the store keeps the password it was only marked', async () => {
+    const { w, call, boss, id, history } = await withRita();
+    w.store.createUser('Dina', null, null, 'discord-1', 5);
+    expect((await call('POST', '/api/admin/reset', { name: 'Dina' }, boss)).body).toEqual({ error: 'an account made with Discord has no password' });
+    expect((await call('POST', '/api/admin/reset', { name: 'Boss' }, boss)).body).toEqual({ error: 'not an admin' });
+    w.store.setAdmin('Ana', true);
+    expect((await call('POST', '/api/admin/reset', { name: 'Ana' }, boss)).status).toBe(400);
+    for (const name of ['Nobody', '', 'rita@example.pt']) expect((await call('POST', '/api/admin/reset', { name }, boss)).status).toBe(404);
+    expect((await call('POST', '/api/admin/reset', undefined, boss)).status).toBe(404);
+    expect(await history()).toEqual([]);
+    expect(w.store.session(w.sessions[0], w.time.now)).toBe(w.users[0].id);
+    // (the store: marked once, and never twice; an account with no password is not marked)
+    const kept = w.store.userByName('Rita')?.pass ?? '';
+    expect(w.store.resetPassword(id)).toBe(true);
+    expect(w.store.userByName('Rita')?.pass).toBe(`reset:${kept}`);
+    expect(w.store.resetPassword(id)).toBe(false);
+    expect(w.store.userByName('Rita')?.pass).toBe(`reset:${kept}`);
+    expect(w.store.resetPassword(w.store.userByName('Dina')?.id ?? -1)).toBe(false);
+    expect(w.store.userByName('Dina')?.pass).toBeNull();
   });
 });
 

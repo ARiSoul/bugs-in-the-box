@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
 import { emailWhy, NAME_RULE, passwordWhy, readTeams } from '../src/net/accounts';
-import { HISTORY_PAGE, isEmailQuery, LOOKUP_ONCE_MS, undoRefusal, type AdminEntry, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminWhat } from '../src/net/admin';
+import { ACCOUNT_DAYS, HISTORY_PAGE, LOOKUP_ONCE_MS, PASSWORD_WAS_RESET, SEARCH_LEAST, SEARCH_ROWS, undoRefusal, type AdminAccounts, type AdminPlayers, type AdminEntry, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminWhat } from '../src/net/admin';
 import { levelOf } from '../src/game/progress';
 import { PROTOCOL2 } from '../src/net/protocol2';
 import type { RoomRow } from '../src/net/protocol2';
@@ -14,7 +14,7 @@ import { Window } from './limits';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
 import { bugNameOk, NAME_REFUSED, playerNameWhy, spareName } from './names';
 import { Social, type Reply } from './social';
-import { DELETED_NAME, SESSION_MS, type AdminLogRow, type MatchRecordRow, type ReportRow, type Store, type User } from './store';
+import { DELETED_NAME, passwordReset, SESSION_MS, type AdminLogRow, type MatchRecordRow, type ReportRow, type Store, type User } from './store';
 
 /** How long a link to confirm an email lasts (ms), and one to set a new password. */
 export { SESSION_MS };
@@ -146,9 +146,11 @@ export interface Live {
   stats(reset: boolean): Record<string, unknown>;
   /** Whether an account has a connection now (an admin's to know, whatever the account shows its friends). */
   connected(user: number): boolean;
+  /** How many accounts have a connection now. */
+  accounts(): number;
 }
 
-const NOT_LIVE: Live = { sessionEnded: () => {}, banned: () => {}, renamed: () => {}, deleted: () => {}, drain: () => {}, draining: () => null, stats: () => ({}), connected: () => false };
+const NOT_LIVE: Live = { sessionEnded: () => {}, banned: () => {}, renamed: () => {}, deleted: () => {}, drain: () => {}, draining: () => null, stats: () => ({}), connected: () => false, accounts: () => 0 };
 
 /** What an account reads of its ban: till when (a day, UTC; none: for good), and why. */
 export function banLine(b: { readonly until: number | null; readonly reason: string }): string {
@@ -182,10 +184,13 @@ export function banLine(b: { readonly until: number | null; readonly reason: str
  *   in a week, the names that clash, the bans), `POST /api/admin/reports` `{ id, handled }`; `POST /api/admin/ban`
  *   `{ name, reason, days }` (`days` null: for good; `{ name, off: true }`: lifted); `POST /api/admin/rename`
  *   `{ name, to }` (no `to`: "Player 48213"); `POST /api/admin/drain` `{ minutes }` (null: not after all);
- *   `GET /api/admin/stats` (`?reset=1`: measured anew from now); `POST /api/admin/player` `{ find }` (what an admin
- *   may know of a player, found by its whole name or its whole email: its email too, §11.7, D70; asked in a body, so
- *   that no address in a log holds an email); every one of those that changes something, and every reading of an
- *   email, is written down:
+ *   `GET /api/admin/stats` (`?reset=1`: measured anew from now); `POST /api/admin/player` `{ find }` (the players
+ *   whose name or email holds that text, `SEARCH_ROWS` at most, their emails with them: §11.7, D70; asked in a body,
+ *   so that no address in a log holds an email) or `{ name }` (a player's card, by its whole name: what an admin may
+ *   know of it, its email too); `GET /api/admin/accounts` (the accounts in numbers: nothing of any one);
+ *   `POST /api/admin/reset` `{ name }` (an account's password reset: its sessions ended, the password signing in no
+ *   more, a new one set by the account's own email as a forgotten one is; no link, no token and no password is the
+ *   admin's to see); every one of those that changes something, and every reading of an email, is written down:
  *   `GET /api/admin/history?offset=&limit=` (the newest first), `POST /api/admin/undo` `{ id }` (an entry put back,
  *   where that has a meaning and nothing changed since: 409 and why, else);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
@@ -502,7 +507,13 @@ export class Api {
     if (w && now - w.since >= NAME_TRIES_MS) this.wrong.delete(key);
     else if (w && w.n >= NAME_TRIES) await this.wait(NAME_SLOW_MS);
     const u = this.store.userByName(name);
-    if (!u || !(await this.line.run(() => passwordIs(password, u.pass)))) {
+    // (a password an admin reset signs in no more. Only who types that very password is told so, and where to go: to
+    // anyone else the account answers as every wrong try does, in the same time, so that nothing is learnt of it)
+    const was = u ? passwordReset(u.pass) : null;
+    if (was !== null) {
+      if (await this.line.run(() => passwordIs(password, was))) return send(res, 403, { error: PASSWORD_WAS_RESET });
+    }
+    if (!u || was !== null || !(await this.line.run(() => passwordIs(password, u.pass)))) {
       // (the list is kept short: names whose time has passed go when it grows)
       if (this.wrong.size > 10_000) for (const [k, v] of this.wrong) if (now - v.since >= NAME_TRIES_MS) this.wrong.delete(k);
       const had = this.wrong.get(key);
@@ -553,7 +564,7 @@ export class Api {
   /** An entry of the history as an admin reads it: an account deleted since is not named. */
   private entry(r: AdminLogRow): AdminEntry {
     const gone = r.target !== null && !this.store.userById(r.target);
-    const scrub = (w: AdminWhat): AdminWhat => (!gone ? w : w.kind === 'ban' || w.kind === 'unban' ? { ...w, name: DELETED_NAME } : w.kind === 'rename' ? { ...w, from: DELETED_NAME, to: DELETED_NAME } : w.kind === 'report' ? { ...w, about: DELETED_NAME } : w.kind === 'lookup' ? { ...w, name: w.name === '' ? '' : DELETED_NAME } : w.kind === 'undo' ? { ...w, what: scrub(w.what) } : w);
+    const scrub = (w: AdminWhat): AdminWhat => (!gone ? w : w.kind === 'ban' || w.kind === 'unban' ? { ...w, name: DELETED_NAME } : w.kind === 'rename' ? { ...w, from: DELETED_NAME, to: DELETED_NAME } : w.kind === 'report' ? { ...w, about: DELETED_NAME } : w.kind === 'lookup' ? { ...w, name: w.name === '' ? '' : DELETED_NAME } : w.kind === 'reset' ? { ...w, name: DELETED_NAME } : w.kind === 'undo' ? { ...w, what: scrub(w.what) } : w);
     return { id: r.id, at: r.at, by: this.store.userById(r.by)?.name ?? DELETED_NAME, what: scrub(JSON.parse(r.what) as AdminWhat), undone: r.undone };
   }
 
@@ -631,33 +642,84 @@ export class Api {
       const offset = int('offset', 0, Number.MAX_SAFE_INTEGER, 0);
       return send(res, 200, { entries: this.store.adminLog(offset, int('limit', 1, HISTORY_PAGE, HISTORY_PAGE)).map((r) => this.entry(r)), total: this.store.adminLogCount(), offset } satisfies AdminHistory);
     }
+    // (the accounts in numbers: nothing of any one account, so reading it is no entry of the history)
+    if (route === 'GET /api/admin/accounts') {
+      const DAY = 86_400_000;
+      const today = Math.floor(now / DAY) * DAY;
+      const ago = [1, 7, 30, 90, 365].map((d) => now - d * DAY);
+      const c = this.store.countUsers(ago, today - (ACCOUNT_DAYS - 1) * DAY);
+      const made = new Map(c.days.map((d) => [d.day, d.n] as const));
+      return send(res, 200, {
+        at: now,
+        total: c.total,
+        confirmed: c.confirmed,
+        email: c.total - c.discord,
+        discord: c.discord,
+        online: this.live.accounts(),
+        banned: this.store.bans(now).length,
+        never: c.never,
+        active: { d1: c.seen[0], d7: c.seen[1], d30: c.seen[2] },
+        inactive: { d30: c.total - c.seen[2], d90: c.total - c.seen[3], d365: c.total - c.seen[4] },
+        days: Array.from({ length: ACCOUNT_DAYS }, (_, i) => today - (ACCOUNT_DAYS - 1 - i) * DAY).map((day) => ({ day, n: made.get(day) ?? 0 })),
+      } satisfies AdminAccounts);
+    }
     const body = (await this.body(req)) ?? {};
     const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
-    // (what an admin may know of a player, by its whole name or its whole email: the email too, and no id; §11.7, D70)
+    // (players found by a part of a name or of an email, and a player's card; §11.7, D70)
     if (route === 'POST /api/admin/player') {
-      const find = str('find').trim();
-      const byEmail = isEmailQuery(find);
-      const u = byEmail ? this.store.userByEmail(find.toLowerCase()) : NAME_RULE.test(find) ? this.store.userByName(find) : null;
-      // (an admin's reading of personal data leaves a trace: a look-up by email, found or not, and one that shows an
-      // email; the account's name, never the email; once in a while for the same admin, account and way)
-      if (byEmail || u?.email) {
-        const entry = (by: 'name' | 'email'): string => JSON.stringify({ kind: 'lookup', name: u?.name ?? '', by } satisfies AdminWhat);
-        const has = (by: 'name' | 'email'): boolean => this.store.adminLogHas(admin.id, u?.id ?? null, entry(by), now - LOOKUP_ONCE_MS);
-        // (one by its name, after one by its email, is the page reading the same account again)
-        if (!(has('email') || (!byEmail && has('name')))) this.store.addAdminLog({ at: now, by: admin.id, target: u?.id ?? null, what: entry(byEmail ? 'email' : 'name') });
+      if (typeof body.name === 'string') {
+        const u = NAME_RULE.test(body.name) ? this.store.userByName(body.name) : null;
+        if (!u) return send(res, 404, { error: 'no such player' });
+        // (an admin's reading of personal data leaves a trace: a card that shows an email; the account's name, never
+        // the email; once in a while for the same admin and account, since the page reads it again after each thing)
+        if (u.email) {
+          const what = JSON.stringify({ kind: 'lookup', name: u.name, by: 'name' } satisfies AdminWhat);
+          if (!this.store.adminLogHas(admin.id, u.id, what, now - LOOKUP_ONCE_MS)) this.store.addAdminLog({ at: now, by: admin.id, target: u.id, what });
+        }
+        const ban = this.store.banOf(u.id, now);
+        return send(res, 200, {
+          name: u.name,
+          email: u.email,
+          created: u.created,
+          seen: this.store.seenOf(u.id),
+          confirmed: u.confirmed,
+          admin: u.admin,
+          online: this.live.connected(u.id),
+          discord: u.discord !== null,
+          reset: passwordReset(u.pass) !== null,
+          ban: ban ? { until: ban.until, reason: ban.reason, by: nameOf(ban.by), created: ban.created } : null,
+          reports: this.store.reportsAbout(u.id, 50).map((r) => this.reportOf(r)),
+        } satisfies AdminPlayer);
       }
-      if (!u) return send(res, 404, { error: 'no such player' });
-      const ban = this.store.banOf(u.id, now);
-      return send(res, 200, {
-        name: u.name,
-        email: u.email,
-        created: u.created,
-        confirmed: u.confirmed,
-        admin: u.admin,
-        online: this.live.connected(u.id),
-        ban: ban ? { until: ban.until, reason: ban.reason, by: nameOf(ban.by), created: ban.created } : null,
-        reports: this.store.reportsAbout(u.id, 50).map((r) => this.reportOf(r)),
-      } satisfies AdminPlayer);
+      const find = str('find').trim().toLowerCase();
+      if (find.length < SEARCH_LEAST || find.length > 254) return send(res, 400, { error: `a part of a name or of an email: ${SEARCH_LEAST} characters or more` });
+      const found = this.store.findUsers(find, SEARCH_ROWS + 1);
+      const rows = found.slice(0, SEARCH_ROWS).map((u) => ({ name: u.name, email: u.email, confirmed: u.confirmed, banned: this.store.banOf(u.id, now) !== null, online: this.live.connected(u.id), seen: u.seen }));
+      // (emails shown: written down, without what was typed and without any of them; the admin's searches of the
+      // next while are this one entry, which counts them and their rows)
+      if (rows.some((r) => r.email !== null)) {
+        const start = '{"kind":"search"';
+        const last = this.store.adminLogLast(admin.id, start, now - LOOKUP_ONCE_MS);
+        const was = last ? (JSON.parse(last.what) as AdminWhat) : null;
+        if (last && was?.kind === 'search') this.store.setAdminLogWhat(last.id, JSON.stringify({ kind: 'search', searches: was.searches + 1, rows: was.rows + rows.length } satisfies AdminWhat));
+        else this.noted(admin, null, { kind: 'search', searches: 1, rows: rows.length });
+      }
+      return send(res, 200, { rows, more: found.length > SEARCH_ROWS } satisfies AdminPlayers);
+    }
+    // (a password reset: the owner's design, D71. Every session ends, the password signs in no more, and the account
+    // sets a new one by its own email, as one forgotten; nothing is sent, and no link is anybody's to pass on)
+    if (route === 'POST /api/admin/reset') {
+      const target = NAME_RULE.test(str('name')) ? this.store.userByName(str('name')) : null;
+      if (!target) return send(res, 404, { error: 'no such player' });
+      if (target.pass === null) return send(res, 400, { error: 'an account made with Discord has no password' });
+      // (nor themselves: an admin sets their own anew by "Forgot your password?", and is not locked out by another)
+      if (target.admin) return send(res, 400, { error: 'not an admin' });
+      const done = this.store.resetPassword(target.id);
+      this.store.endSessions(target.id);
+      this.live.sessionEnded(target.id, null);
+      this.wrong.delete(target.name.toLowerCase());
+      if (done) this.noted(admin, target.id, { kind: 'reset', name: target.name });
+      return send(res, 200, { ok: true });
     }
     if (route === 'POST /api/admin/undo') {
       const r = typeof body.id === 'number' ? this.store.adminLogById(body.id) : null;

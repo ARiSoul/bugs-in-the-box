@@ -2180,7 +2180,7 @@ function leaveOnline(): void {
 const router = new Router(
   'home',
   history,
-  (screen) => {
+  (screen, from) => {
     if (screen !== 'home') home.hide();
     if (screen !== 'local') setup.hide();
     if (screen !== 'gate') gate.hide();
@@ -2196,7 +2196,10 @@ const router = new Router(
     } else if (screen === 'gate') gate.show();
     else {
       goOnline();
-      hub.show(session.room && hubNext.note === '' ? 'room' : hubNext.page, hubNext.note);
+      // (the hub shown again as it stands, the menus making their entrance: on the page it is on, which may be the
+      // Account page an email's link opened, with its form to set a new password)
+      const stands = from === 'hub' && hubNext.note === '' ? hub.onPage : null;
+      hub.show(session.room && hubNext.note === '' ? 'room' : (stands ?? hubNext.page), hubNext.note);
       hubNext.page = 'play';
       hubNext.note = '';
       if (server.ignored && !saidOtherServer) {
