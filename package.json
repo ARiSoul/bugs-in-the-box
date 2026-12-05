@@ -24,6 +24,7 @@
     "perf:lift": "node scripts/perf/liftperf.mjs",
     "perf:steady": "node scripts/perf/steady.mjs",
     "server": "tsx server/index.ts",
+    "play": "tsx scripts/play.ts",
     "e2e:online": "tsx scripts/online-e2e.ts",
     "load:online": "tsx scripts/online-load.ts",
     "hostile:online": "tsx scripts/online-hostile.ts"

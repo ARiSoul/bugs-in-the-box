@@ -29,6 +29,7 @@ npm run perf:double -- 5174 Desk "Car Dashboard" 1500   # two map changes in qui
 npm run perf:lift -- 5174 desk 4 0   # a Titan Lift played with real keys, twice (desk, pc-case or car)
 npm run perf:steady -- 5174 menu pc-case   # 8 s of the idle menu or of a standing match (`match desk ant,spider,cockroach,bee`)
 npm run server      # the room server for online play (ws://localhost:8787)
+npm run play -- 2   # the room server, the dev server and a browser window a player (its own profile): the online game on this machine in one command (`--fresh`, `--page=local`, `--mute`)
 npm run load:online     # the room server under load: 200 connections, 50 rooms played by the computer, the loop's stall measured (a server of its own; about 4 minutes)
 npm run hostile:online  # a hostile client against a room server of its own: frames, floods, every lobby message in every state by every role (7 to 12 minutes)
 ```
