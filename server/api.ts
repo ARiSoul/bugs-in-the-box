@@ -171,7 +171,8 @@ export function banLine(b: { readonly until: number | null; readonly reason: str
  *   `{ slot }`: a daily goal swapped; `PUT /api/look` `{ title, colour, badges }`: what they show by their name;
  * - friends (docs/ONLINE_PLAN.md, §7; `server/social.ts`): `GET /api/friends`: the account's own friends, requests in
  *   and out, blocks and choices; `POST /api/friends/request` `{ to }` (a name, or an email: then one sentence whatever
- *   the email is); `POST /api/friends/answer` `{ id, how: accept | decline | block }`; `POST /api/blocks/add`,
+ *   the email is); `POST /api/friends/answer` `{ id, how: accept | decline | block }`; `POST /api/friends/cancel` `{ id }` (a request
+ *   the account sent, taken back) and `POST /api/friends/remove` `{ name }` (a friend removed; the other is not told); `POST /api/blocks/add`,
  *   `/api/blocks/remove` `{ name }`, `/api/blocks/import` `{ names }`; `POST /api/reports` `{ name, reason, room,
  *   match }`; `PUT /api/prefs` `{ offline, invites }`;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
@@ -427,14 +428,16 @@ export class Api {
     }
     // ---- friends, blocks, reports (an account's own; what each may say is `Social`'s to keep)
     if (route === 'GET /api/friends') return send(res, 200, this.social.page(user));
-    if (route === 'POST /api/friends/request' || route === 'POST /api/friends/answer' || route === 'POST /api/blocks/add' || route === 'POST /api/blocks/remove' || route === 'POST /api/blocks/import' || route === 'POST /api/reports' || route === 'PUT /api/prefs') {
+    if (route === 'POST /api/friends/request' || route === 'POST /api/friends/answer' || route === 'POST /api/friends/cancel' || route === 'POST /api/friends/remove' || route === 'POST /api/blocks/add' || route === 'POST /api/blocks/remove' || route === 'POST /api/blocks/import' || route === 'POST /api/reports' || route === 'PUT /api/prefs') {
       // (one who may not play online asks nothing of other players, and reports nobody)
-      if (ban && route !== 'PUT /api/prefs' && route !== 'POST /api/blocks/add' && route !== 'POST /api/blocks/remove') return send(res, 403, { error: BANNED });
+      if (ban && route !== 'PUT /api/prefs' && route !== 'POST /api/blocks/add' && route !== 'POST /api/blocks/remove' && route !== 'POST /api/friends/cancel' && route !== 'POST /api/friends/remove') return send(res, 403, { error: BANNED });
       const body = (await this.body(req)) ?? {};
       const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
       const reply = (r: Reply): void => (r.ok ? send(res, 200, r.body) : send(res, r.status, { error: r.error }));
       if (route === 'POST /api/friends/request') return reply(this.social.request(user, str('to')));
       if (route === 'POST /api/friends/answer') return reply(this.social.answer(user, typeof body.id === 'number' ? body.id : -1, str('how')));
+      if (route === 'POST /api/friends/cancel') return reply(this.social.cancel(user, typeof body.id === 'number' ? body.id : -1));
+      if (route === 'POST /api/friends/remove') return reply(this.social.unfriend(user, str('name')));
       if (route === 'POST /api/blocks/add') return reply(this.social.block(user, str('name'), true));
       if (route === 'POST /api/blocks/remove') return reply(this.social.block(user, str('name'), false));
       if (route === 'POST /api/blocks/import') return reply(this.social.importBlocks(user, Array.isArray(body.names) ? body.names : []));
@@ -526,7 +529,7 @@ export class Api {
       ...this.store.keptOf(user.id),
       friends: this.store.friendsOf(user.id).map((f) => ({ name: nameOf(f.user), since: f.since })),
       // (a request sent to an email: the email is not kept, only that one was sent)
-      requestsSent: this.store.requestsFrom(user.id, now).map((r) => ({ to: r.to === null ? 'an email' : nameOf(r.to), created: r.created, expires: r.expires })),
+      requestsSent: this.store.requestsFrom(user.id, now).filter((r) => !r.cancelled).map((r) => ({ to: r.to === null ? 'an email' : nameOf(r.to), created: r.created, expires: r.expires })),
       requestsReceived: this.social.page(user).incoming.map((r) => ({ from: r.name })),
       blocked: this.store.blocksOf(user.id).map((b) => ({ name: nameOf(b.user), since: b.since })),
     };

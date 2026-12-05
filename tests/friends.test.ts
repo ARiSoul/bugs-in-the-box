@@ -43,6 +43,18 @@ function remote(start: Partial<FriendsData> = {}): FriendsRemote & { data: Frien
       r.data = { ...r.data, incoming: r.data.incoming.filter((i) => i.id !== id), friends: how === 'accept' ? [...r.data.friends, { id: 70, name: q.name, presence: { status: 'online' } }] : r.data.friends };
       return ok({});
     },
+    friendCancel: (id: number) => {
+      r.calls.push(`cancel ${id}`);
+      if (!r.data.outgoing.some((o) => o.id === id)) return no('No such request.');
+      r.data = { ...r.data, outgoing: r.data.outgoing.filter((o) => o.id !== id) };
+      return ok({});
+    },
+    friendRemove: (name: string) => {
+      r.calls.push(`remove ${name}`);
+      if (!r.data.friends.some((f) => f.name === name)) return no('No friend with that name.');
+      r.data = { ...r.data, friends: r.data.friends.filter((f) => f.name !== name) };
+      return ok({});
+    },
     block: (name: string, on: boolean) => {
       r.calls.push(`block ${name} ${on}`);
       if (!r.accounts.includes(name)) return no(NO_SUCH_NAME);
@@ -151,6 +163,21 @@ describe("friends, on the game's side", () => {
     r.calls.length = 0;
     await f.block('Eva', true);
     expect([r.calls, social.blocks]).toEqual([[], ['Eva']]);
+  });
+
+  it('takes a request it sent back, and removes a friend: the lists are asked for anew, and each has its line', async () => {
+    const r = remote({ friends: [{ id: 1, name: 'Rui', presence: { status: 'online' } }], incoming: [], outgoing: [{ id: 9, name: 'Eva', byEmail: false }], blocked: [], prefs: { offline: false, invites: 'friends' } });
+    const f = new Friends(r, kept(), new Social(kept()));
+    await f.load();
+    expect(await f.cancel(9)).toBe('Request cancelled.');
+    expect(f.outgoing).toEqual([]);
+    expect(await f.cancel(9)).toBe('No such request.');
+    // (an invite sent to a friend who is then removed: nothing of it stays)
+    f.hear({ t: 'invite.state', friend: 1, state: 'sent' });
+    expect(await f.remove('Rui')).toBe('Rui is not your friend any more.');
+    expect([f.online, f.inviteOf(1)]).toEqual([[], undefined]);
+    expect(await f.remove('Rui')).toBe('No friend with that name.');
+    expect(r.calls.filter((c) => c.startsWith('cancel') || c.startsWith('remove'))).toEqual(['cancel 9', 'cancel 9', 'remove Rui', 'remove Rui']);
   });
 
   it('gives the account the blocks an older client kept, once, and keeps them no more', async () => {

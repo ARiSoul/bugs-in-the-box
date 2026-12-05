@@ -129,6 +129,7 @@ export class Hub {
       },
       mayInvite: () => this.mayInvite(),
       invite: (name) => this.invite(name),
+      sure: (question) => window.confirm(question),
       onPick: hooks.onPick,
     });
     // ---- the top bar

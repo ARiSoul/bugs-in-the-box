@@ -60,6 +60,8 @@ export interface RequestRow {
   readonly created: number;
   readonly expires: number;
   readonly declined: number | null;
+  /** Its sender took it back after it was declined: it stays (the pair may not ask again till it ends), out of the sender's list. */
+  readonly cancelled: boolean;
 }
 
 /** A report as kept (§11.4): who made it, about whom (the account, if the name is one's), where, why; whether an admin dealt with it. */
@@ -240,6 +242,8 @@ export interface Store extends ConfigStore {
   requestsTo(user: number, hash: string | null, now: number): RequestRow[];
   /** A request is answered no, or dropped: it stays, declined, till `expires`. */
   declineRequest(id: number, now: number, expires: number): void;
+  /** A request is out of its sender's list and stays as it is otherwise (asked again, it is back in the list). */
+  hideRequest(id: number, now: number): void;
   deleteRequest(id: number): void;
   /** The accounts an account blocks, the newest first. */
   blocksOf(user: number): { user: number; since: number }[];
@@ -412,6 +416,7 @@ export class SqliteStore implements Store {
       );
     `);
     if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'seen')) this.db.exec('ALTER TABLE users ADD COLUMN seen INTEGER;');
+    if (!(this.db.prepare('PRAGMA table_info(friend_requests)').all() as { name: string }[]).some((c) => c.name === 'cancelled')) this.db.exec('ALTER TABLE friend_requests ADD COLUMN cancelled INTEGER;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bans (
         user INTEGER PRIMARY KEY REFERENCES users(id),
@@ -571,9 +576,9 @@ export class SqliteStore implements Store {
     const had = (to !== null ? this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_user = ?').get(from, to) : this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_email_hash = ?').get(from, hash)) as { id: number; declined: number | null; expires: number } | undefined;
     if (!had) return Number(this.db.prepare('INSERT INTO friend_requests (from_user, to_user, to_email_hash, by_email, created, expires) VALUES (?, ?, ?, ?, ?, ?)').run(from, to, hash, hash !== null ? 1 : 0, now, expires).lastInsertRowid);
     // (one write either way: a declined one keeps its dates, so that it ends when it was to end; one whose time is over starts anew)
-    if (Number(had.expires) <= now) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, declined = NULL WHERE id = ?').run(now, expires, had.id);
-    else if (had.declined === null) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ? WHERE id = ?').run(now, expires, had.id);
-    else this.db.prepare('UPDATE friend_requests SET declined = declined WHERE id = ?').run(had.id);
+    if (Number(had.expires) <= now) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, declined = NULL, cancelled = NULL WHERE id = ?').run(now, expires, had.id);
+    else if (had.declined === null) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, cancelled = NULL WHERE id = ?').run(now, expires, had.id);
+    else this.db.prepare('UPDATE friend_requests SET cancelled = NULL WHERE id = ?').run(had.id);
     return Number(had.id);
   }
 
@@ -592,6 +597,10 @@ export class SqliteStore implements Store {
 
   declineRequest(id: number, now: number, expires: number): void {
     this.db.prepare('UPDATE friend_requests SET declined = ?, expires = ? WHERE id = ? AND declined IS NULL').run(now, expires, id);
+  }
+
+  hideRequest(id: number, now: number): void {
+    this.db.prepare('UPDATE friend_requests SET cancelled = ? WHERE id = ?').run(now, id);
   }
 
   deleteRequest(id: number): void {
@@ -859,8 +868,8 @@ export class SqliteStore implements Store {
   }
 }
 
-const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined';
-const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined) });
+const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined, cancelled';
+const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined), cancelled: r.cancelled !== null && r.cancelled !== undefined });
 const ban = (r: Record<string, unknown>): BanRow => ({ user: Number(r.user), until: r.until === null ? null : Number(r.until), reason: String(r.reason), by: Number(r.by), created: Number(r.created) });
 const COLS = 'id, name, pass, discord, created, email, confirmed, admin';
 interface Row {

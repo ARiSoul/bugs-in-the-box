@@ -269,6 +269,16 @@ export class AccountClient {
     return this.call('POST', '/api/friends/answer', { id, how });
   }
 
+  /** A request this account sent is taken back. */
+  friendCancel(id: number): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/friends/cancel', { id });
+  }
+
+  /** A friend is removed (the other is not told). */
+  friendRemove(name: string): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/friends/remove', { name });
+  }
+
   /** Block an account by its name, or take the block back. */
   block(name: string, on: boolean): Promise<Answer<{ blocked: string[] }>> {
     return this.call('POST', on ? '/api/blocks/add' : '/api/blocks/remove', { name });

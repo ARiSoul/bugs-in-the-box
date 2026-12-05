@@ -72,13 +72,51 @@ export class Social {
     return out;
   }
 
+  /** The requests an account sent that wait, as it sees them: not those it took back. */
+  private sent(user: number, now: number): RequestRow[] {
+    return this.store.requestsFrom(user, now).filter((r) => !r.cancelled);
+  }
+
+  /**
+   * A request is taken back by the one who sent it: its own, by name or by email, and no one else's (another's id is
+   * "No such request", as an id nobody has). It says nothing of its target: one write and one answer whatever became
+   * of the request. One that waits goes (who it was sent to by name finds its list shorter; an email's owner is not
+   * looked up: the email is not kept, and its list is right when next read). One that was declined, or dropped by a
+   * block, stays as it is, out of the sender's list only: the sender is not told it was declined, and may still not
+   * ask that account again till it ends (§11.4).
+   */
+  cancel(me: User, id: number): Reply {
+    const now = this.clock();
+    const r = this.sent(me.id, now).find((q) => q.id === id);
+    if (!r) return no(404, 'No such request.');
+    if (r.declined !== null) this.store.hideRequest(r.id, now);
+    else {
+      this.store.deleteRequest(r.id);
+      if (r.to !== null) this.onChange([r.to], 'request');
+    }
+    this.onChange([me.id], 'request');
+    return yes();
+  }
+
+  /**
+   * A friend is removed, by name. The other side is not told (as with a block): they are no longer friends when it
+   * next reads its list. Nothing else changes: no block, and either may ask the other again.
+   */
+  unfriend(me: User, name: string): Reply {
+    const target = NAME_RULE.test(name) ? this.store.userByName(name) : null;
+    if (!target || this.store.friendship(me.id, target.id) === null) return no(404, 'No friend with that name.');
+    this.store.removeFriend(me.id, target.id);
+    this.onChange([me.id], 'friends');
+    return yes();
+  }
+
   /** A request, to a name or to an email (what holds an `@`): §7.1. */
   request(me: User, raw: string): Reply {
     const now = this.clock();
     if (!me.confirmed) return no(403, 'Friend requests need an account with a confirmed email.');
     const to = raw.trim();
     const key = String(me.id);
-    const waiting = this.store.requestsFrom(me.id, now);
+    const waiting = this.sent(me.id, now);
     if (to.includes('@')) {
       // ---- by email: one sentence, one write, whatever the email is
       const email = to.toLowerCase();
@@ -234,7 +272,7 @@ export class Social {
         return u ? [{ id: r.id, name: u.name, byEmail: r.byEmail }] : [];
       }),
       // (one sent by email says only that: the email is not kept, and whose it is is never said)
-      outgoing: this.store.requestsFrom(me.id, now).map((r) => {
+      outgoing: this.sent(me.id, now).map((r) => {
         const u = r.to === null ? null : this.store.userById(r.to);
         return u ? { id: r.id, name: u.name, byEmail: false } : { id: r.id, byEmail: true };
       }),
