@@ -169,7 +169,7 @@ async function signUp(p: Page, n: number, address: string): Promise<string> {
 }
 
 /** The hub's Friends page, by the top bar's button: 'ok', or what was missing. */
-const toFriends = async (p: Page | null | undefined): Promise<string> => String(await p?.run("(()=>{const b=document.querySelector('#hub .hub-friends');if(!b||b.offsetParent===null)return 'no Friends button';b.click();return document.querySelector('#hub .friends-add input')?'ok':'no Friends page'})()"));
+const toFriends = async (p: Page | null | undefined): Promise<string> => String(await p?.run("(()=>{const b=[...document.querySelectorAll('#hub .hub-item')].find((q)=>q.textContent.includes('Friends'));if(!b||b.offsetParent===null)return 'no Friends entry';b.click();return document.querySelector('#hub .friends-add input')?'ok':'no Friends page'})()"));
 /**
  * Page `a` asks page `b` to be its friend by its name, on its Friends page; `b` accepts on its own; each then sees the
  * other online, on its page and in the count of its Friends button. '': done.
@@ -193,6 +193,11 @@ async function befriend(a: Page, b: Page): Promise<string> {
   for (const [p, other] of [[a, nameB], [b, nameA]] as const) {
     if (!(await until(p, `[...document.querySelectorAll('#hub .friend-row.online b')].some((q)=>q.textContent===${JSON.stringify(other)})&&document.querySelector('#hub .hub-friends').textContent==='Friends · 1'`, 20000))) return `NOT-ONLINE (${other} on the other's page)`;
   }
+  // (the Friends button drops its panel, with the friend in it; pressed again, the panel is closed)
+  await a.run("document.querySelector('#hub .hub-friends').click()");
+  if (!(await until(a, `[...document.querySelectorAll('#hub .friends-panel:not([hidden]) .friend-row b')].some((q)=>q.textContent===${JSON.stringify(nameB)})`, 10000))) return 'NO-PANEL';
+  await a.run("document.querySelector('#hub .hub-friends').click()");
+  if (!(await until(a, "document.querySelector('#hub .friends-panel').hidden", 5000))) return 'PANEL stays open';
   return '';
 }
 /** Page `a`, in its room's lobby, invites its friend `b` with the lobby's own button; `b` presses Join on the notice; `a` sees the invite joined. '': done. */

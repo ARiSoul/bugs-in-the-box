@@ -1,5 +1,6 @@
 import type { AccountClient, GoalsPage as GoalsData, GoalView, Me } from '../../net/account';
 import type { OnlineSession } from '../../net/onlineSession';
+import { FriendsPanel } from './friendsPanel';
 import { friendsLabel, inviteLine, type Friends, type InviteIn } from '../../online/friends';
 import { roomLine } from '../../online/lobbyView';
 import { drainLine, failText } from '../../online/texts';
@@ -67,6 +68,7 @@ export class Hub {
   private readonly friendsPage: FriendsPage;
   private readonly friends: Friends;
   private readonly friendsButton: HTMLButtonElement;
+  private readonly friendsPanel: FriendsPanel;
   /** Over a match (the hub is away): how many invites and requests wait, a count and no more (§3.7). */
   private readonly badge = el('div');
   /** The notices of the invites that stand, by room and inviter; the requests already said. */
@@ -137,8 +139,28 @@ export class Hub {
     this.card.type = 'button';
     this.card.addEventListener('click', () => this.show_(this.signedIn ? 'goals' : 'account', 'rewards'));
     this.light.setAttribute('role', 'status');
-    const friends = button('Friends', 'hub-friends', () => this.go('friends'));
+    // (the Friends button drops its panel, §7.2; a guest has no friends: the button is the way to an account)
+    const join = (code: string): void => {
+      // (in a room: leaving it is asked first, §7.3)
+      const room = this.session.room;
+      if (room && room.state.code !== code && !window.confirm(`Leave room ${room.state.code} and join your friend's room?`)) return;
+      void this.joinRoom(code);
+    };
+    this.friendsPanel = new FriendsPanel(this.friends, { mapName: hooks.mapName, join, mayInvite: () => this.mayInvite(), invite: (name) => this.invite(name), page: () => this.go('friends'), onPick: hooks.onPick });
+    const friends = button('Friends', 'hub-friends', () => {
+      if (!this.signedIn) return this.go('friends');
+      hooks.onPick(false);
+      if (this.friendsPanel.open) this.friendsPanel.close();
+      else this.friendsPanel.show();
+      friends.setAttribute('aria-expanded', String(this.friendsPanel.open));
+    });
+    friends.setAttribute('aria-haspopup', 'dialog');
     this.friendsButton = friends;
+    // (a press anywhere else closes it)
+    window.addEventListener('pointerdown', (e) => {
+      if (!this.friendsPanel.open || !(e.target instanceof Node) || this.friendsPanel.root.contains(e.target) || friends.contains(e.target)) return;
+      this.closePanel();
+    });
     top.append(
       button('‹ Home', 'hub-back', () => hooks.onBack()),
       this.card,
@@ -161,7 +183,7 @@ export class Hub {
     this.askBox.hidden = true;
     this.askBox.setAttribute('role', 'alertdialog');
     this.askBox.setAttribute('aria-label', 'Still there?');
-    this.root.append(top, main, this.toasts, this.askBox, this.block);
+    this.root.append(top, main, this.friendsPanel.root, this.toasts, this.askBox, this.block);
     this.root.hidden = true;
     this.badge.id = 'social-badge';
     this.badge.hidden = true;
@@ -170,6 +192,7 @@ export class Hub {
     window.addEventListener('keydown', (e) => {
       if (!this.open || e.code !== 'Escape' || e.defaultPrevented || !this.block.hidden || document.querySelector('.page:not([hidden])')) return;
       e.preventDefault();
+      if (this.friendsPanel.open) return this.closePanel();
       // (out of the room pane first, then out of the online side)
       if (this.page === 'play' && this.play.back()) return;
       hooks.onBack();
@@ -184,6 +207,11 @@ export class Hub {
   }
 
   // ---- friends: the button, the notices, the invites ----
+
+  private closePanel(): void {
+    this.friendsPanel.close();
+    this.friendsButton.setAttribute('aria-expanded', 'false');
+  }
 
   /** Whether this player may invite into the room it is in: an account, in a lobby whose host lets players invite. */
   private mayInvite(): boolean {
@@ -311,6 +339,7 @@ export class Hub {
     this.play.close();
     this.lobby.close();
     this.friendsPage.close();
+    this.closePanel();
     this.social();
   }
 
@@ -477,6 +506,7 @@ export class Hub {
     if (this.page === 'play' && page !== 'play') this.play.close();
     if (this.page === 'room' && page !== 'room') this.lobby.close();
     if (this.page === 'friends' && page !== 'friends') this.friendsPage.close();
+    this.closePanel();
     this.page = page;
     this.draw();
     if (this.session.link === 'unreachable') {
