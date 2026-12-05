@@ -761,6 +761,41 @@ describe('lobby: ranked', () => {
     expect(tryIt(off, 0, { t: 'kick', member: 1 })).toBe('ok');
   });
 
+  it('a room that turns casual again plays what it played before it turned ranked', () => {
+    const mine = { scenario: 'desk', bugs: 5, turnSeconds: 60, wind: 0, boxes: false, levels: true };
+    const l = join(make({ options: mine }), RUI);
+    const r = ok(reduce(l, 0, { t: 'ranked', on: true }, NOW, { seed: 31, scenario: 'microwave' })).lobby;
+    expect(r.options).toEqual({ scenario: 'microwave', seed: 31, ...DEFAULT_CONFIG.ranked });
+    // (a ranked match played: the server drew another map; the casual choice is still kept)
+    const played = act(act(started(r), SYSTEM, { t: 'over' }, NOW, { seed: 99, scenario: 'car' }), 0, { t: 'back' });
+    expect(played.options.scenario).toBe('car');
+    const back = ok(reduce(played, 0, { t: 'ranked', on: false }, NOW, { seed: 77, scenario: 'fridge' }));
+    expect(back.lobby.options).toEqual({ ...mine, seed: 77 });
+    expect(back.lobby.casual).toBeNull();
+    expect(back.events).toEqual([{ e: 'changed', what: ['ranked', 'bugs', 'turnSeconds', 'wind', 'boxes', 'levels', 'scenario'] }]);
+    expect(back.lobby.slots.every((s) => !s.warm)).toBe(true);
+    // (the host may change it again, and what it then chose is what a second round trip gives back)
+    const other = act(back.lobby, 0, { t: 'options', options: { bugs: 2 } });
+    const again = act(ok(reduce(other, 0, { t: 'ranked', on: true }, NOW, { seed: 5, scenario: 'car' })).lobby, 0, { t: 'ranked', on: false });
+    expect(again.options).toMatchObject({ ...mine, bugs: 2 });
+    // (the same map drawn as the one it had: the map and its seed stay)
+    const same = ok(reduce(l, 0, { t: 'ranked', on: true }, NOW, { seed: 31, scenario: 'desk' })).lobby;
+    const kept = ok(reduce(same, 0, { t: 'ranked', on: false }, NOW, { seed: 8, scenario: 'car' }));
+    expect(kept.lobby.options).toEqual({ ...mine, seed: 31 });
+  });
+
+  it('a room made ranked keeps the drawn map and the preset as its casual start', () => {
+    const l = rankedRoom();
+    expect(l.casual).toBeNull();
+    const off = ok(reduce(l, 0, { t: 'ranked', on: false }, NOW, { seed: 77, scenario: 'fridge' }));
+    expect(off.lobby.options).toEqual(l.options);
+    expect(off.events).toEqual([{ e: 'changed', what: ['ranked'] }]);
+    // (a Quick Match room that was casual, turned ranked by its host, and is then made casual by `casual`)
+    const q = make({ auto: true, options: { scenario: 'desk' } });
+    const ranked = ok(reduce(q, 0, { t: 'ranked', on: true }, NOW, { seed: 3, scenario: 'car' })).lobby;
+    expect(ok(reduce(ranked, 0, { t: 'casual' }, NOW, { seed: 4 })).lobby.options).toMatchObject({ scenario: 'desk', seed: 4, ...DEFAULT_CONFIG.quick });
+  });
+
   it('alone in a ranked Quick Match room: it becomes a casual one in place', () => {
     const l = make({ auto: true, ranked: true });
     const r = ok(reduce(l, 0, { t: 'casual' }, NOW));
