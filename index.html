@@ -391,7 +391,7 @@
       #pause .pause-continue kbd { position: absolute; right: 1.1vh; top: 50%; translate: 0 -50%; padding: 0.15em 0.45em; border: 2px solid rgba(27, 18, 6, 0.6); border-radius: 3px; font: 700 0.72em/1.2 inherit; color: #1b1206; }
       #pause .pause-continue:hover, #pause .pause-continue:focus-visible { background: #ffd08a; transform: scale(1.04); box-shadow: 0 0 3.2vh rgba(255, 181, 71, 0.6); outline: none; }
       #pause .pause-continue:active { transform: scale(0.97); }
-      #pause .pause-box > .pause-row { display: flex; gap: 1.2vh; margin-top: 1.4vh; transform: none; }
+      #pause .pause-box > .pause-row { display: flex; flex-wrap: wrap; gap: 1.2vh; margin-top: 1.4vh; transform: none; } #pause .pause-row button[hidden] { display: none; }
       #pause .pause-row button { position: relative; overflow: hidden; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: 0.45em; height: 5.6vh; padding: 0 0.7em; white-space: nowrap; background: rgba(255, 255, 255, 0.1); box-shadow: inset 0 -0.4vh 0 rgba(0, 0, 0, 0.35); color: var(--ink); font-weight: 700; font-size: 0.95em; transition: background 0.15s, color 0.15s, transform 0.18s cubic-bezier(0.2, 2, 0.4, 1); }
       #pause .pause-row button svg { width: 1.35em; flex: none; fill: none; stroke: currentColor; stroke-width: 4.5; stroke-linecap: square; }
       #pause .pause-row button:hover, #pause .pause-row button:focus-visible { background: rgba(255, 255, 255, 0.18); transform: translateY(-0.3vh); outline: none; }

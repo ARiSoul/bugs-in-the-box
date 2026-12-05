@@ -2927,8 +2927,11 @@ const pauseMenu = new PauseMenu(
       controls.enabled = false;
       if (document.pointerLockElement) document.exitPointerLock();
       sound.hold(true);
+      // (the cinematic camera: where the match stands still under the box, which an online one does not)
+      cineEntry.hidden = online !== null;
     },
     close: () => {
+      cineView.leave();
       if (controlsWere) controls.enabled = true;
       controlsWere = false;
       sound.hold(false);
@@ -2951,6 +2954,128 @@ const pauseMenu = new PauseMenu(
 document.getElementById('hud')?.append(pauseMenu.button);
 
 pauseMenu.addButton('Settings', GEAR, () => settingsPage.open());
+
+/**
+ * The cinematic camera, a player's: from the pause box of a local match, the map's scripted flight over the match as it
+ * stands. It only draws: the match is stopped by the box (which stays open, out of sight), no tick is played, nothing
+ * of the game is read or changed, and the view is put back as it was when the flight is left. (Not in an online match:
+ * that one goes on under the box, and its frames are the game's. The tools' own flight, `?flythrough=1`, is a page of
+ * its own, for reviews and measurements.)
+ */
+const cineView = {
+  on: false,
+  path: null as CameraPath | null,
+  /** The map the path was made for. */
+  of: '',
+  start: 0,
+  frozenAt: null as number | null,
+  quiet: 0,
+  was: { p: new THREE.Vector3(), q: new THREE.Quaternion(), up: new THREE.Vector3(), t: new THREE.Vector3(), fov: 0, hud: true },
+  flown(now: number): number {
+    return this.frozenAt ?? (now - this.start) / 1000;
+  },
+  enter(): void {
+    if (this.on || online !== null || !pauseMenu.open) return;
+    const key = `${scenario.id} ${seed}`;
+    if (!this.path || this.of !== key) {
+      const top = layout.glassY > 0 ? layout.glassY - 2 : terrain.H;
+      this.path = new CameraPath(views.path, views.duration, { sample: (x, y, z) => (y > top ? 99 : terrain.sample(x, y, z)) });
+      this.of = key;
+    }
+    const c = stage.camera;
+    this.was.p.copy(c.position);
+    this.was.q.copy(c.quaternion);
+    this.was.up.copy(c.up);
+    this.was.t.copy(stage.controls.target);
+    this.was.fov = c.fov;
+    this.was.hud = stage.hud.visible;
+    this.on = true;
+    this.frozenAt = null;
+    this.start = performance.now();
+    // (just the map and its bugs: no names over them, no HUD)
+    stage.hud.visible = false;
+    document.body.classList.add('cinematic');
+    cineLeaveButton.textContent = 'back';
+    cinePauseButton.textContent = 'pause';
+    pauseMenu.veil(true);
+    this.wake();
+  },
+  /** Out of the flight: the view as it was, drawn once, under the pause box again. */
+  leave(): void {
+    if (!this.on) return;
+    this.on = false;
+    clearTimeout(this.quiet);
+    document.body.classList.remove('cinematic', 'quiet');
+    const c = stage.camera;
+    c.position.copy(this.was.p);
+    c.quaternion.copy(this.was.q);
+    c.up.copy(this.was.up);
+    c.fov = this.was.fov;
+    c.updateProjectionMatrix();
+    stage.controls.target.copy(this.was.t);
+    stage.hud.visible = this.was.hud;
+    if (pauseMenu.open) {
+      placeLabels();
+      stage.render(renderSeconds(performance.now()), 0);
+      pauseMenu.veil(false);
+    }
+  },
+  /** A frame of the flight: the camera along its path, and the picture. Nothing else. */
+  frame(now: number): void {
+    const dt = Math.min(0.25, Math.max(0, (now - lastFrame) / 1000));
+    lastFrame = now;
+    this.path?.at(this.flown(now), stage.camera, pathTarget);
+    stage.render(renderSeconds(now), renderStep(dt));
+  },
+  jump(t: number): void {
+    const at = ((t % views.duration) + views.duration) % views.duration;
+    if (this.frozenAt !== null) this.frozenAt = at;
+    else this.start = performance.now() - at * 1000;
+  },
+  toggle(): void {
+    const at = this.flown(performance.now());
+    if (this.frozenAt === null) this.frozenAt = at;
+    else {
+      this.frozenAt = null;
+      this.start = performance.now() - at * 1000;
+    }
+    cinePauseButton.textContent = this.frozenAt === null ? 'pause' : 'resume';
+  },
+  /** The bar hides while the mouse rests. */
+  wake(): void {
+    document.body.classList.remove('quiet');
+    clearTimeout(this.quiet);
+    this.quiet = window.setTimeout(() => document.body.classList.add('quiet'), 3000);
+  },
+};
+const cinePauseButton = document.getElementById('cinePause') as HTMLButtonElement;
+const cineLeaveButton = document.getElementById('cineLeave') as HTMLButtonElement;
+const CAMERA_ICON = '<svg viewBox="0 0 48 48" aria-hidden="true"><path d="M6 14h24v20H6z"/><path d="M30 21l12-6v18l-12-6"/></svg>';
+const cineEntry = pauseMenu.addButton('Cinematic camera', CAMERA_ICON, () => cineView.enter());
+cineEntry.title = 'a film-like flight over the map while the match is paused';
+if (!hooks.flythrough) {
+  // (the tools' flight, a page of its own, has these buttons for itself)
+  cinePauseButton.addEventListener('click', () => {
+    if (cineView.on) cineView.toggle();
+    cinePauseButton.blur();
+  });
+  cineLeaveButton.addEventListener('click', () => cineView.leave());
+  window.addEventListener('mousemove', () => {
+    if (cineView.on) cineView.wake();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (!cineView.on || e.repeat) return;
+    const now = performance.now();
+    if (e.code === 'Escape') cineView.leave();
+    else if (e.code === 'Space') cineView.toggle();
+    else if (e.code === 'ArrowLeft') cineView.jump(cineView.flown(now) - 3);
+    else if (e.code === 'ArrowRight') cineView.jump(cineView.flown(now) + 3);
+    else if (e.code === 'KeyR') cineView.jump(0);
+    else return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }, true);
+}
 window.addEventListener('keydown', (e) => {
   if (e.code !== 'Escape' || e.repeat || e.defaultPrevented) return;
   // (the Esc that gives the mouse back from a flight is that, not a pause)
@@ -3456,6 +3581,8 @@ let advancing = false;
 let wasSpecial = false;
 function loop(now: number): void {
   requestAnimationFrame(loop);
+  // (a flight over a paused local match: its frames only draw)
+  if (cineView.on && !paused) return cineView.frame(now);
   // (online, the pause box holds the match only on this side's own turn, and only from its reserve)
   if (paused || (pauseMenu.open && (!online || pauseHolds(now)))) {
     if (!advancing) lastFrame = now;
