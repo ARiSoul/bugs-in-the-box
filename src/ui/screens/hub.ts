@@ -322,6 +322,11 @@ export class Hub {
     return this.open;
   }
 
+  /** The page the hub is on (null: it is not up). */
+  get onPage(): HubPage | null {
+    return this.open ? this.page : null;
+  }
+
   /** The hub comes up, on `page` (with a line for its Play page: why the last join failed). */
   show(page: HubPage = 'play', note = ''): void {
     // (shown again as it stands, the menus making their entrance: what it said stays said)

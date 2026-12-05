@@ -1,3 +1,4 @@
+import { PASSWORD_WAS_RESET } from '../net/admin';
 import { SPECIES } from '../game/species';
 import type { AccountClient, Me } from '../net/account';
 import { BUG_NAME_RULE, PASSWORD_LEAST, TEAM_MOST } from '../net/accounts';
@@ -246,6 +247,12 @@ export class AccountPane {
         this.mode = 'signin';
         this.said = done;
         this.fillAgain(pane);
+      } else if (r.why === PASSWORD_WAS_RESET) {
+        // (an admin reset the password: on to the form that sends the link to the account's own email; the server
+        // never says which email that is)
+        this.mode = 'forgot';
+        this.said = 'Your password was reset by the game’s support, and you were signed out everywhere. Type your account’s email: we send it a link to set a new password.';
+        this.draw(pane);
       } else why.textContent = r.why;
     };
     if (this.mode === 'signin') {

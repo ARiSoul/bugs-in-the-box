@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import type { AdminEntry, AdminPlayer, AdminReport, AdminSetting, AdminStats } from '../src/net/admin';
-import { banDays, banTill, banWhy, decimalsOf, drainMinutes, entryLine, groupName, pageOf, playerLines, playerMay, reasonText, reportLine, reportsShown, reportTarget, settingGroups, settingHelp, span, statRows, sureOf, undoOf, whatLine, when } from '../src/online/admin';
+import { SEARCH_ROWS, undoRefusal, type AdminAccounts, type AdminEntry, type AdminPlayer, type AdminPlayerRow, type AdminReport, type AdminSetting, type AdminStats } from '../src/net/admin';
+import { accountRows, ADMIN_TABS, banDays, banTill, banWhy, dayBars, decimalsOf, drainMinutes, entryLine, groupName, pageOf, playerLines, playerMay, playerRow, searchLine, searchWhy, seenLine, reasonText, reportLine, reportsShown, reportTarget, settingGroups, settingHelp, span, statRows, sureOf, undoOf, whatLine, when } from '../src/online/admin';
 import { CONFIG_DEFS } from '../server/config';
 
 /** The admin page's pure part: what each row says, what may be pressed, which actions ask first. */
@@ -50,21 +50,42 @@ describe('reports', () => {
 });
 
 describe('a player', () => {
-  const p: AdminPlayer = { name: 'Eva', email: 'eva@example.pt', created: T, confirmed: true, admin: false, online: true, ban: null, reports: [] };
+  const p: AdminPlayer = { name: 'Eva', email: 'eva@example.pt', created: T, seen: T, confirmed: true, admin: false, online: true, discord: false, reset: false, ban: null, reports: [] };
 
   it('what an admin reads: since when, confirmed, online, the ban, the reports; nothing else', () => {
     expect(playerLines(p)).toEqual(['Email: eva@example.pt (confirmed)', 'Account since 2026-12-05 09:30 UTC', 'Online now', 'Not banned', 'No reports about them']);
     expect(playerLines({ ...p, email: null })[0]).toBe('No email (an account made with Discord)');
     const q: AdminPlayer = { ...p, confirmed: false, online: false, admin: true, ban: { until: T + DAY, reason: 'spoiling', by: 'Boss', created: T }, reports: [report(), report({ id: 2, handled: true })] };
-    expect(playerLines(q)).toEqual(['Email: eva@example.pt (not confirmed)', 'Account since 2026-12-05 09:30 UTC', 'Not online', 'An admin', 'Banned until 2026-12-06 09:30 UTC: spoiling (by Boss, 2026-12-05 09:30 UTC)', '2 reports about them (1 not handled)']);
+    expect(playerLines(q)).toEqual(['Email: eva@example.pt (not confirmed)', 'Account since 2026-12-05 09:30 UTC', 'Not online (last 2026-12-05 09:30 UTC)', 'An admin', 'Banned until 2026-12-06 09:30 UTC: spoiling (by Boss, 2026-12-05 09:30 UTC)', '2 reports about them (1 not handled)']);
+    expect(playerLines({ ...p, online: false, seen: null })[2]).toBe('Not online (never was)');
+    expect(playerLines({ ...p, reset: true })[3]).toBe('Password reset by an admin: the player has not set a new one yet');
     expect(playerLines({ ...p, ban: { until: null, reason: 'x', by: null, created: T }, reports: [report()] }).slice(3)).toEqual(['Banned for good: x', '1 report about them (1 not handled)']);
   });
 
   it('what may be pressed: not a ban of an admin or of oneself; a lift only of a ban', () => {
-    expect(playerMay(p, 'Boss')).toEqual({ ban: '', lift: 'not banned', rename: '' });
+    expect(playerMay(p, 'Boss')).toEqual({ ban: '', lift: 'not banned', rename: '', reset: '' });
+    // (a password reset: not of an account with no password, of oneself, of an admin, of one reset already)
+    expect(playerMay({ ...p, discord: true }, 'Boss').reset).toBe('an account made with Discord has no password');
+    expect(playerMay({ ...p, name: 'boss', admin: true }, 'Boss').reset).toContain('your own password');
+    expect(playerMay({ ...p, admin: true }, 'Boss').reset).toBe('an admin’s password is not reset by another');
+    expect(playerMay({ ...p, reset: true }, 'Boss').reset).toContain('reset already');
     expect(playerMay({ ...p, admin: true }, 'Boss').ban).toBe('an admin cannot be banned');
     expect(playerMay({ ...p, name: 'BOSS', admin: true }, 'Boss').ban).toBe('you cannot ban yourself');
     expect(playerMay({ ...p, ban: { until: null, reason: 'x', by: null, created: T } }, 'Boss').lift).toBe('');
+  });
+
+  it('a search: what it takes, a row, what it came to', () => {
+    expect([searchWhy(''), searchWhy(' e '), searchWhy('ev'), searchWhy('@e')].map((w) => w === '')).toEqual([false, false, true, true]);
+    expect(searchWhy('e')).toBe('Type 2 characters or more: a part of a name or of an email.');
+    const r: AdminPlayerRow = { name: 'Eva', email: 'eva@example.pt', confirmed: true, banned: false, online: false, seen: T };
+    expect(playerRow(r)).toEqual({ name: 'Eva', rest: 'eva@example.pt · last online 2026-12-05 09:30 UTC' });
+    expect(playerRow({ ...r, confirmed: false, banned: true, online: true }).rest).toBe('eva@example.pt (not confirmed) · banned · online now');
+    expect(playerRow({ ...r, email: null, seen: null }).rest).toBe('no email (Discord) · never online');
+    expect(seenLine({ online: true, seen: null })).toBe('online now');
+    expect(searchLine({ rows: [], more: false })).toBe('No player’s name or email holds that.');
+    expect(searchLine({ rows: [r], more: false })).toBe('1 player matches.');
+    expect(searchLine({ rows: [r, r], more: false })).toBe('2 players match.');
+    expect(searchLine({ rows: [r, r], more: true })).toBe(`More than ${SEARCH_ROWS} players match: the first ${SEARCH_ROWS} are shown. Narrow the search.`);
   });
 
   it('a ban\'s form: a reason, days or nothing for good', () => {
@@ -123,6 +144,9 @@ describe('the history tab', () => {
     expect(whatLine({ kind: 'lookup', name: 'Eva', by: 'name' })).toBe('Looked Eva up, and saw its email');
     expect(whatLine({ kind: 'lookup', name: 'Eva', by: 'email' })).toBe('Found Eva by its email');
     expect(whatLine({ kind: 'lookup', name: '', by: 'email' })).toBe('Looked for an email that is no account’s');
+    expect(whatLine({ kind: 'search', searches: 1, rows: 1 })).toBe('Searched the players once: 1 row shown, emails with them');
+    expect(whatLine({ kind: 'search', searches: 4, rows: 31 })).toBe('Searched the players 4 times: 31 rows shown, emails with them');
+    expect(whatLine({ kind: 'reset', name: 'Eva' })).toBe('Reset the password of Eva');
     expect(entryLine(entry({ kind: 'drain', until: null }, 9))).toEqual({ head: '2026-12-05 09:30 UTC · Boss', text: 'Called the restart off', undone: 'undone (entry 9)' });
   });
 
@@ -136,6 +160,10 @@ describe('the history tab', () => {
     expect([lift.may, lift.why]).toEqual([false, expect.stringContaining('a new ban, which an admin gives on purpose')]);
     expect(undoOf(entry({ kind: 'drain', until: null })).may).toBe(false);
     expect(undoOf(entry({ kind: 'lookup', name: 'Eva', by: 'email' }))).toEqual({ may: false, why: 'a look-up is not undone' });
+    expect(undoOf(entry({ kind: 'search', searches: 2, rows: 9 }))).toEqual({ may: false, why: 'a search is not undone' });
+    const reset = undoOf(entry({ kind: 'reset', name: 'Eva' }));
+    expect([reset.may, reset.why]).toEqual([false, 'a password reset is not undone: the old password does not come back, the player sets a new one by their own email']);
+    expect(undoRefusal({ what: { kind: 'reset', name: 'Eva' }, undone: null })).toBe(reset.why);
     expect(undoOf(entry({ kind: 'undo', of: 1, what: { kind: 'drain', until: T } })).may).toBe(false);
     // (one undone already: no button, and its row says by which entry, not why)
     expect(undoOf(entry({ kind: 'rename', from: 'a', to: 'b' }, 7))).toEqual({ may: false, why: '' });
@@ -147,5 +175,49 @@ describe('the history tab', () => {
     expect(pageOf(0, 120, 50)).toEqual({ page: 1, pages: 3, newer: null, older: 50 });
     expect(pageOf(50, 120, 50)).toEqual({ page: 2, pages: 3, newer: 0, older: 100 });
     expect(pageOf(100, 120, 50)).toEqual({ page: 3, pages: 3, newer: 50, older: null });
+  });
+});
+
+describe('the accounts in numbers', () => {
+  const a: AdminAccounts = { at: T, total: 200, confirmed: 150, email: 180, discord: 20, online: 7, banned: 2, never: 10, active: { d1: 20, d7: 60, d30: 100 }, inactive: { d30: 100, d90: 40, d365: 5 }, days: [{ day: Date.UTC(2026, 11, 3), n: 0 }, { day: Date.UTC(2026, 11, 4), n: 6 }, { day: Date.UTC(2026, 11, 5), n: 3 }] };
+
+  it('the tab is there, after Players', () => {
+    expect(ADMIN_TABS.map(([id]) => id)).toEqual(['reports', 'players', 'accounts', 'server', 'settings', 'history']);
+  });
+
+  it('a row each, with its share of all the accounts', () => {
+    expect(accountRows(a)).toEqual([
+      ['Accounts', '200'],
+      ['Email confirmed', '150 (75%)'],
+      ['Email not confirmed', '50 (25%)'],
+      ['Sign in with a password', '180 (90%)'],
+      ['Sign in with Discord', '20 (10%)'],
+      ['Online now', '7'],
+      ['Banned now', '2'],
+      ['Active in the last day', '20 (10%)'],
+      ['Active in the last 7 days', '60 (30%)'],
+      ['Active in the last 30 days', '100 (50%)'],
+      ['Not active for more than 30 days', '100 (50%)'],
+      ['Not active for more than 90 days', '40 (20%)'],
+      ['Not active for more than a year', '5 (3%)'],
+      ['Never online', '10 (5%)'],
+    ]);
+    // (no account at all: no share of nothing)
+    expect(accountRows({ ...a, total: 0, confirmed: 0 })[1]).toEqual(['Email confirmed', '0']);
+  });
+
+  it('the new accounts of each day as bars, the longest the whole width', () => {
+    expect(dayBars(a.days)).toEqual([{ day: '2026-12-03', n: 0, share: 0 }, { day: '2026-12-04', n: 6, share: 1 }, { day: '2026-12-05', n: 3, share: 0.5 }]);
+    expect(dayBars([{ day: T, n: 0 }])[0].share).toBe(0);
+  });
+
+  it('a password reset asks first, and says what it does; an email not confirmed is said', () => {
+    const q = sureOf({ t: 'reset', name: 'Eva', confirmed: true });
+    expect(q).toContain('Reset the password of Eva?');
+    expect(q).toContain('signed out everywhere');
+    expect(q).toContain('their own email');
+    expect(q).toContain('not undone');
+    expect(q).not.toContain('not confirmed');
+    expect(sureOf({ t: 'reset', name: 'Eva', confirmed: false })).toContain('Their email is not confirmed: if it is not theirs, they cannot come back.');
   });
 });

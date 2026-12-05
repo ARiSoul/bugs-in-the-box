@@ -1,6 +1,6 @@
 import type { AccountClient, Answer } from '../../net/account';
-import { HISTORY_PAGE, isEmailQuery, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminSetting, type AdminStats } from '../../net/admin';
-import { ADMIN_TABS, banDays, banTill, banWhy, drainMinutes, entryLine, groupOf, pageOf, playerLines, playerMay, reasonText, reportLine, reportsShown, reportTarget, settingGroups, settingHelp, statRows, sureOf, undoOf, when, type AdminAct, type AdminTab, type ReportFilter } from '../../online/admin';
+import { HISTORY_PAGE, type AdminAccounts, type AdminHistory, type AdminPlayer, type AdminPlayers, type AdminReport, type AdminReports, type AdminSetting, type AdminStats } from '../../net/admin';
+import { accountRows, ADMIN_TABS, banDays, banTill, banWhy, drainMinutes, entryLine, groupOf, dayBars, pageOf, playerLines, playerMay, playerRow, searchLine, searchWhy, reasonText, reportLine, reportsShown, reportTarget, settingGroups, settingHelp, statRows, sureOf, undoOf, when, type AdminAct, type AdminTab, type ReportFilter } from '../../online/admin';
 import { settingRow } from '../tuning';
 import { button, el } from './dom';
 
@@ -15,7 +15,7 @@ const STATS_EVERY = 5000;
 
 /**
  * The hub's Admin page, there only for an account the server says is an admin (the server refuses everyone else
- * whatever the page shows): Reports, Players, Server, Settings and History, over the admin's calls. It draws what the
+ * whatever the page shows): Reports, Players, Accounts, Server, Settings and History, over the admin's calls. It draws what the
  * server answers and what `online/admin.ts` words; what is not taken back by a press asks first, in the page.
  */
 export class AdminPage {
@@ -31,6 +31,9 @@ export class AdminPage {
   private reports: AdminReports | null = null;
   private filter: ReportFilter = 'open';
   private player: AdminPlayer | null = null;
+  /** What the last search found (null: none made). */
+  private found: AdminPlayers | null = null;
+  private accounts: AdminAccounts | null = null;
   private stats: AdminStats | null = null;
   private settings: AdminSetting[] | null = null;
   private search = '';
@@ -79,6 +82,8 @@ export class AdminPage {
   }
 
   private show(tab: AdminTab): void {
+    // (what one tab said is not another's to say)
+    if (tab !== this.tab) this.say('');
     this.tab = tab;
     this.unask();
     for (const b of this.tabs.children) {
@@ -110,7 +115,10 @@ export class AdminPage {
       const r = await this.client.adminReports();
       if (this.took(r)) this.reports = r.value;
     } else if (tab === 'players') {
-      if (this.player) await this.find(this.player.name, false);
+      if (this.player) await this.card(this.player.name, false);
+    } else if (tab === 'accounts') {
+      const r = await this.client.adminAccounts();
+      if (this.took(r)) this.accounts = r.value;
     } else if (tab === 'server') {
       const r = await this.client.adminStats();
       if (this.took(r)) this.stats = r.value;
@@ -185,7 +193,7 @@ export class AdminPage {
     // (what is being typed is not drawn over: the Server tab's numbers come each few seconds)
     const at = document.activeElement as HTMLInputElement | null;
     const typing = at && at.tagName === 'INPUT' && this.body.contains(at) ? { name: at.name, start: at.selectionStart, end: at.selectionEnd } : null;
-    const parts = this.tab === 'reports' ? this.drawReports() : this.tab === 'players' ? this.drawPlayers() : this.tab === 'server' ? this.drawServer() : this.tab === 'settings' ? this.drawSettings() : this.drawHistory();
+    const parts = this.tab === 'reports' ? this.drawReports() : this.tab === 'players' ? this.drawPlayers() : this.tab === 'accounts' ? this.drawAccounts() : this.tab === 'server' ? this.drawServer() : this.tab === 'settings' ? this.drawSettings() : this.drawHistory();
     this.body.className = `admin-body admin-${this.tab}`;
     this.body.replaceChildren(...parts);
     if (typing?.name) {
@@ -257,45 +265,75 @@ export class AdminPage {
 
   // ---- Players
 
-  /** To a player's page (from a report's row), the field to type in next focused. */
+  /** To a player's card (from a report's row), the field to type in next focused. */
   private toPlayer(name: string, focus: 'reason' | 'to' | ''): void {
     this.typed.find = name;
     this.tab = 'players';
     this.player = null;
+    this.found = null;
     this.show('players');
-    void this.find(name, true).then(() => {
+    void this.card(name, true).then(() => {
       if (focus) this.body.querySelector<HTMLInputElement>(`input[name="${focus}"]`)?.focus();
     });
   }
 
-  private async find(name: string, tell: boolean): Promise<void> {
+  /** A player's card, by its whole name. */
+  private async card(name: string, tell: boolean): Promise<void> {
     const r = await this.client.adminPlayer(name);
     if (r.ok) this.player = r.value;
     else if (tell) {
       this.player = null;
-      this.say(r.why === 'no such player' ? (isEmailQuery(name) ? 'No account has that email.' : `No player is named "${name}".`) : `Not done: ${r.why}.`);
+      this.say(r.why === 'no such player' ? `No player is named "${name}".` : `Not done: ${r.why}.`);
     }
     if (tell && this.up && this.tab === 'players') this.draw();
+  }
+
+  /** The players whose name or email holds what is typed; one alone: its card at once. */
+  private async find(text: string): Promise<void> {
+    const r = await this.client.adminPlayers(text);
+    this.player = null;
+    this.found = null;
+    if (this.took(r)) {
+      this.found = r.value;
+      this.say(searchLine(r.value));
+      if (r.value.rows.length === 1) await this.card(r.value.rows[0].name, false);
+    }
+    if (this.up && this.tab === 'players') this.draw();
   }
 
   private drawPlayers(): HTMLElement[] {
     const form = el('form', 'friends-add');
     const label = el('label');
-    const input = this.field('find', 'The player’s name, or email, whole', 'find', 254);
-    label.append(el('span', '', 'Find a player'), input);
+    const input = this.field('find', 'A part of a name, or of an email', 'find', 254);
+    label.append(el('span', '', 'Find players'), input);
     const go = el('button', 'hub-go', 'Find');
     go.type = 'submit';
     form.append(label, go);
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const name = input.value.trim();
-      if (name === '') return;
+      const why = searchWhy(input.value);
+      if (why) return this.say(why);
       this.say('');
-      void this.find(name, true);
+      void this.find(input.value.trim());
     });
     const p = this.player;
-    const about = el('p', 'settings-note', 'An email is shown for support and security only. Each time one is shown or searched for is written in the History.');
-    if (!p) return [form, about];
+    const about = el('p', 'settings-note', 'Emails are shown for support and security only. Each search that shows them, and each card opened, is written in the History.');
+    const head: HTMLElement[] = [form, about];
+    // (the rows of the search: one is opened by its button)
+    const rows = this.found?.rows ?? [];
+    if (rows.length > 1 || (rows.length === 1 && !p)) {
+      const list = el('div', 'admin-found');
+      for (const r of rows) {
+        const line = playerRow(r);
+        const row = el('div', `admin-row found${p && p.name === r.name ? ' open' : ''}`);
+        const text = el('div', 'admin-text');
+        text.append(el('b', '', line.name), el('span', '', line.rest));
+        row.append(text, this.small('Open', `Open ${r.name}`, () => void this.card(r.name, true)));
+        list.append(row);
+      }
+      head.push(list);
+    }
+    if (!p) return head;
     const may = playerMay(p, this.hooks.me());
     const card = el('div', 'admin-player');
     card.append(el('h4', '', p.name), ...playerLines(p).map((line) => el('p', '', line)));
@@ -341,17 +379,55 @@ export class AdminPage {
             this.say(`${p.name} is ${r.value.name} now.`);
             this.typed.to = '';
             this.typed.find = r.value.name;
-            await this.find(r.value.name, false);
+            await this.card(r.value.name, false);
           }
           this.draw();
         });
       });
     });
     card.append(rename);
+    // ---- the password reset (the player sets the new one, by their own email: no link is the admin's to see)
+    const reset = this.small(
+      'Reset password',
+      `Reset the password of ${p.name}`,
+      () => this.sure({ t: 'reset', name: p.name, confirmed: p.confirmed }, 'Reset the password', () => void this.act(this.client.adminResetPassword(p.name), () => `The password of ${p.name} is reset: they are signed out, and set a new one by their email when they next sign in.`)),
+      may.reset,
+    );
+    card.append(reset);
+    if (may.reset) card.append(el('small', '', `No password reset: ${may.reset}.`));
     // ---- the reports about them
-    const out: HTMLElement[] = [form, about, card];
+    const out: HTMLElement[] = [...head, card];
     if (p.reports.length > 0) out.push(el('i', 'friends-title', `Reports about ${p.name}`), ...p.reports.map((r) => this.reportRow(r)));
     return out;
+  }
+
+  // ---- Accounts
+
+  private drawAccounts(): HTMLElement[] {
+    const a = this.accounts;
+    if (!a) return this.waiting();
+    const list = el('dl', 'admin-stats');
+    for (const [name, value] of accountRows(a)) list.append(el('dt', '', name), el('dd', '', value));
+    const days = el('div', 'admin-days');
+    days.setAttribute('role', 'table');
+    days.setAttribute('aria-label', 'New accounts by day');
+    for (const d of dayBars(a.days)) {
+      const row = el('div', 'admin-day');
+      row.setAttribute('role', 'row');
+      const bar = el('i');
+      bar.style.width = `${Math.round(d.share * 100)}%`;
+      const track = el('span', 'admin-bar');
+      track.append(bar);
+      row.append(el('span', '', d.day), track, el('b', '', String(d.n)));
+      days.append(row);
+    }
+    return [
+      el('p', 'settings-note', `Counted at ${when(a.at)}. An account is active on the day it was last online (one that never was: the day it was made). Deleted accounts are not counted.`),
+      list,
+      this.small('Refresh', 'Count the accounts again', () => void this.load()),
+      el('i', 'friends-title', `New accounts by day (UTC), the last ${a.days.length} days`),
+      days,
+    ];
   }
 
   // ---- Server
