@@ -2,7 +2,7 @@ import { BOONS, levelAt, levelOf, passivesOf, worth, type Growth } from '../src/
 import { Config } from './config';
 import { Goals, type GoalView } from './goals';
 import { idle, pairs, rate, type Rating } from './glicko';
-import type { Kept, PlayerRecord, Store, User } from './store';
+import { DELETED_NAME, type Kept, type PlayerRecord, type Store, type User } from './store';
 
 const DAY = 24 * 3600 * 1000;
 /** Where an account's experience of a day against the computer is kept (beside its goals' progress, by this key). */
@@ -163,7 +163,9 @@ export class Results {
   }
 
   /** A match ended: kept, and rated if it was ranked. Its id, each seat's ratings before and after, whether each was rated, the experience each account got, and its goals that moved. */
-  finish(e: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][]; rated: Rated[] } {
+  finish(ended: Ended): { id: number; players: PlayerRecord[]; xp: number[]; goals: GoalView[][]; rated: Rated[] } {
+    // (an account deleted while its match went on: nobody's seat now, under the name a deleted account's rows carry)
+    const e: Ended = { ...ended, seats: ended.seats.map((s) => (s.user && !this.store.userById(s.user.id) ? { ...s, user: null, name: DELETED_NAME } : s)) };
     // (experience, as the game counts it, for every account that played to the end)
     // (against the computer alone: scaled by its skill, and no more than the day's cap of it, O7)
     const xp = e.seats.map((s, i) => {

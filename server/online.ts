@@ -1,4 +1,5 @@
 import { randomBytes, randomInt } from 'node:crypto';
+import { monitorEventLoopDelay } from 'node:perf_hooks';
 import { BOONS, levelOf } from '../src/game/progress';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
@@ -8,9 +9,11 @@ import { CODE_CHARS } from '../src/net/protocol';
 import { MAX_TO_SERVER, N_MOST, PROTOCOL2, readToServer2, TURN_SECONDS, WINDS, type ByeCode, type GuestId, type Look, type RoomRow, type ToServer2, type ToServer2Of, type You } from '../src/net/protocol2';
 import { SOCIAL, type InviteState, type Presence } from '../src/net/social';
 import { SCENARIOS } from '../src/terrain/scenarios';
+import { banLine } from './api';
 import { Config } from './config';
 import { playerLevel } from './goals';
-import { Bucket, LIMITS, Window } from './limits';
+import { Bucket, DRAIN_LAST_MS, LIMITS, Window } from './limits';
+import { bugNameOk, NAME_REFUSED, playerNameWhy } from './names';
 import { LobbyRoom, type Entered, type RoomConn, type RoomHost, type Who, type Wire } from './lobbyRoom';
 import type { HeldMatch, Results } from './results';
 import { Social } from './social';
@@ -38,6 +41,8 @@ interface Conn extends RoomConn {
   watching: boolean;
   roomsKey: string;
   roomsAt: number;
+  /** The session it said who it is with (null: a guest): when that session ends, it is that account no longer. */
+  session: string | null;
   /** An account's: the friends it is shown as there (for the order of its list of rooms), and what it was last told of each friend (by the friendship's id). */
   friendUsers: Set<number>;
   presenceSent: Map<number, { key: string; at: number }>;
@@ -103,8 +108,11 @@ export class Online implements RoomHost {
   private readonly lobbyConfig: LobbyConfig;
   private readonly taken: (code: string) => boolean;
   private nextConn = 1;
-  private readonly madeMinute = new Window(LIMITS.createMinute, MINUTE);
-  private readonly madeHour = new Window(LIMITS.createHour, 60 * MINUTE);
+  /** Rooms made by each address and by each identity, in the last minute and the last hour (how many may be: the server's settings). */
+  /** Whether a room made its match in the pulse that runs (see `RoomHost.mayStart`). */
+  private startedThisPulse = false;
+  private readonly madeMinute = new Window(Number.MAX_SAFE_INTEGER, MINUTE);
+  private readonly madeHour = new Window(Number.MAX_SAFE_INTEGER, 60 * MINUTE);
   private readonly joinFails = new Window(LIMITS.joinFails, MINUTE);
   private sweptAt = 0;
   /** The list of rooms as made for those that watch it, in one turn of the clock (null: to be made). */
@@ -117,6 +125,14 @@ export class Online implements RoomHost {
   /** Accounts whose connection was lost a moment ago: when, and how they stood (a reload is not "offline": §7.2). */
   private readonly goneAt = new Map<number, { at: number; was: Presence }>();
   private presenceAt = Number.NEGATIVE_INFINITY;
+  /** Draining (D45): when the server restarts (ms; null: it does not), and whether that time has come (nobody is let in till it starts again). */
+  private drainAt: number | null = null;
+  private drained = false;
+  /** What the server measures of itself: how long the loop stalled, how long each match took to make (ms), since when. */
+  private loop: ReturnType<typeof monitorEventLoopDelay> | null = null;
+  private starts: number[] = [];
+  private measuredAt = 0;
+  private cpuAt = process.cpuUsage();
 
   constructor(
     readonly store: Store,
@@ -160,8 +176,13 @@ export class Online implements RoomHost {
     return n;
   }
 
-  /** A connection opened. False: it is one too many (it was told so, and closed). */
+  /** A connection opened. False: it is one too many (it was told so, and closed), or the server is about to start again. */
   open(wire: Wire, now = this.clock()): boolean {
+    if (this.drained) {
+      wire.send({ t: 'bye', code: 'restart', message: 'the server is restarting' });
+      wire.close();
+      return false;
+    }
     let same = 0;
     for (const c of this.conns.values()) if (c.wire.address === wire.address) same++;
     if (this.conns.size >= this.config.get('connections') || same >= this.config.get('perAddress')) {
@@ -169,7 +190,7 @@ export class Online implements RoomHost {
       wire.close();
       return false;
     }
-    this.conns.set(wire, { id: this.nextConn++, wire, who: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, friendUsers: new Set(), presenceSent: new Map(), bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
+    this.conns.set(wire, { id: this.nextConn++, wire, who: null, session: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, friendUsers: new Set(), presenceSent: new Map(), bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
     return true;
   }
 
@@ -255,12 +276,14 @@ export class Online implements RoomHost {
       ended = true;
     }
     const g = m.guest as GuestId;
-    if (this.store.userByName(g.name)) return { code: 'name-taken', message: 'that name belongs to an account' };
+    // (a guest's name passes the check every name does, and reads as no account's: D8, D48)
+    if (playerNameWhy(g.name)) return { code: 'name-refused', message: NAME_REFUSED };
+    if (this.store.userByName(g.name) || this.store.userByKey(g.name)) return { code: 'name-taken', message: 'that name belongs to an account' };
     return { identity: { key: guestKey(g.key), name: g.name, guest: true, confirmed: false }, user: null, ended };
   }
 
   private welcome(c: Conn, now: number, room?: Entered): void {
-    c.wire.send({ t: 'welcome', you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs, sameOpponentDaily: this.config.get('sameOpponentDaily'), rankedWaitMs: this.config.get('rankedWait') * 1000, ...this.quickLimits() }, ...(room ? { room } : {}) });
+    c.wire.send({ t: 'welcome', ...(this.drainAt === null ? {} : { draining: this.drainAt }), you: this.youOf(c.who as Who), time: now, limits: { message: MAX_TO_SERVER, perSecond: LIMITS.perSecond, lobbyPerSecond: LIMITS.lobbyPerSecond, pingMs: LIMITS.pingMs, silentMs: LIMITS.silentMs, countdownMs: this.lobbyConfig.countdownMs, sameOpponentDaily: this.config.get('sameOpponentDaily'), rankedWaitMs: this.config.get('rankedWait') * 1000, ...this.quickLimits() }, ...(room ? { room } : {}) });
   }
 
   /** The rules a Quick Match room is made with, as numbers a client is told (so that its lobby can say what is not standard: §6.2). */
@@ -351,8 +374,12 @@ export class Online implements RoomHost {
       c.since = now;
       return this.no(c, m.n ?? 0, who.code, who.message);
     }
+    // (an account that may not play online: told so, with till when and why)
+    const ban = who.user ? this.store.banOf(who.user.id, now) : null;
+    if (ban) return this.bye(c, 'banned', banLine(ban), now);
     if (who.ended) c.wire.send({ t: 'notice', code: 'session', message: 'that session has ended: going on as a guest' });
     this.become(c, who, now);
+    c.session = who.user ? (m.session ?? null) : null;
     // (a room it is a member of: by who it is, or by the token it kept, D61)
     let room = this.roomOf.get(who.identity.key);
     if (!room && m.resume) {
@@ -373,6 +400,7 @@ export class Online implements RoomHost {
   private identify(c: Conn, m: ToServer2Of<'identify'>, now: number): void {
     const who = this.whoIs(m, now);
     if ('code' in who) return this.no(c, m.n, who.code, who.message);
+    if (who.user && this.store.banOf(who.user.id, now)) return this.no(c, m.n, 'banned', 'this account cannot play online');
     const key = who.identity.key;
     const theirs = this.roomOf.get(key);
     if (c.room) {
@@ -383,11 +411,146 @@ export class Online implements RoomHost {
     }
     const was = c.who;
     this.become(c, who, now);
+    c.session = who.user ? (m.session ?? null) : null;
     this.claim(c, was, now);
     const entered = !c.room && theirs && theirs.join(c, now) === null ? theirs : undefined;
     this.ok(c, m.n);
     this.welcome(c, now, entered?.entry(c));
     entered?.catchUp(c);
+  }
+
+  // ---- what the accounts' API tells of (`Live`): sessions that end, bans, names, deleted accounts, draining ----
+
+  /**
+   * A session of an account ended (`token`; null: all of them): its live connection, if it said who it is with that
+   * session, is that account no longer. It is closed as a lost connection is: the client comes back by itself, its
+   * session no longer holds, and it is told so there (D61: the seat is kept, as a guest's). In a match it is left as
+   * it is: the seat is the account's to the end, and the pane comes at the results (D61).
+   */
+  sessionEnded(user: number, token: string | null, now = this.clock()): void {
+    const c = this.byKey.get(accountKey(user));
+    if (!c || (token !== null && c.session !== token) || c.room?.state === 'match') return;
+    this.drop(c, now);
+    c.wire.close();
+  }
+
+  /** An account may not play online from now: its live connection is told so (till when, why) and closed. */
+  banned(user: number, message: string, now = this.clock()): void {
+    const c = this.byKey.get(accountKey(user));
+    if (c) this.bye(c, 'banned', message, now);
+    this.log(`[ban] account ${user}`);
+  }
+
+  /** An account has another name: its live connection is that name from now, in its room too (the others see it change). */
+  renamed(user: number, now = this.clock()): void {
+    const c = this.byKey.get(accountKey(user));
+    const u = this.store.userById(user);
+    this.log(`[rename] account ${user}`);
+    if (!c || !u) return;
+    c.who = this.whoOf(u);
+    if (c.room) c.room.identify(c.member, c.who, now);
+    c.wire.send({ t: 'notice', code: 'renamed', message: `your name is now ${u.name}` });
+    this.welcome(c, now);
+  }
+
+  /** An account is being deleted: out of its room (a match it is in is left), its connection closed. */
+  deleted(user: number, now = this.clock()): void {
+    const key = accountKey(user);
+    const c = this.byKey.get(key);
+    if (c) {
+      if (c.room) c.room.act(c, { t: 'leave' }, now);
+      this.drop(c, now);
+      c.wire.close();
+    }
+    this.goneAt.delete(user);
+    this.leaves.delete(user);
+    this.invites = this.invites.filter((q) => q.from !== user && q.to !== user);
+    this.log(`[delete] account ${user}`);
+  }
+
+  /**
+   * Draining (D45): the server restarts at `until` (null: not after all). Every connection is told (a bar on every
+   * hub), and whoever connects later is told in its `welcome`. In the last minutes no room is made and no match
+   * starts; at the end every connection is told `restart` and none is let in till the server has started again.
+   */
+  drain(until: number | null, now = this.clock()): void {
+    this.drainAt = until;
+    this.drained = false;
+    this.log(until === null ? '[drain] not after all' : `[drain] the server restarts in ${Math.max(0, Math.round((until - now) / 60_000))} min`);
+    for (const c of this.conns.values()) if (c.who) c.wire.send({ t: 'notice', code: 'draining', message: until === null ? 'the server does not restart after all' : 'the server restarts soon', ...(until === null ? {} : { until }) });
+    if (until !== null && now >= until) this.drainEnd(now);
+  }
+
+  draining(): number | null {
+    return this.drainAt;
+  }
+
+  /** Whether the server restarts too soon for a new room or a new match (the last minutes of draining). */
+  private closing(now: number): boolean {
+    return this.drainAt !== null && this.drainAt - now <= DRAIN_LAST_MS;
+  }
+
+  private drainEnd(now: number): void {
+    if (this.drained) return;
+    this.drained = true;
+    this.log(`[drain] done: ${this.conns.size} connections told, ${this.matches} matches lost; restart the server now`);
+    for (const c of [...this.conns.values()]) this.bye(c, 'restart', 'the server is restarting', now);
+  }
+
+  /** A match was made in `ms` (the map generated, on the loop): kept for `stats`. */
+  mayStart(): boolean {
+    if (this.startedThisPulse) return false;
+    this.startedThisPulse = true;
+    return true;
+  }
+
+  made(ms: number): void {
+    this.starts.push(ms);
+    if (this.starts.length > 5000) this.starts.splice(0, this.starts.length - 5000);
+  }
+
+  /**
+   * What the server measures of itself (§11.6): who is there, how long the event loop stalled (how late a 10 ms timer
+   * ran: its percentiles, ms), how long matches took to make, memory, the processor's time it took (percent of one
+   * core). `reset`: and it measures anew from now.
+   */
+  stats(reset = false, now = this.clock()): Record<string, unknown> {
+    if (!this.loop) {
+      this.loop = monitorEventLoopDelay({ resolution: 10 });
+      this.loop.enable();
+      this.measuredAt = now;
+      this.cpuAt = process.cpuUsage();
+    }
+    // (the processor's time this process took since it began to measure, as a share of one core)
+    const cpu = process.cpuUsage(this.cpuAt);
+    const wall = Math.max(1, now - this.measuredAt);
+    const ms = (ns: number): number => Math.max(0, Math.round((ns / 1e6 - 10) * 10) / 10);
+    const sorted = [...this.starts].sort((a, b) => a - b);
+    const at = (p: number): number => (sorted.length === 0 ? 0 : sorted[Math.min(sorted.length - 1, Math.floor(p * sorted.length))]);
+    const mem = process.memoryUsage();
+    const mb = (b: number): number => Math.round(b / 1024 / 1024);
+    let online = 0;
+    for (const c of this.conns.values()) if (c.who) online++;
+    const out = {
+      seconds: Math.round((now - this.measuredAt) / 1000),
+      uptime: Math.round(process.uptime()),
+      connections: this.conns.size,
+      online,
+      rooms: this.rooms.size,
+      matches: this.matches,
+      draining: this.drainAt,
+      loop: { p50: ms(this.loop.percentile(50)), p95: ms(this.loop.percentile(95)), p99: ms(this.loop.percentile(99)), max: ms(this.loop.max), samples: this.loop.count },
+      starts: { n: sorted.length, p50: at(0.5), p95: at(0.95), max: sorted.length > 0 ? sorted[sorted.length - 1] : 0 },
+      memory: { rss: mb(mem.rss), heap: mb(mem.heapUsed), buffers: mb(mem.arrayBuffers) },
+      cpu: Math.round(((cpu.user + cpu.system) / 1000 / wall) * 1000) / 10,
+    };
+    if (reset) {
+      this.cpuAt = process.cpuUsage();
+      this.loop.reset();
+      this.starts = [];
+      this.measuredAt = now;
+    }
+    return out;
   }
 
   // ---- what a room needs of the server (RoomHost) ----
@@ -478,6 +641,13 @@ export class Online implements RoomHost {
     }
   }
 
+  /** Whether an address or an identity (`keys`) made as many rooms as it may, this minute or this hour (§11.4). */
+  private madeTooMany(keys: readonly string[], now: number): boolean {
+    const minute = this.config.get('createMinute');
+    const hour = this.config.get('createHour');
+    return keys.some((k) => this.madeMinute.count(k, now) >= minute || this.madeHour.count(k, now) >= hour);
+  }
+
   private create(c: Conn, m: ToServer2Of<'room.create'>, now: number): void {
     const who = c.who as Who;
     if (c.room) return this.no(c, m.n, 'in-room', 'already in a room');
@@ -485,7 +655,8 @@ export class Online implements RoomHost {
     const stop = m.ranked && who.user ? this.stopped(who.user.id, now) : null;
     if (stop) return this.no(c, m.n, stop.code, stop.message);
     const keys = [`addr:${c.wire.address}`, who.identity.key];
-    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.closing(now)) return this.no(c, m.n, 'restart', 'the server restarts soon: no new room now');
+    if (this.madeTooMany(keys, now)) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
     // (a ranked room: the preset and the map are the server's, D34 and D35)
     const r = createLobby({ code: this.newCode(), options: m.options, visibility: m.visibility, ranked: m.ranked, ...(m.solo === undefined ? {} : { solo: m.solo }) }, who.identity, now, { seed: this.seed(), ...(m.ranked ? { scenario: this.scenario() } : {}) }, this.lobbyNow());
@@ -531,7 +702,8 @@ export class Online implements RoomHost {
       return q.room.catchUp(c);
     }
     const keys = [`addr:${c.wire.address}`, key];
-    if (keys.some((k) => this.madeMinute.full(k, now) || this.madeHour.full(k, now))) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
+    if (this.closing(now)) return this.no(c, m.n, 'restart', 'the server restarts soon: no new room now');
+    if (this.madeTooMany(keys, now)) return this.no(c, m.n, 'flood', 'too many rooms made: wait a moment');
     if (this.rooms.size >= this.config.get('rooms')) return this.no(c, m.n, 'full', 'the server is full');
     // (the map is the server's draw, D16)
     const r = createLobby({ code: this.newCode(), visibility: 'public', ranked: m.ranked, auto: true }, who.identity, now, { seed: this.seed(), scenario: this.scenario() }, this.lobbyNow());
@@ -686,6 +858,10 @@ export class Online implements RoomHost {
     if (!a) return this.no(c, m.n, 'bad', 'not understood');
     if (!c.room) return this.no(c, m.n, 'not-member', 'not in a room');
     if (a.t === 'start' && this.matches >= this.config.get('matches')) return this.no(c, m.n, 'full', 'the server is full: try in a moment');
+    // (the server restarts too soon for a match: none starts, by Start or by a Quick Match room's last Ready)
+    if (this.closing(now) && (a.t === 'start' || (a.t === 'ready' && a.on && c.room.auto))) return this.no(c, m.n, 'restart', 'the server restarts soon: no new match now');
+    // (the names a guest gives its bugs pass the word list as every name does, D48)
+    if (a.t === 'pick' && a.names !== undefined && !a.names.every((q) => typeof q === 'string' && bugNameOk(q))) return this.no(c, m.n, 'name-refused', `a bug's name: ${NAME_REFUSED}`);
     // (the answer first, then the room as it is now)
     const why = c.room.act(c, a, now, () => this.ok(c, m.n));
     if (why) this.no(c, m.n, why.code, why.message, why.slot);
@@ -704,7 +880,13 @@ export class Online implements RoomHost {
         c.wire.send({ t: 'ping', n: c.pingN });
       }
     }
-    for (const r of [...this.rooms.values()]) r.pulse(now);
+    // (one room's match made a pulse; the room that waited longest for it first)
+    this.startedThisPulse = false;
+    const rooms = [...this.rooms.values()];
+    const due = rooms.filter((r) => r.startDue(now) > 0).sort((a, b) => b.startDue(now) - a.startDue(now));
+    for (const r of due) r.pulse(now);
+    for (const r of rooms) if (!due.includes(r)) r.pulse(now);
+    if (this.drainAt !== null && now >= this.drainAt) this.drainEnd(now);
     // (invites end with their two minutes, or with their room's lobby)
     if (this.invites.length > 0) {
       for (const q of this.invites) {

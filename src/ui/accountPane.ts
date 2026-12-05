@@ -129,17 +129,84 @@ export class AccountPane {
       });
       top.append(p, again);
     }
+    if (me.ban) {
+      const p = document.createElement('p');
+      p.className = 'account-why';
+      p.textContent = `This account cannot play online${me.ban.until === null ? '' : ` until ${new Date(me.ban.until).toISOString().slice(0, 10)}`}: ${me.ban.reason}`;
+      top.append(p);
+    }
+    const gone = (text: string): void => {
+      this.me = null;
+      this.changed(null);
+      this.said = text;
+      this.mode = 'signin';
+      this.draw(pane);
+    };
     const out = button('Sign out', 'settings-small');
-    out.addEventListener('click', () => {
-      void this.client.signOut().then(() => {
-        this.me = null;
-        this.changed(null);
-        this.said = '';
-        this.mode = 'signin';
-        this.draw(pane);
+    out.addEventListener('click', () => void this.client.signOut().then(() => gone('')));
+    // (every session of the account, on every device: §11.1)
+    const all = button('Sign out everywhere', 'settings-small');
+    all.title = 'On every device where this account is signed in';
+    all.addEventListener('click', () => void this.client.signOutAll().then(() => gone('Signed out everywhere.')));
+    const row = document.createElement('div');
+    row.className = 'account-row';
+    row.append(out, all);
+    top.append(row, said(this.said), this.dataBox(u, gone));
+  }
+
+  /** "Your data" (§11.7): what the server keeps, as a file; and the account deleted, asked with its password again. */
+  private dataBox(u: Me['user'], gone: (text: string) => void): HTMLElement {
+    const box = document.createElement('details');
+    box.className = 'account-data';
+    const head = document.createElement('summary');
+    head.textContent = 'Your data';
+    const why = said('');
+    const get = button('Download my data', 'settings-small');
+    get.addEventListener('click', () => {
+      why.textContent = 'Asking the server…';
+      void this.client.exportData().then((r) => {
+        if (!r.ok) return void (why.textContent = r.why);
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(new Blob([JSON.stringify(r.value, null, 2)], { type: 'application/json' }));
+        a.download = 'bugs-in-the-box-my-data.json';
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
+        why.textContent = 'Saved as bugs-in-the-box-my-data.json.';
       });
     });
-    top.append(out, said(this.said));
+    const form = document.createElement('form');
+    form.className = 'account-form account-delete';
+    const label = document.createElement('label');
+    const span = document.createElement('span');
+    span.textContent = u.discord ? 'Your account name, to confirm' : 'Your password, to confirm';
+    const input = document.createElement('input');
+    input.name = u.discord ? 'confirm-name' : 'password';
+    input.type = u.discord ? 'text' : 'password';
+    input.autocomplete = u.discord ? 'off' : 'current-password';
+    input.maxLength = 128;
+    input.spellcheck = false;
+    label.append(span, input);
+    const go = button('Delete my account', 'settings-small account-danger');
+    go.type = 'submit';
+    form.append(label, go);
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (input.value === '') return void (why.textContent = u.discord ? 'Type your account name.' : 'Type your password.');
+      why.textContent = 'Deleting your account…';
+      void this.client.deleteAccount(u.discord ? { name: input.value } : { password: input.value }).then((r) => {
+        if (r.ok) gone('Your account is deleted.');
+        else why.textContent = r.why;
+      });
+    });
+    box.append(
+      head,
+      note('Everything the server keeps about your account, as a file.'),
+      get,
+      note('Delete your account: your email, your password, your profile, your progress, your friends and your ratings go at once. The matches you played stay in the other players’ histories, under “Deleted player”. This cannot be undone.'),
+      form,
+      why,
+    );
+    return box;
   }
 
   /** The form for the mode: its fields marked as browsers and password managers read them. */

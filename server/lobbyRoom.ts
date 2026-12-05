@@ -6,7 +6,7 @@ import type { ToClient } from '../src/net/protocol';
 import type { Result2, RoomRow, RoomState, ToClient2, ToServer2 } from '../src/net/protocol2';
 import type { Presence } from '../src/net/social';
 import type { Config } from './config';
-import { ROOM_MS } from './limits';
+import { Bucket, LIMITS, ROOM_MS } from './limits';
 import { MatchRun } from './matchRun';
 import type { HeldMatch, Results } from './results';
 import type { Peer, Seat } from './room';
@@ -57,6 +57,14 @@ export interface RoomHost {
   /** A guest played a match to its end: held for the account it may become (D65). */
   holdGuest(key: string, held: HeldMatch, now: number): void;
   log(line: string): void;
+  /** A match was made in so many ms (its map generated): what the server measures of itself. */
+  made(ms: number): void;
+  /**
+   * Whether a room whose countdown is over may make its match in this pulse: one a pulse, so that the matches of
+   * several rooms that start together are made one after another with the others' messages served between (§11.6:
+   * starts are spaced). A room told no asks again at the next pulse, a tenth of a second later.
+   */
+  mayStart(): boolean;
   /** Whether account `a` blocks account `b` (one way; the store's: §7.4). */
   blocks(a: number, b: number): boolean;
   /** Who an account is now (its levels, names and boons as the store has them). */
@@ -151,6 +159,14 @@ export class LobbyRoom {
   }
 
   // ---- who is in it ----
+
+  /** Made by Quick Match (its last Ready is its Start). */
+  get auto(): boolean {
+    return this.lobby.auto;
+  }
+
+  /** The ticks this match's players may still send (a bucket of ticks, a new one for each match). */
+  private pace: Bucket | null = null;
 
   get state(): Lobby['state'] {
     return this.lobby.state;
@@ -452,7 +468,12 @@ export class LobbyRoom {
       return;
     }
     if (m.t === 'loaded') run.hear(seat, { t: 'ready' });
-    else if (m.t === 'inputs') run.hear(seat, { t: 'inputs', from: m.from, upTo: m.upTo, changes: m.changes });
+    else if (m.t === 'inputs') {
+      // (no batch stalls the loop, and the match is stepped no faster than a few times its pace: §11.6)
+      const ticks = m.upTo - m.from;
+      if (ticks > LIMITS.batchTicks || !this.pace?.takeMany(ticks, now)) return c.wire.send({ t: 'refused', why: 'too many ticks at once' });
+      run.hear(seat, { t: 'inputs', from: m.from, upTo: m.upTo, changes: m.changes });
+    }
     else if (m.t === 'check') run.hear(seat, { t: 'check', tick: m.tick, digest: m.digest });
     else run.hear(seat, { t: 'hold', why: m.why, left: m.left });
     this.afterRun(now);
@@ -461,6 +482,11 @@ export class LobbyRoom {
   // ---- the room's clocks ----
 
   /** The clock, every so often. */
+  /** For how long its countdown has been over (ms; 0: it is not): the room that waits longest starts first. */
+  startDue(now: number): number {
+    return this.state === 'countdown' && this.lobby.countdown !== null && now >= this.lobby.countdown ? now - this.lobby.countdown + 1 : 0;
+  }
+
   pulse(now: number): void {
     const closed = (): boolean => this.lobby.closed !== null;
     const system = (a: LobbyAction): void => {
@@ -468,7 +494,7 @@ export class LobbyRoom {
       const r = reduce(this.lobby, SYSTEM, a, now, a.t === 'tick' ? { seats: this.host.seats() } : { seed: this.host.seed() });
       if (r.ok) this.commit(r, now);
     };
-    if (this.state === 'countdown' && this.lobby.countdown !== null && now >= this.lobby.countdown) system({ t: 'tick' });
+    if (this.state === 'countdown' && this.lobby.countdown !== null && now >= this.lobby.countdown && this.host.mayStart()) system({ t: 'tick' });
     if (this.state === 'match' && this.run) {
       this.run.pulse(now);
       this.afterRun(now);
@@ -651,10 +677,12 @@ export class LobbyRoom {
       const wait = l.ranked ? { onceMs: cfg.get('rankedWait') * 1000, matchMs: cfg.get('rankedWaitMatch') * 1000, minTurns: cfg.get('rankedMinTurns') } : undefined;
       const run = new MatchRun({ code: this.code, ranked: l.ranked, seats, clock: () => this.host.clock(), ...(wait ? { wait } : {}) }, { ...built.setup, teams }, results);
       this.host.log(`[start] room ${this.code}: ${built.setup.scenario}, ${teams.length} teams${l.ranked ? ', ranked' : ''}, made in ${Date.now() - t0} ms`);
+      this.host.made(Date.now() - t0);
       run.onEnd = (): void => void (this.ending = true);
       run.onDesync = (seat): void => void this.outOfStep.push(seat);
       run.onWait = (seat, until): void => this.all({ t: 'waiting', seat, until });
       this.run = run;
+      this.pace = new Bucket(LIMITS.ticksPerSecond, LIMITS.ticksBurst, now);
     } catch (e) {
       // (a lobby that makes no match: everyone told, and back to the lobby, which stays open: §12, `broken`)
       const why = e instanceof Error ? e.message : String(e);

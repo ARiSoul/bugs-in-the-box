@@ -1267,6 +1267,42 @@ For one small Node process the aim is: cheap to refuse, bounded memory, no singl
   it with no restart), shipped as: connections per address 8 (`limits.perAddress`), connections in all 500
   (`limits.connections`), rooms 200 (`limits.rooms`), matches in play 100 (`limits.matches`). P5's load test checks
   the target with room to spare and writes the measured numbers here.
+
+  **Measured in P5** (`npm run load:online`: a room server of its own, Node 26 on Windows, a Ryzen 7 7700X; the
+  clients in six other processes, so that playing them does not take the server's core). **200 connections** (100
+  idle on a hub with the list of rooms watched, 100 playing) and **50 rooms**, made and started one a second, on
+  the six maps in turn, each match played by the computer opponent at the game's pace (60 ticks a second) by its
+  two clients, each of which simulates it and sends its checkpoints. Measured by the server itself
+  (`GET /api/admin/stats`): how late a 10 ms timer ran on the loop, how long each match took to make, the
+  processor's time, the memory.
+
+  | Run, window | Matches in play | Loop stall, ms: p50 / p95 / p99 / max | A match made, ms: p50 / p95 / max | One core | Memory, MB: rss / JS heap |
+  |---|---|---|---|---|---|
+  | Long matches (3 bugs, 30 s turns): the ramp, 60 s | 0 to 50 | 5.5 / 6.6 / 68 / 314 | 111 / 276 / 307 (50 made) | 4.8 % | 1171 / 29 |
+  | Long matches: every match in play, 120 s | 50 | 5.5 / 6.2 / 6.6 / 10.8 | none made | 0.9 % | 1186 / 49 |
+  | Short matches (1 bug, 15 s turns): the ramp, 60 s | 0 to 50 | 5.5 / 6.6 / 64 / 313 | 107 / 235 / 307 (50 made) | 3.8 % | 1184 / 48 |
+  | Short matches: ending and beginning again, 300 s | 47 to 50 | 5.5 / 6.3 / 11.1 / 225 | 109 / 210 / 218 (118 made) | 2.6 % | 1203 / 39 |
+
+  In both runs: every connection welcomed, no match out of step, no batch refused, no fault, no connection lost,
+  the clients never more than 5 ticks behind the game's clock; in the second, 171 matches were started and 122
+  played to their end. What the numbers say:
+
+  - **The loop.** The 5.5 ms at the median is not a stall: on Windows a 10 ms timer fires every 15.6 ms. The 95th
+    percentile is **6.6 ms** at worst, against the 250 ms that would move matches to worker threads: **they stay
+    on the loop**. The only stalls worth the name are the making of a match (its map generated: 110 ms at the
+    median, 310 ms for the Car Dashboard), once a match, and never two in a row (starts are spaced: one a pulse).
+    A match in play costs the loop almost nothing: 50 of them take 1 to 3 % of one core.
+  - **Memory is the limit, not the processor.** A match in play keeps its map: 6 bytes a sample, so about 15 MB for
+    a standard map, 30 MB for the Desk and 39 MB for the Car Dashboard; **21 MB a match on average, 1.03 GB for
+    50**, outside the JavaScript heap (which stays under 50 MB). It is given back when matches end (the second run
+    held 1.2 GB through 171 matches). So the target of 50 matches needs a server with **2 GB of memory**, and
+    `limits.matches` (shipped as 100) must be set to what the memory holds: about (memory - 200 MB) / 21 MB, which
+    is 39 matches on 1 GB and 87 on 2 GB; or / 39 MB to be safe whatever maps are played: 21 and 47.
+  - **The start.** The server listens 8 ms after its code is loaded (the database opened, an older file checked)
+    and answers 0.4 s after the process is started.
+
+  The numbers are this computer's: a small VPS core is several times slower, which the loop's numbers leave room
+  for (a 310 ms start becomes about a second, once a match); run the test again on the host before opening it.
 - **Connections**: over a cap, `bye` with `full`. `hello` within 5 s. Heartbeat (§10.2).
 - **Messages**: a token bucket per connection: 30 a second, bursts of 60 (a player's own turn sends about 10 batches
   a second). Over it: `bye` with `flood`. Lobby messages have their own smaller buckets (5 a second).

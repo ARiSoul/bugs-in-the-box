@@ -56,6 +56,9 @@ export const CONFIG = {
   connections: def({ id: 'limits.connections', label: 'Connections in all', unit: 'connections', min: 1, max: 100000, step: 1, value: 500, help: 'How many connections (protocol 2) the server takes at once; one more is told the server is full.' }),
   rooms: def({ id: 'limits.rooms', label: 'Rooms', unit: 'rooms', min: 1, max: 10000, step: 1, value: 200, help: 'How many rooms (protocol 2) there may be at once; one more is refused: the server is full.' }),
   matches: def({ id: 'limits.matches', label: 'Matches in play', unit: 'matches', min: 1, max: 10000, step: 1, value: 100, help: 'How many matches (protocol 2) may be in play at once; a Start beyond that is refused: the server is full.' }),
+  createMinute: def({ id: 'limits.roomsMinute', label: 'Rooms made a minute', unit: 'rooms', min: 1, max: 100000, step: 1, value: 6, help: 'How many rooms one address, and one account or guest, may make in a minute (Quick Match rooms too); one more is told to wait.' }),
+  createHour: def({ id: 'limits.roomsHour', label: 'Rooms made an hour', unit: 'rooms', min: 1, max: 1000000, step: 1, value: 30, help: 'How many rooms one address, and one account or guest, may make in an hour; one more is told to wait.' }),
+  httpMinute: def({ id: 'limits.httpMinute', label: 'HTTP calls a minute, an address', unit: 'calls', min: 12, max: 100000, step: 1, value: 120, help: "How many calls of the accounts' API one address may make in a minute (the sign-in routes have their own, smaller, limit); one more is told to wait." }),
 } as const;
 
 export type ConfigKey = keyof typeof CONFIG;

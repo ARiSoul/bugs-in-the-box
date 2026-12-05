@@ -64,6 +64,10 @@ export class OnlineSession {
   link: Link = 'off';
   /** Why it stopped: the server's `bye` (`protocol`, `build`, `full`, `banned`, `replaced`), or what `hello` was refused with (`session`, `name-taken`). */
   stop: string | null = null;
+  /** What the server said with it, in its own words (a ban: till when, and why; '': nothing). */
+  stopNote = '';
+  /** When the server restarts, by this side's clock (ms; null: it is not draining: D45). */
+  draining: number | null = null;
   you: You | null = null;
   room: InRoom | null = null;
   /** When the room's countdown ends, by this side's clock (ms; null: none). */
@@ -276,10 +280,11 @@ export class OnlineSession {
     if (was !== this.link) this.changed();
   }
 
-  private stopWith(code: string): void {
+  private stopWith(code: string, note = ''): void {
     this.shut();
     this.link = 'stopped';
     this.stop = code;
+    this.stopNote = note;
     this.countdown = null;
     this.changed();
   }
@@ -392,6 +397,7 @@ export class OnlineSession {
         this.you = m.you;
         this.limits = m.limits ?? {};
         this.offset = m.time - this.now();
+        this.draining = m.draining === undefined ? null : m.draining - this.offset;
         this.link = 'on';
         this.stop = null;
         this.everOn = true;
@@ -423,7 +429,7 @@ export class OnlineSession {
           this.countdown = null;
           this.failed();
           this.changed();
-        } else this.stopWith(m.code);
+        } else this.stopWith(m.code, m.code === 'banned' ? m.message : '');
         return this.tell(m);
       case 'room':
         this.setRoom({ rev: m.rev, state: m.state, me: m.you });
@@ -454,6 +460,8 @@ export class OnlineSession {
         this.setRoom(null);
         break;
       case 'notice':
+        // (the server is to restart, or not after all)
+        if (m.code === 'draining') this.draining = m.until === undefined ? null : m.until - this.offset;
         if (m.code === 'room-left') {
           if (this.room) this.tab.removeItem(seatKey(this.url, this.room.state.code));
           this.setRoom(null);

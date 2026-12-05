@@ -185,6 +185,14 @@ describe("friends, on the game's side", () => {
       f.hear({ t: 'invite.state', friend: 1, state });
       expect(f.inviteOf(1)).toBe(state);
     }
+    // (taken: `joined` while the friend is in the room; once it is not, the invite is over and it may be asked again)
+    f.hear({ t: 'invite.state', friend: 1, state: 'joined' });
+    expect(f.inviteOf(1)).toBe('joined');
+    f.notHere(1);
+    expect(f.inviteOf(1)).toBeUndefined();
+    f.hear({ t: 'invite.state', friend: 1, state: 'sent' });
+    f.notHere(1);
+    expect(f.inviteOf(1)).toBe('sent');
     // (no friend any more: nothing of its invite stays)
     await f.block('Rui', true);
     expect(f.inviteOf(1)).toBeUndefined();

@@ -1,6 +1,6 @@
 import type { Growth } from '../game/progress';
 import { readTeams } from './accounts';
-import type { InputChange, MatchSetup } from '../sim/record';
+import { GONE, type InputChange, type MatchSetup } from '../sim/record';
 import { MAX_TEAMS } from '../game/sides';
 import { SPECIES } from '../game/species';
 
@@ -98,12 +98,57 @@ export const isCode = (s: unknown): s is string => typeof s === 'string' && s.le
 const isObj = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const isInt = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= 0;
 
-/** A batch of inputs, if `m` is a well-formed one: its changes in order, inside its ticks. */
+const isReal = (v: unknown, most: number): v is number => typeof v === 'number' && v === v && v >= -most && v <= most;
+const isStep = (v: unknown): boolean => v === -1 || v === 0 || v === 1;
+const isFlag = (v: unknown): boolean => typeof v === 'boolean';
+const isSpot = (v: unknown, n: number): boolean => Array.isArray(v) && v.length === n && v.every((x) => isReal(x, SPOT_MOST));
+/** No direction, angle or place a player's input holds is past these (a map is some hundreds of units a side). */
+const FACE_MOST = 1000;
+const SPOT_MOST = 100_000;
+const INDEX_MOST = 1000;
+/** A match's input, field by field: what each may hold (the fields of `MatchInput`; a test holds the two together). */
+const FIELDS: Readonly<Record<string, { readonly ok: (v: unknown) => boolean; readonly optional: boolean }>> = {
+  move: { ok: isStep, optional: false },
+  turn: { ok: isStep, optional: false },
+  aim: { ok: isStep, optional: false },
+  faceX: { ok: (v) => isReal(v, FACE_MOST), optional: false },
+  faceZ: { ok: (v) => isReal(v, FACE_MOST), optional: false },
+  jump: { ok: isFlag, optional: false },
+  run: { ok: isFlag, optional: false },
+  fire: { ok: isFlag, optional: false },
+  weapon: { ok: (v) => Number.isInteger(v) && isReal(v, INDEX_MOST) && v >= -1, optional: false },
+  pitch: { ok: (v) => isReal(v, FACE_MOST), optional: true },
+  cancel: { ok: isFlag, optional: true },
+  mark: { ok: (v) => v === null || isSpot(v, 3), optional: true },
+  place: { ok: (v) => v === null || isSpot(v, 6), optional: true },
+  item: { ok: (v) => Number.isInteger(v) && isReal(v, INDEX_MOST) && v >= -1, optional: true },
+  level: { ok: isFlag, optional: true },
+};
+/** The fields a change of input may name. */
+export const INPUT_FIELDS: readonly string[] = Object.keys(FIELDS);
+
+/**
+ * Whether a change of input is one a match may step on: only the fields of `MatchInput`, each of its own type and a
+ * real number within bounds where it is a number (JSON reads `1e999` as infinity); `GONE` only for a field that may
+ * be absent. Anything else never reaches a match: neither the server's nor another player's.
+ */
+export function isInputChange(change: unknown): boolean {
+  if (!isObj(change)) return false;
+  for (const k of Object.keys(change)) {
+    const f = Object.prototype.hasOwnProperty.call(FIELDS, k) ? FIELDS[k] : undefined;
+    if (!f) return false;
+    const v = change[k];
+    if (v === GONE ? !f.optional : !f.ok(v)) return false;
+  }
+  return true;
+}
+
+/** A batch of inputs, if `m` is a well-formed one: its changes in order, inside its ticks, each a change of input. */
 export function readInputs(m: Record<string, unknown>): Inputs | null {
   if (m.t !== 'inputs' || !isInt(m.from) || !isInt(m.upTo) || m.upTo < m.from || !Array.isArray(m.changes)) return null;
   let last = -1;
   for (const c of m.changes) {
-    if (!Array.isArray(c) || c.length !== 2 || !isInt(c[0]) || !isObj(c[1])) return null;
+    if (!Array.isArray(c) || c.length !== 2 || !isInt(c[0]) || !isInputChange(c[1])) return null;
     if (c[0] < m.from || c[0] >= m.upTo || c[0] <= last) return null;
     last = c[0];
   }

@@ -37,6 +37,9 @@ const TEXTS: Readonly<Record<string, string>> = {
   'in-room': 'You are already in a room.',
   seated: 'That account is in another room.',
   'name-taken': 'That name belongs to an account. Choose another.',
+  'name-refused': 'That name is not allowed. Choose another.',
+  'friends-guest': 'A room for friends needs an account.',
+  restart: 'The server restarts soon: no new room or match for now.',
   unavailable: 'Not on this server yet.',
   state: 'Not now: the room has moved on.',
   'not-host': 'Only the host does that.',
@@ -74,6 +77,14 @@ export function failText(code: string, message = ''): string {
   if (!message) return 'That could not be done.';
   const m = message.charAt(0).toUpperCase() + message.slice(1);
   return /[.!?…]$/.test(m) ? m : `${m}.`;
+}
+
+/**
+ * The bar on every hub while the server drains (D45): `ms` till it restarts.
+ */
+export function drainLine(ms: number): string {
+  const min = Math.max(0, Math.ceil(ms / 60_000));
+  return `The server restarts in ${min <= 1 ? 'a minute' : `${min} minutes`}. Matches that are not over by then are lost.`;
 }
 
 /** The text for a map change asked for too soon after the last one. */

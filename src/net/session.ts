@@ -48,6 +48,33 @@ export function onlineServer(params: URLSearchParams, loc: { protocol: string; h
   return { url: null, ignored };
 }
 
+/**
+ * The Content-Security-Policy of a hosted build's page (online plan, §11.5): everything from the page's own origin,
+ * no script that is not a file of the build, workers from the build (and from a blob), and connections only to the
+ * servers the build names (`VITE_ONLINE_SERVER`, `VITE_ONLINE_SERVERS`): each one's socket and its API. Styles may
+ * be inline (the page's own sheet, and the styles its code sets); pictures may be data and blobs (the page makes
+ * them). A build that names no server connects to nothing but its own origin.
+ */
+export function contentSecurityPolicy(env: Pick<OnlineEnv, 'server' | 'servers'>): string {
+  const connect: string[] = [];
+  for (const address of [env.server ?? '', ...(env.servers ?? '').split(',')]) {
+    const origin = originOf(address);
+    if (origin === '') continue;
+    for (const o of [origin, origin.replace(/^http/, 'ws')]) if (!connect.includes(o)) connect.push(o);
+  }
+  return [
+    "default-src 'self'",
+    "script-src 'self'",
+    "worker-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "img-src 'self' data: blob:",
+    `connect-src ${["'self'", ...connect].join(' ')}`,
+    "object-src 'none'",
+    "base-uri 'self'",
+    "form-action 'self'",
+  ].join('; ');
+}
+
 /** Where the client's data keeps a value by name (the page's `data.settings`). */
 export interface Kept {
   get<T>(name: string): T | undefined;

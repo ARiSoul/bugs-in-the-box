@@ -1,23 +1,34 @@
 import { randomBytes, scrypt, timingSafeEqual } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
-import { emailWhy, nameWhy, passwordWhy, readTeams } from '../src/net/accounts';
+import { TUNING } from '../src/game/tuning';
+import { emailWhy, NAME_RULE, passwordWhy, readTeams } from '../src/net/accounts';
 import { levelOf } from '../src/game/progress';
+import { PROTOCOL2 } from '../src/net/protocol2';
 import type { RoomListed } from '../src/net/protocol';
 import type { RoomRow } from '../src/net/protocol2';
 import { Config } from './config';
 import { Goals, playerLevel } from './goals';
 import { computerXp } from './results';
+import { Window } from './limits';
 import { LogMailer, mailOf, type Mail, type Mailer } from './mail';
+import { bugNameOk, NAME_REFUSED, playerNameWhy, spareName } from './names';
 import { Social, type Reply } from './social';
-import type { MatchRecordRow, Store, User } from './store';
+import { SESSION_MS, type MatchRecordRow, type Store, type User } from './store';
 
-/** A session lasts this long (ms); a link to confirm an email, and one to set a new password. */
-export const SESSION_MS = 30 * 24 * 3600 * 1000;
+/** How long a link to confirm an email lasts (ms), and one to set a new password. */
+export { SESSION_MS };
 export const CONFIRM_MS = 24 * 3600 * 1000;
 export const RESET_MS = 3600 * 1000;
-/** A body bigger than this is not read. */
+/** A body bigger than this is not read, nor one that takes longer than this to come (ms). */
 const BODY_MOST = 16 * 1024;
+export const BODY_MS = 10_000;
+/** A ban's reason: at most so many characters. Reports from so many different accounts in so long put an account on the admin's list (§11.4). */
+const REASON_MOST = 200;
+export const REPORTS_LEAST = 3;
+export const REPORTS_MS = 7 * 24 * 3600 * 1000;
+/** What an account that may not play online reads when it asks what only players may. */
+const BANNED = 'this account cannot play online';
 /** Tries at signing in or up (or asking for a new password), a minute, from one address. */
 const TRIES = 12;
 /** Accounts not confirmed yet, made a day from one address, at most; a link sent again at most this often (ms). */
@@ -108,6 +119,39 @@ export interface ApiOptions {
   readonly fetcher?: typeof fetch;
   /** The key the emails of friend requests are hashed with (none: one the store makes and keeps). */
   readonly emailSecret?: string;
+  /** Where a request comes from (none: its socket's address; behind a proxy the server gives `addressOf`, D47). */
+  readonly address?: (req: IncomingMessage) => string;
+  /** How long a body may take to come (ms; a test gives a shorter one). */
+  readonly bodyMs?: number;
+}
+
+/**
+ * What the online side does when an account's standing changes, and what it says of itself (set by the server; as
+ * shipped here: nothing is live, nothing drains).
+ */
+export interface Live {
+  /** A session of an account ended (`token`), or all of them (null): its live connection is no longer that account's. */
+  sessionEnded(user: number, token: string | null): void;
+  /** An account may not play online from now: its live connection is told so and closed. */
+  banned(user: number, message: string): void;
+  /** An account has another name: its live connection is that name from now. */
+  renamed(user: number): void;
+  /** An account is deleted: out of its room, its connection closed. */
+  deleted(user: number): void;
+  /** The server is to restart at `until` (ms; null: not after all). */
+  drain(until: number | null): void;
+  /** When the server restarts (null: it is not draining). */
+  draining(): number | null;
+  /** What the server measures of itself (connections, rooms, the loop's stall, memory, how long matches took to make); `reset`: and it measures anew from now. */
+  stats(reset: boolean): Record<string, unknown>;
+}
+
+const NOT_LIVE: Live = { sessionEnded: () => {}, banned: () => {}, renamed: () => {}, deleted: () => {}, drain: () => {}, draining: () => null, stats: () => ({}) };
+
+/** What an account reads of its ban: till when (a day, UTC; none: for good), and why. */
+export function banLine(b: { readonly until: number | null; readonly reason: string }): string {
+  const till = b.until === null ? '' : `until ${new Date(b.until).toISOString().slice(0, 10)}`;
+  return [till, b.reason].filter(Boolean).join(': ');
 }
 
 /**
@@ -119,7 +163,10 @@ export interface ApiOptions {
  * - `POST /api/confirm` `{ token }` (the link's); `POST /api/confirm/again` `{ back }`: the link sent again;
  * - `POST /api/forgot` `{ email, back }`: a link to set a new password (an answer the same whether or not there is such an
  *   account); `POST /api/reset` `{ token, password }`: the new password, every other session ended;
- * - `POST /api/logout`; `GET /api/me`: `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
+ * - `POST /api/logout`; `POST /api/logout/all` (every session of the account, "Sign out everywhere"); `GET /api/me`:
+ *   `{ user, profile }`; `PUT /api/profile` `{ teams }`: `{ profile }`;
+ * - `GET /api/me/export`: what the server keeps about the account, as JSON; `POST /api/me/delete` `{ password }` (an
+ *   account made by Discord, which has none: `{ name }`, its own): the account deleted, at once (§11.7);
  * - `GET /api/goals`: the player's goals page (with what they own, their boons, their level); `POST /api/goals/reroll`
  *   `{ slot }`: a daily goal swapped; `PUT /api/look` `{ title, colour, badges }`: what they show by their name;
  * - friends (docs/ONLINE_PLAN.md, §7; `server/social.ts`): `GET /api/friends`: the account's own friends, requests in
@@ -128,15 +175,30 @@ export interface ApiOptions {
  *   `/api/blocks/remove` `{ name }`, `/api/blocks/import` `{ names }`; `POST /api/reports` `{ name, reason, room,
  *   match }`; `PUT /api/prefs` `{ offline, invites }`;
  * - `GET`, `PUT /api/admin/config` `{ id, value }` (an admin's: the server's settings, `value` null for as shipped);
+ * - an admin's too (§11.4, D45): `GET /api/admin/reports` (the reports, the accounts three different accounts reported
+ *   in a week, the names that clash, the bans), `POST /api/admin/reports` `{ id, handled }`; `POST /api/admin/ban`
+ *   `{ name, reason, days }` (`days` null: for good; `{ name, off: true }`: lifted); `POST /api/admin/rename`
+ *   `{ name, to }` (no `to`: "Player 48213"); `POST /api/admin/drain` `{ minutes }` (null: not after all);
+ *   `GET /api/admin/stats` (`?reset=1`: measured anew from now);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
  *   `GET /api/players/<name>` (ratings, places, levels, last matches), `GET /api/matches/<id>`;
  * - `GET /api/auth/discord?back=<the game's address>`: to Discord, and back to the game with `#session=<token>`;
- *   `GET /api/info`: `{ discord }`, whether this server signs in with Discord.
+ *   `GET /api/info`: `{ discord, protocol, tuning, draining }`: whether this server signs in with Discord, the
+ *   protocol and the settings it plays by (a page may say "reload" before it connects), when it restarts (null: not).
  * The emails' links go to the game (`back#confirm=…`, `back#reset=…`), which sends their token here: a link opened by a
- * mail scanner does nothing. Any origin may call it: no cookies, only the token.
+ * mail scanner does nothing. No cookies, only the token; with the game's origins given (`GAME_ORIGINS`), only pages of
+ * theirs may read an answer (CORS); with none (development), any. Every address: so many calls a minute
+ * (`limits.httpMinute`), the sign-in routes fewer; a body of 16 KB at most, that comes within 10 s.
  */
 export class Api {
   private readonly tries = new Map<string, { n: number; since: number }>();
+  /** Calls from each address in the last minute. */
+  private readonly calls = new Window(Number.MAX_SAFE_INTEGER, 60_000);
+  private callsSwept = 0;
+  private readonly address: (req: IncomingMessage) => string;
+  private readonly bodyMs: number;
+  /** The online side, as the API tells it of what changed (set by the server). */
+  live: Live = NOT_LIVE;
   /** Accounts not yet confirmed made from each address today: how many, since when. */
   private readonly made = new Map<string, { n: number; since: number }>();
   /** When each account last had its link sent again. */
@@ -177,12 +239,52 @@ export class Api {
     this.config = new Config(store);
     this.goals = new Goals(store, this.config);
     this.social = new Social(store, this.clock, o.emailSecret);
+    this.address = o.address ?? ((req): string => req.socket.remoteAddress ?? '');
+    this.bodyMs = o.bodyMs ?? BODY_MS;
+  }
+
+  /** A body as JSON (null: none, too big, too slow, or not JSON). */
+  private body(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+    return readBody(req, this.bodyMs);
+  }
+
+  /**
+   * Who may read the answer (§11.6): with the game's origins given, the request's own if it is one of them (another
+   * page gets no header, and its browser keeps the answer from it); with none (development), anyone.
+   */
+  private cors(req: IncomingMessage, res: ServerResponse): void {
+    const origin = req.headers.origin;
+    if (this.origins.length === 0) res.setHeader('access-control-allow-origin', '*');
+    else {
+      if (typeof origin === 'string' && this.origins.includes(origin)) res.setHeader('access-control-allow-origin', origin);
+      res.setHeader('vary', 'origin');
+    }
+    res.setHeader('access-control-allow-headers', 'authorization, content-type');
+    res.setHeader('access-control-allow-methods', 'GET, POST, PUT, OPTIONS');
+    res.setHeader('access-control-max-age', '600');
+  }
+
+  /** At most `limits.httpMinute` calls a minute from one address (a browser's own question before a call is not counted). */
+  private mayCall(who: string): boolean {
+    const now = this.clock();
+    if (now - this.callsSwept >= 60_000) {
+      this.callsSwept = now;
+      this.calls.sweep(now);
+    }
+    if (this.calls.count(who, now) >= this.config.get('httpMinute')) return false;
+    this.calls.add(who, now);
+    return true;
   }
 
   /** Whether this request is the API's: then it answers it. */
   handles(req: IncomingMessage, res: ServerResponse): boolean {
     const url = new URL(req.url ?? '/', 'http://x');
     if (!url.pathname.startsWith('/api/')) return false;
+    this.cors(req, res);
+    if (req.method !== 'OPTIONS' && !this.mayCall(this.address(req))) {
+      send(res, 429, { error: 'too many requests: wait a minute' });
+      return true;
+    }
     void this.answer(req, res, url).catch((e) => (e instanceof Busy ? send(res, 429, { error: 'the server is busy: try in a moment' }) : send(res, 500, { error: 'something went wrong' })));
     return true;
   }
@@ -203,14 +305,24 @@ export class Api {
   private async answer(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     if (req.method === 'OPTIONS') return send(res, 204, null);
     const route = `${req.method} ${url.pathname}`;
-    const who = req.socket.remoteAddress ?? '';
-    if (route === 'GET /api/info') return send(res, 200, { discord: this.discord !== null });
+    const who = this.address(req);
+    if (route === 'GET /api/info') {
+      const t = TUNING.defaults();
+      return send(res, 200, { discord: this.discord !== null, protocol: PROTOCOL2, tuning: { version: t.version, hash: t.hash }, draining: this.live.draining() });
+    }
     // (the rooms that wait for players and are listed: for anyone)
     if (route === 'GET /api/rooms') return send(res, 200, { rooms: this.rooms(), rows: this.rows() });
     // (what anyone may see: the rankings, a player's public page, a match)
     if (route === 'GET /api/rankings') return send(res, 200, this.rankings(url, this.whoIs(req)));
     if (req.method === 'GET' && url.pathname.startsWith('/api/players/')) {
-      const p = this.player(decodeURIComponent(url.pathname.slice('/api/players/'.length)));
+      // (a name as an address carries it; one that is no text at all, a broken escape, is nobody's)
+      let name = '';
+      try {
+        name = decodeURIComponent(url.pathname.slice('/api/players/'.length));
+      } catch {
+        name = '';
+      }
+      const p = NAME_RULE.test(name) ? this.player(name) : null;
       return p ? send(res, 200, p) : send(res, 404, { error: 'no such player' });
     }
     if (req.method === 'GET' && /^\/api\/matches\/\d+$/.test(url.pathname)) {
@@ -221,7 +333,7 @@ export class Api {
     if (route === 'GET /api/auth/discord/callback') return this.fromDiscord(res, url);
     if (route === 'POST /api/signup' || route === 'POST /api/login' || route === 'POST /api/forgot' || route === 'POST /api/reset' || route === 'POST /api/confirm') {
       if (!this.mayTry(who)) return send(res, 429, { error: 'too many tries: wait a minute' });
-      const body = (await readBody(req)) ?? {};
+      const body = (await this.body(req)) ?? {};
       const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
       if (route === 'POST /api/signup') return this.signUp(res, who, str('name'), str('email').trim().toLowerCase(), str('password'), str('back'));
       if (route === 'POST /api/login') return this.signIn(res, str('name'), str('password'));
@@ -243,6 +355,7 @@ export class Api {
       this.store.setPassword(u.id, hash);
       this.store.setConfirmed(u.id);
       this.store.endSessions(u.id);
+      this.live.sessionEnded(u.id, null);
       return send(res, 200, this.signedIn(this.store.userById(u.id) as User));
     }
     // (the rest is a signed-in player's)
@@ -252,17 +365,32 @@ export class Api {
     if (!user) return send(res, 401, { error: 'not signed in' });
     if (route === 'POST /api/logout') {
       this.store.endSession(token);
+      this.live.sessionEnded(user.id, token);
       return send(res, 200, { ok: true });
+    }
+    // ("Sign out everywhere": every session of the account, this one too)
+    if (route === 'POST /api/logout/all') {
+      this.store.endSessions(user.id);
+      this.live.sessionEnded(user.id, null);
+      return send(res, 200, { ok: true });
+    }
+    const ban = this.store.banOf(user.id, this.clock());
+    if (route === 'GET /api/me/export') return send(res, 200, this.exportOf(user));
+    if (route === 'POST /api/me/delete') {
+      if (!this.mayTry(who)) return send(res, 429, { error: 'too many tries: wait a minute' });
+      const body = (await this.body(req)) ?? {};
+      return this.deleteAccount(res, user, typeof body.password === 'string' ? body.password : '', typeof body.name === 'string' ? body.name : '');
     }
     if (route === 'GET /api/me')
       return send(res, 200, {
         user: ownUser(user),
+        ...(ban ? { ban: { until: ban.until, reason: ban.reason } } : {}),
         profile: this.store.profile(user.id),
         // (the experience the server gave it, by species, and the level that is)
         growth: Object.fromEntries(SPECIES.map((s) => [s.id, { xp: this.store.xpOf(user.id, s.id), level: levelOf(this.store.xpOf(user.id, s.id)).level }])),
       });
     if (route === 'POST /api/confirm/again') {
-      const body = (await readBody(req)) ?? {};
+      const body = (await this.body(req)) ?? {};
       const back = typeof body.back === 'string' ? body.back : '';
       if (user.confirmed || !user.email) return send(res, 400, { error: 'nothing to confirm' });
       if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
@@ -277,26 +405,32 @@ export class Api {
       if (!user.admin) return send(res, 403, { error: 'for admins' });
       if (req.method === 'GET') return send(res, 200, { settings: this.config.all() });
       if (req.method === 'PUT') {
-        const body = (await readBody(req)) ?? {};
+        const body = (await this.body(req)) ?? {};
         const value = body.value === null ? null : typeof body.value === 'number' ? body.value : Number.NaN;
         const why = this.config.set(typeof body.id === 'string' ? body.id : '', value);
         return why ? send(res, 400, { error: why }) : send(res, 200, { settings: this.config.all() });
       }
     }
+    if (url.pathname.startsWith('/api/admin/')) {
+      if (!user.admin) return send(res, 403, { error: 'for admins' });
+      return this.admin(req, res, url, route, user);
+    }
     if (route === 'GET /api/goals') return send(res, 200, this.goalsPage(user.id));
     if (route === 'PUT /api/look') {
-      const why = this.goals.setLook(user.id, (await readBody(req)) ?? {});
+      const why = this.goals.setLook(user.id, (await this.body(req)) ?? {});
       return why ? send(res, 400, { error: why }) : send(res, 200, this.goalsPage(user.id));
     }
     if (route === 'POST /api/goals/reroll') {
-      const body = (await readBody(req)) ?? {};
+      const body = (await this.body(req)) ?? {};
       const why = this.goals.reroll(user.id, typeof body.slot === 'number' ? body.slot : -1, this.clock());
       return why ? send(res, 400, { error: why }) : send(res, 200, this.goalsPage(user.id));
     }
     // ---- friends, blocks, reports (an account's own; what each may say is `Social`'s to keep)
     if (route === 'GET /api/friends') return send(res, 200, this.social.page(user));
     if (route === 'POST /api/friends/request' || route === 'POST /api/friends/answer' || route === 'POST /api/blocks/add' || route === 'POST /api/blocks/remove' || route === 'POST /api/blocks/import' || route === 'POST /api/reports' || route === 'PUT /api/prefs') {
-      const body = (await readBody(req)) ?? {};
+      // (one who may not play online asks nothing of other players, and reports nobody)
+      if (ban && route !== 'PUT /api/prefs' && route !== 'POST /api/blocks/add' && route !== 'POST /api/blocks/remove') return send(res, 403, { error: BANNED });
+      const body = (await this.body(req)) ?? {};
       const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
       const reply = (r: Reply): void => (r.ok ? send(res, 200, r.body) : send(res, r.status, { error: r.error }));
       if (route === 'POST /api/friends/request') return reply(this.social.request(user, str('to')));
@@ -308,9 +442,11 @@ export class Api {
       return reply(this.social.setPrefs(user, body));
     }
     if (route === 'PUT /api/profile') {
-      const body = await readBody(req);
+      const body = await this.body(req);
       const teams = readTeams(body?.teams, SPECIES.map((s) => s.id));
       if (!teams) return send(res, 400, { error: 'names: up to 16 letters or digits each, six a creature' });
+      // (the names of bugs pass the word list as every name does, D48)
+      if (!Object.values(teams).every((list) => list.every(bugNameOk))) return send(res, 400, { error: `a bug's name: ${NAME_REFUSED}` });
       this.store.setProfile(user.id, { ...this.store.profile(user.id), teams });
       return send(res, 200, { profile: this.store.profile(user.id) });
     }
@@ -318,7 +454,7 @@ export class Api {
   }
 
   private async signUp(res: ServerResponse, who: string, name: string, email: string, password: string, back: string): Promise<void> {
-    const why = nameWhy(name) ?? emailWhy(email) ?? passwordWhy(password);
+    const why = playerNameWhy(name) ?? emailWhy(email) ?? passwordWhy(password);
     if (why) return send(res, 400, { error: why });
     if (!this.backOk(back)) return send(res, 400, { error: 'where to go back to?' });
     // (a few accounts a day from one address: more wait till their emails are confirmed)
@@ -326,12 +462,14 @@ export class Api {
     const m = this.made.get(who);
     const n = m && now - m.since < 24 * 3600 * 1000 ? m.n : 0;
     if (n >= UNCONFIRMED_A_DAY) return send(res, 429, { error: 'enough new accounts from here today' });
-    if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
+    // (taken: by its key, so that no name reads as another account's, D48)
+    const taken = (): boolean => this.store.userByName(name) !== null || this.store.userByKey(name) !== null;
+    if (taken()) return send(res, 409, { error: 'that name is taken' });
     // (an email that has an account: the same answer, counted and timed the same (its password hashed too), and no
     // account made; the email's owner is told, nobody else learns that it has one)
     const hash = await this.line.run(() => hashPassword(password));
     // (the name may have gone to another while this one's password was hashed)
-    if (this.store.userByName(name)) return send(res, 409, { error: 'that name is taken' });
+    if (taken()) return send(res, 409, { error: 'that name is taken' });
     const u = this.store.createUser(name, email, hash, null, now);
     this.made.set(who, { n: n + 1, since: n === 0 ? now : (m as { since: number }).since });
     if (u) this.queue(this.confirmMail(u, back));
@@ -362,6 +500,90 @@ export class Api {
     this.wrong.delete(key);
     const { pass: _, ...plain } = u;
     return send(res, 200, this.signedIn(plain));
+  }
+
+  /**
+   * Delete my account (§11.7): asked with the password again (an account made by Discord has none: its own name, typed),
+   * done at once. What goes and what stays is the store's (`deleteUser`); the live connection is closed.
+   */
+  private async deleteAccount(res: ServerResponse, user: User, password: string, name: string): Promise<void> {
+    const kept = this.store.userByName(user.name);
+    if (!kept) return send(res, 401, { error: 'not signed in' });
+    const ok = kept.pass !== null ? await this.line.run(() => passwordIs(password, kept.pass)) : name === user.name;
+    if (!ok) return send(res, 403, { error: kept.pass !== null ? 'not its password' : "type the account's name to delete it" });
+    this.live.deleted(user.id);
+    this.store.deleteUser(user.id, user.email ? this.social.hashOf(user.email) : null, this.clock());
+    this.wrong.delete(user.name.toLowerCase());
+    return send(res, 200, { ok: true });
+  }
+
+  /** What the server keeps about an account, for its owner (§11.7): its rows, with other accounts by their names only. */
+  private exportOf(user: User): Record<string, unknown> {
+    const now = this.clock();
+    const nameOf = (id: number): string => this.store.userById(id)?.name ?? '';
+    return {
+      exported: new Date(now).toISOString(),
+      ...this.store.keptOf(user.id),
+      friends: this.store.friendsOf(user.id).map((f) => ({ name: nameOf(f.user), since: f.since })),
+      // (a request sent to an email: the email is not kept, only that one was sent)
+      requestsSent: this.store.requestsFrom(user.id, now).map((r) => ({ to: r.to === null ? 'an email' : nameOf(r.to), created: r.created, expires: r.expires })),
+      requestsReceived: this.social.page(user).incoming.map((r) => ({ from: r.name })),
+      blocked: this.store.blocksOf(user.id).map((b) => ({ name: nameOf(b.user), since: b.since })),
+    };
+  }
+
+  /** The admin's calls (§11.4, D45): reports, bans, names, draining, what the server measures. */
+  private async admin(req: IncomingMessage, res: ServerResponse, url: URL, route: string, admin: User): Promise<void> {
+    const now = this.clock();
+    const nameOf = (id: number | null): string | null => (id === null ? null : (this.store.userById(id)?.name ?? null));
+    if (route === 'GET /api/admin/stats') return send(res, 200, this.live.stats(url.searchParams.get('reset') === '1'));
+    if (route === 'GET /api/admin/reports')
+      return send(res, 200, {
+        reports: this.store.reports(200).map((r) => ({ id: r.id, by: nameOf(r.by), about: r.aboutName, now: nameOf(r.about), room: r.room, match: r.match, reason: r.reason, created: r.created, handled: r.handled })),
+        // (three different accounts in a week: the admin's list; nothing is done by itself)
+        often: this.store.reportedOften(now - REPORTS_MS, REPORTS_LEAST).flatMap((q) => (nameOf(q.user) ? [{ name: nameOf(q.user), by: q.by }] : [])),
+        clashes: this.store.nameClashes().map((u) => u.name),
+        bans: this.store.bans(now).flatMap((b) => (nameOf(b.user) ? [{ name: nameOf(b.user), until: b.until, reason: b.reason, by: nameOf(b.by), created: b.created }] : [])),
+      });
+    const body = (await this.body(req)) ?? {};
+    const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
+    if (route === 'POST /api/admin/reports') return this.store.setReportHandled(typeof body.id === 'number' ? body.id : -1, body.handled !== false) ? send(res, 200, { ok: true }) : send(res, 404, { error: 'no such report' });
+    if (route === 'POST /api/admin/drain') {
+      const minutes = body.minutes === null ? null : typeof body.minutes === 'number' && Number.isFinite(body.minutes) && body.minutes >= 0 && body.minutes <= 24 * 60 ? body.minutes : Number.NaN;
+      if (Number.isNaN(minutes)) return send(res, 400, { error: 'minutes: from 0 to 1440, or null for not after all' });
+      this.live.drain(minutes === null ? null : now + Math.round((minutes as number) * 60_000));
+      return send(res, 200, { draining: this.live.draining() });
+    }
+    if (route === 'POST /api/admin/ban' || route === 'POST /api/admin/rename') {
+      const target = NAME_RULE.test(str('name')) ? this.store.userByName(str('name')) : null;
+      if (!target) return send(res, 404, { error: 'no such player' });
+      if (route === 'POST /api/admin/ban') {
+        if (body.off === true) {
+          this.store.endBan(target.id);
+          return send(res, 200, { ok: true });
+        }
+        if (target.admin) return send(res, 400, { error: 'not an admin' });
+        const days = body.days === null || body.days === undefined ? null : typeof body.days === 'number' && body.days > 0 && body.days <= 3650 ? body.days : Number.NaN;
+        const reason = str('reason').trim();
+        if (Number.isNaN(days) || reason === '' || reason.length > REASON_MOST) return send(res, 400, { error: `a reason (up to ${REASON_MOST} characters); days: a number, or null for good` });
+        const until = days === null ? null : now + Math.round((days as number) * 24 * 3600 * 1000);
+        this.store.setBan(target.id, until, reason, admin.id, now);
+        this.live.banned(target.id, banLine({ until, reason }));
+        return send(res, 200, { ok: true, until });
+      }
+      // (another name: the one asked for, or "Player 48213"; it passes the same check as any, and is nobody else's)
+      let to = str('to');
+      for (let k = 0; k < 50 && to === ''; k++) {
+        const spare = spareName(randomBytes(4).readUInt32BE(0));
+        if (!this.store.userByKey(spare) && !this.store.userByName(spare)) to = spare;
+      }
+      const why = to === '' ? 'no name left' : playerNameWhy(to);
+      if (why) return send(res, 400, { error: why });
+      if (!this.store.renameUser(target.id, to)) return send(res, 409, { error: 'that name is taken' });
+      this.live.renamed(target.id);
+      return send(res, 200, { ok: true, name: to });
+    }
+    return send(res, 404, { error: 'no such call' });
   }
 
   /** An email on its way, not waited for: an answer takes the same time whether or not one goes. */
@@ -502,7 +724,9 @@ export class Api {
     let user = this.store.userByDiscord(du.id);
     if (!user) {
       // (a new account, named after its Discord name, made free if taken; Discord has its email confirmed)
-      const base = (du.username ?? 'player').replace(/[^A-Za-z0-9 _-]/g, '').slice(0, 16).padEnd(3, '0');
+      // (a name the check refuses, D48: "Player 48213" instead)
+      const asked = (du.username ?? 'player').replace(/[^A-Za-z0-9 _-]/g, '').trim().slice(0, 16).trim().padEnd(3, '0');
+      const base = playerNameWhy(asked) === null ? asked : spareName(randomBytes(4).readUInt32BE(0));
       for (let k = 0; k < 50 && !user; k++) user = this.store.createUser(k === 0 ? base : `${base.slice(0, 16)}${k + 1}`, null, null, du.id, this.clock());
       if (!user) return send(res, 500, { error: 'no name left for this account' });
     }
@@ -535,23 +759,32 @@ const publicMatch = (m: MatchRecordRow): Record<string, unknown> => ({
 const ownUser = (u: User): { id: number; name: string; discord: boolean; email: string | null; confirmed: boolean; admin: boolean } => ({ id: u.id, name: u.name, discord: u.discord !== null, email: u.email, confirmed: u.confirmed, admin: u.admin });
 
 function send(res: ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, {
-    'content-type': 'application/json',
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': 'authorization, content-type',
-    'access-control-allow-methods': 'GET, POST, PUT, OPTIONS',
-  });
+  if (res.headersSent || res.writableEnded) return;
+  res.writeHead(status, { 'content-type': 'application/json' });
   res.end(body === null ? '' : JSON.stringify(body));
 }
 
-async function readBody(req: IncomingMessage): Promise<Record<string, unknown> | null> {
+/** A request's body as JSON: null if there is none, if it is bigger than 16 KB, if it takes longer than `ms` to come (the request is then cut), or if it is not JSON. */
+async function readBody(req: IncomingMessage, ms: number): Promise<Record<string, unknown> | null> {
   let size = 0;
   const parts: Buffer[] = [];
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > BODY_MOST) return null;
-    parts.push(c as Buffer);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    req.destroy();
+  }, ms);
+  try {
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > BODY_MOST) return null;
+      parts.push(c as Buffer);
+    }
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
   }
+  if (late) return null;
   try {
     const v = JSON.parse(Buffer.concat(parts).toString('utf8')) as unknown;
     return v && typeof v === 'object' ? (v as Record<string, unknown>) : null;

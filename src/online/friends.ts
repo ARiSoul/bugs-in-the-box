@@ -211,6 +211,14 @@ export class Friends {
     return this.sent.get(friend);
   }
 
+  /**
+   * A friend who took an invite is not in the room (it left, or was put out): the invite it took is over, and it may
+   * be asked again. (`joined` is the last thing the server says of an invite: nothing clears it otherwise.)
+   */
+  notHere(friend: number): void {
+    if (this.sent.get(friend) === 'joined') this.sent.delete(friend);
+  }
+
   /** The requests sent, as the page lists them: a name, or the email typed on this device, never whose it is. */
   get outgoing(): { id: number; to: string; byEmail: boolean }[] {
     const emails = this.emails();
