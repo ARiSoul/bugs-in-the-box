@@ -436,6 +436,9 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
       for (let s = 0; s < seats && verdict === 'ok' && !SOLO; s++) {
         await pages[s]?.run("document.querySelector('#ending button.play').click()");
         if (!(await until(pages[s], "!__debug.online()&&!document.getElementById('hub').hidden&&!!document.querySelector('.lobby')?.isConnected", 30000))) verdict = `NO-LOBBY-AGAIN (seat ${s})`;
+        // (an account's card in the hub has the match's experience without a reload: its bar moved, or its level)
+        else if ((RANKED || FRIENDS) && !(await until(pages[s], "(()=>{const c=document.querySelector('#hub .hub-card');const u=c&&c.querySelector('.hub-xp u');return !!u&&(u.style.width!=='0.0%'||!/level 1$/.test(c.querySelector('em').textContent))})()", 10000)))
+          verdict = `CARD-OLD (seat ${s}: ${String(await pages[s]?.run("document.querySelector('#hub .hub-card').textContent+' '+(document.querySelector('#hub .hub-card .hub-xp u')||{style:{}}).style.width"))})`;
       }
     }
     if (verdict !== 'ok') failed++;

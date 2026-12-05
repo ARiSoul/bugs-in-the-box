@@ -2565,6 +2565,8 @@ session.on((m) => {
     if (m.room && m.room.state.state !== 'match' && (entering || (online && match.phase !== 'over' && leftEnd === null))) abandonMatch('', 'room');
   } else if (m.t === 'start') matchTold(m);
   else if (m.t === 'result') {
+    // (the account's level and goals moved: the hub asks for them anew)
+    hub.played();
     const state = session.room?.state;
     const seat = online?.seat ?? (state && session.room ? teamOf(state, session.room.me) : -1);
     resultLine = resultText(m, seat, online?.names) ?? '';

@@ -361,6 +361,17 @@ export class Hub {
     if (this.open) this.askGoals();
   }
 
+  /**
+   * A match of the account's ended: its experience, its player level and its goals moved on the server. What the card
+   * and the Play page's strip show is asked for anew (now if the hub is up, else when it next comes up; what is shown
+   * stays till the answer comes).
+   */
+  played(): void {
+    this.stale = true;
+    if (this.open && this.signedIn) this.askGoals();
+  }
+  private stale = false;
+
   /** Who is signed in is known anew (the account pane signed in or out, or asked the server). */
   told(me: Me | null): void {
     const was = this.me?.user.id ?? null;
@@ -411,7 +422,7 @@ export class Hub {
     void this.client.me().then((r) => {
       if (asked !== this.asked || !this.open) return;
       if (r.ok) {
-        const fresh = this.me?.user.id !== r.value.user.id || this.goals === null;
+        const fresh = this.me?.user.id !== r.value.user.id || this.goals === null || this.stale;
         this.me = r.value;
         if (this.friends.data === null) void this.friends.load();
         this.draw();
@@ -440,6 +451,7 @@ export class Hub {
     const asked = this.asked;
     void this.client.goals().then((r) => {
       if (asked !== this.asked || !this.open || !r.ok) return;
+      this.stale = false;
       this.goals = r.value;
       this.draw();
       this.play.refreshToday();
