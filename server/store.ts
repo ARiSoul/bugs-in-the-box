@@ -77,6 +77,19 @@ export interface ReportRow {
   readonly handled: boolean;
 }
 
+/**
+ * What an admin did, as kept (the history): who, when, what (JSON: `AdminWhat` of `src/net/admin.ts`), the account it
+ * was done to (if one: its names are not shown once it is deleted), and the entry that undid it (null: it stands).
+ */
+export interface AdminLogRow {
+  readonly id: number;
+  readonly at: number;
+  readonly by: number;
+  readonly target: number | null;
+  readonly what: string;
+  readonly undone: number | null;
+}
+
 /** A ban as kept: the account, till when (null: for good), why, which admin, since when. */
 export interface BanRow {
   readonly user: number;
@@ -253,6 +266,9 @@ export interface Store extends ConfigStore {
   /** A report is kept (one from an account about a name in a room and match: made again, it is the same one). */
   addReport(r: Omit<ReportRow, 'id' | 'handled'>): void;
   reports(limit: number): ReportRow[];
+  reportById(id: number): ReportRow | null;
+  /** The reports about an account, the newest first. */
+  reportsAbout(user: number, limit: number): ReportRow[];
   /** An admin dealt with a report (or not, after all). False: no such report. */
   setReportHandled(id: number, on: boolean): boolean;
   /** The accounts that `least` or more different accounts reported since `since`, in reports not dealt with: the most reported first. */
@@ -263,6 +279,14 @@ export interface Store extends ConfigStore {
   /** An account's ban, if it holds at `now`. */
   banOf(user: number, now: number): BanRow | null;
   bans(now: number): BanRow[];
+  /** What an admin did is written down; its id. */
+  addAdminLog(e: Omit<AdminLogRow, 'id' | 'undone'>): number;
+  /** The history, the newest first. */
+  adminLog(offset: number, limit: number): AdminLogRow[];
+  adminLogCount(): number;
+  adminLogById(id: number): AdminLogRow | null;
+  /** An entry was undone, by the entry `by`. */
+  setAdminLogUndone(id: number, by: number): void;
   /** An account left a ranked match (§11.4). */
   rankedLeft(user: number, at: number): void;
   /** When an account left ranked matches, from `since` on, the oldest first. */
@@ -430,7 +454,35 @@ export class SqliteStore implements Store {
       );
       CREATE INDEX IF NOT EXISTS ranked_leaves_user ON ranked_leaves (user, at);
     `);
+    // (what admins did, for the admin page's history and its undo)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS admin_log (
+        id INTEGER PRIMARY KEY,
+        at INTEGER NOT NULL, by INTEGER NOT NULL, target INTEGER, what TEXT NOT NULL, undone INTEGER
+      );
+    `);
     this.keys();
+  }
+
+  addAdminLog(e: Omit<AdminLogRow, 'id' | 'undone'>): number {
+    return Number(this.db.prepare('INSERT INTO admin_log (at, by, target, what) VALUES (?, ?, ?, ?)').run(e.at, e.by, e.target, e.what).lastInsertRowid);
+  }
+
+  adminLog(offset: number, limit: number): AdminLogRow[] {
+    return (this.db.prepare('SELECT id, at, by, target, what, undone FROM admin_log ORDER BY id DESC LIMIT ? OFFSET ?').all(limit, offset) as Record<string, unknown>[]).map(logRow);
+  }
+
+  adminLogCount(): number {
+    return Number((this.db.prepare('SELECT COUNT(*) AS n FROM admin_log').get() as { n: number }).n);
+  }
+
+  adminLogById(id: number): AdminLogRow | null {
+    const r = this.db.prepare('SELECT id, at, by, target, what, undone FROM admin_log WHERE id = ?').get(id) as Record<string, unknown> | undefined;
+    return r ? logRow(r) : null;
+  }
+
+  setAdminLogUndone(id: number, by: number): void {
+    this.db.prepare('UPDATE admin_log SET undone = ? WHERE id = ?').run(by, id);
   }
 
   rankedLeft(user: number, at: number): void {
@@ -625,7 +677,16 @@ export class SqliteStore implements Store {
   }
 
   reports(limit: number): ReportRow[] {
-    return (this.db.prepare('SELECT id, by_user, about_user, about_name, room, match, reason, created, handled FROM reports ORDER BY id DESC LIMIT ?').all(limit) as Record<string, unknown>[]).map((r) => ({ id: Number(r.id), by: Number(r.by_user), about: r.about_user === null ? null : Number(r.about_user), aboutName: String(r.about_name), room: String(r.room), match: r.match === null ? null : Number(r.match), reason: String(r.reason), created: Number(r.created), handled: Number(r.handled) === 1 }));
+    return (this.db.prepare(`SELECT ${REPORT_COLS} FROM reports ORDER BY id DESC LIMIT ?`).all(limit) as Record<string, unknown>[]).map(report);
+  }
+
+  reportById(id: number): ReportRow | null {
+    const r = this.db.prepare(`SELECT ${REPORT_COLS} FROM reports WHERE id = ?`).get(id) as Record<string, unknown> | undefined;
+    return r ? report(r) : null;
+  }
+
+  reportsAbout(u: number, limit: number): ReportRow[] {
+    return (this.db.prepare(`SELECT ${REPORT_COLS} FROM reports WHERE about_user = ? ORDER BY id DESC LIMIT ?`).all(u, limit) as Record<string, unknown>[]).map(report);
   }
 
   seenOf(u: number): number | null {
@@ -868,6 +929,9 @@ export class SqliteStore implements Store {
   }
 }
 
+const REPORT_COLS = 'id, by_user, about_user, about_name, room, match, reason, created, handled';
+const report = (r: Record<string, unknown>): ReportRow => ({ id: Number(r.id), by: Number(r.by_user), about: r.about_user === null ? null : Number(r.about_user), aboutName: String(r.about_name), room: String(r.room), match: r.match === null ? null : Number(r.match), reason: String(r.reason), created: Number(r.created), handled: Number(r.handled) === 1 });
+const logRow = (r: Record<string, unknown>): AdminLogRow => ({ id: Number(r.id), at: Number(r.at), by: Number(r.by), target: r.target === null ? null : Number(r.target), what: String(r.what), undone: r.undone === null ? null : Number(r.undone) });
 const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined, cancelled';
 const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined), cancelled: r.cancelled !== null && r.cancelled !== undefined });
 const ban = (r: Record<string, unknown>): BanRow => ({ user: Number(r.user), until: r.until === null ? null : Number(r.until), reason: String(r.reason), by: Number(r.by), created: Number(r.created) });
