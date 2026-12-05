@@ -101,8 +101,6 @@ export class Online implements RoomHost {
   scenario: (not?: string) => string;
   seats: () => number;
   log: (line: string) => void;
-  /** When each account left a ranked match, in the last day (§11.4). In memory, as the rooms are. */
-  private readonly leaves = new Map<number, number[]>();
   /** A guest's last match, held for the account it may become on that connection (D65): by the guest's key. */
   private readonly heldGuests = new Map<string, { held: HeldMatch; until: number }>();
   private readonly lobbyConfig: LobbyConfig;
@@ -302,16 +300,13 @@ export class Online implements RoomHost {
 
   // ---- ranked: who left too often (§11.4) ----
 
+  /** When an account left ranked matches this UTC day: kept in the store, so a restart keeps them; a new day has none. */
   private leavesToday(user: number, now: number): number[] {
-    const day = Math.floor(now / DAY);
-    const list = (this.leaves.get(user) ?? []).filter((t) => Math.floor(t / DAY) === day);
-    if (list.length > 0) this.leaves.set(user, list);
-    else this.leaves.delete(user);
-    return list;
+    return this.store.rankedLeaves(user, Math.floor(now / DAY) * DAY);
   }
 
   leftRanked(user: number, now: number): void {
-    this.leaves.set(user, [...this.leavesToday(user, now), now]);
+    this.store.rankedLeft(user, now);
     this.log(`[leave] account ${user} left a ranked match (${this.leavesToday(user, now).length} today)`);
   }
 
@@ -463,7 +458,6 @@ export class Online implements RoomHost {
       c.wire.close();
     }
     this.goneAt.delete(user);
-    this.leaves.delete(user);
     this.invites = this.invites.filter((q) => q.from !== user && q.to !== user);
     this.log(`[delete] account ${user}`);
   }
@@ -910,7 +904,6 @@ export class Online implements RoomHost {
       this.invitedHour.sweep(now);
       for (const [key, at] of this.invitedAt) if (now - at >= SOCIAL.inviteAgainMs) this.invitedAt.delete(key);
       for (const [key, kept] of this.heldGuests) if (now >= kept.until) this.heldGuests.delete(key);
-      for (const user of [...this.leaves.keys()]) this.leavesToday(user, now);
     }
   }
 

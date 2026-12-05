@@ -7,6 +7,7 @@ import { hasBadWord, isReserved, nameKey, spareKey } from './names';
 export const SESSION_MS = 30 * 24 * 3600 * 1000;
 export const SESSION_SLIDE_MS = 15 * 24 * 3600 * 1000;
 /** The name a deleted account's rows in kept matches carry (§11.7). */
+const DAY_MS = 24 * 3600 * 1000;
 export const DELETED_NAME = 'Deleted player';
 
 /** A player's account, as the server keeps it (never with its password). */
@@ -258,7 +259,14 @@ export interface Store extends ConfigStore {
   /** An account's ban, if it holds at `now`. */
   banOf(user: number, now: number): BanRow | null;
   bans(now: number): BanRow[];
-  /** What is out of date goes (§10.8): sessions, links, requests and bans whose time is over. How many rows went. */
+  /** An account left a ranked match (§11.4). */
+  rankedLeft(user: number, at: number): void;
+  /** When an account left ranked matches, from `since` on, the oldest first. */
+  rankedLeaves(user: number, since: number): number[];
+  /**
+   * What is out of date goes (§10.8): sessions, links, requests and bans whose time is over, and the ranked leaves of
+   * the days before `now`'s (UTC). How many rows went.
+   */
   sweep(now: number): number;
   /** When an account was last on the online side (null: never). */
   seenOf(user: number): number | null;
@@ -410,7 +418,22 @@ export class SqliteStore implements Store {
         until INTEGER, reason TEXT NOT NULL, by INTEGER NOT NULL, created INTEGER NOT NULL
       );
     `);
+    // (the ranked leaves of the day, §11.4: kept here, so a restart does not forgive them)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS ranked_leaves (
+        user INTEGER NOT NULL REFERENCES users(id), at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ranked_leaves_user ON ranked_leaves (user, at);
+    `);
     this.keys();
+  }
+
+  rankedLeft(user: number, at: number): void {
+    this.db.prepare('INSERT INTO ranked_leaves (user, at) VALUES (?, ?)').run(user, at);
+  }
+
+  rankedLeaves(user: number, since: number): number[] {
+    return (this.db.prepare('SELECT at FROM ranked_leaves WHERE user = ? AND at >= ? ORDER BY at').all(user, since) as { at: number }[]).map((r) => r.at);
   }
 
   /**
@@ -457,7 +480,7 @@ export class SqliteStore implements Store {
   deleteUser(u: number, hash: string | null, now: number): void {
     this.db.exec('BEGIN');
     try {
-      for (const t of ['sessions', 'links', 'profiles', 'growth', 'ratings', 'goal_slots', 'goal_progress', 'rerolls', 'rewards', 'boons', 'bans']) this.db.prepare(`DELETE FROM ${t} WHERE user = ?`).run(u);
+      for (const t of ['sessions', 'links', 'profiles', 'growth', 'ratings', 'goal_slots', 'goal_progress', 'rerolls', 'rewards', 'boons', 'bans', 'ranked_leaves']) this.db.prepare(`DELETE FROM ${t} WHERE user = ?`).run(u);
       this.db.prepare('DELETE FROM friends WHERE a = ? OR b = ?').run(u, u);
       this.db.prepare('DELETE FROM friend_requests WHERE from_user = ? OR to_user = ? OR (to_email_hash IS NOT NULL AND to_email_hash = ?)').run(u, u, hash);
       this.db.prepare('DELETE FROM blocks WHERE user = ? OR blocked = ?').run(u, u);
@@ -522,6 +545,7 @@ export class SqliteStore implements Store {
   sweep(now: number): number {
     let n = 0;
     for (const sql of ['DELETE FROM sessions WHERE expires <= ?', 'DELETE FROM links WHERE expires <= ?', 'DELETE FROM friend_requests WHERE expires <= ?', 'DELETE FROM bans WHERE until IS NOT NULL AND until <= ?']) n += Number(this.db.prepare(sql).run(now).changes);
+    n += Number(this.db.prepare('DELETE FROM ranked_leaves WHERE at < ?').run(Math.floor(now / DAY_MS) * DAY_MS).changes);
     return n;
   }
 
