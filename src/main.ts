@@ -2314,6 +2314,9 @@ function openSetup(to?: Screen, shown = true): void {
   heroes.count(rules.teams);
   menuColors(rules.teams);
   for (let i = 0; i < rules.teams; i++) heroes.set(i, picked[i], 0.25 + i * 0.22);
+  // (in a room, the picture is the room's: its seats' fighters, not the local choice's, which would show a hidden pick's place taken)
+  roomHeroes = '';
+  if (session.room) roomPicture(session.room.state);
   if (shown) router.enter(to);
 }
 /** The menu's two colours over the picture: the first team's on the left, the last's on the right. */
@@ -2507,7 +2510,8 @@ function callBack(text: string): void {
 function roomPicture(state: RoomState): void {
   if (!menus.setup || entering || online) return;
   const seats = state.slots.filter((q) => q.state !== 'closed');
-  const key = seats.map((q) => (q.state === 'open' ? '' : q.species)).join();
+  // (a pick that is hidden from this side, in a ranked room: '?', and a dark shape for it, D62)
+  const key = seats.map((q) => (q.state === 'open' ? '' : q.species || '?')).join();
   if (key === roomHeroes) return;
   const fresh = roomHeroes === '' || roomHeroes.split(',').length !== seats.length;
   roomHeroes = key;
@@ -2517,6 +2521,7 @@ function roomPicture(state: RoomState): void {
   seats.forEach((q, i) => {
     const species = SPECIES.find((s) => s.id === q.species);
     if (q.state !== 'open' && species) heroes.set(i, species, fresh ? 0.1 + i * 0.12 : 0);
+    else if (q.state !== 'open' && q.species === '') heroes.hide(i, fresh ? 0.1 + i * 0.12 : 0);
   });
 }
 /** The connection, the room or its countdown changed. */
@@ -2637,6 +2642,13 @@ function matchTold(m: ToClient2Of<'start'>): void {
   o.onLost = (why) => roomLost(o, why);
   entering = { match: o };
   takeRoomSetup(o);
+  // (what was hidden shows now, each team in the seat it drew: the dark shapes leap out, the fighters drop in)
+  if (room.state.ranked) {
+    heroes.count(Math.max(2, m.setup.teams.length));
+    m.setup.teams.forEach((_, i) => {
+      if (heroes.showing(i) !== picked[i].id) heroes.set(i, picked[i], 0.1 + i * 0.12);
+    });
+  }
   // (a ranked match: the seats were drawn and the other's team shows only now, D37, D62; said while the map comes)
   const other = m.setup.teams.findIndex((_, i) => i !== m.seat);
   roomSay(room.state.ranked && m.setup.teams.length === 2 ? `You are ${SIDES[m.seat].name}. ${o.names[other] || 'The other player'} plays ${PLURAL[m.setup.teams[other].species] ?? 'the other team'}. Warming up the box` : 'warming up the box');

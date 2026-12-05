@@ -43,11 +43,33 @@ interface Fighter {
   leaving: boolean;
 }
 
+/**
+ * A pick that is hidden (a ranked room's, until its match starts): one dark shape with a question mark, the same for
+ * every species and of one size, so that it tells nothing of what stands behind it.
+ */
+interface Shade {
+  stand: THREE.Group;
+  /** Whether it stands for its side now. */
+  up: boolean;
+  x: number;
+  z: number;
+  y: number;
+  vy: number;
+  landed: boolean;
+  leaving: boolean;
+  squash: number;
+}
+
 interface Side {
   home: number;
   fighter: Fighter | null;
   old: Fighter[];
+  shade: Shade;
 }
+
+/** The hidden pick's shape: how tall its half is to its half width, and where its mark sits on its front. */
+const SHADE_TALL = 1.28;
+const SHADE_SIZE = 1.05;
 
 /**
  * The fighters of the menus, large, on a circuit board over the picture: they drop in, breathe, blink, look at the pointer,
@@ -57,12 +79,7 @@ interface Side {
 export class Heroes {
   readonly stage = new HeroStage(LEVEL);
   /** Up to four sides; `n` of them in this menu (their homes spread across, -1 the far left, 1 the far right). */
-  private readonly sides: Side[] = [
-    { home: -1, fighter: null, old: [] },
-    { home: 1, fighter: null, old: [] },
-    { home: 0, fighter: null, old: [] },
-    { home: 0, fighter: null, old: [] },
-  ];
+  private readonly sides: Side[];
   private n = 2;
   /** Every fighter that was made, kept: showing one again costs nothing. */
   private readonly made = new Map<string, { view: BugView; face: Face; stand: THREE.Group }>();
@@ -96,6 +113,30 @@ export class Heroes {
 
   constructor(private readonly layer: MenuLayer) {
     const { scene } = layer;
+    // (the hidden picks: four of one shape, sharing its geometry and its two materials)
+    const body = new THREE.SphereGeometry(1, 28, 20);
+    const dark = new THREE.MeshStandardNodeMaterial({ color: 0x08090d, roughness: 0.55, metalness: 0.1 });
+    const mark = new THREE.MeshBasicNodeMaterial({ color: 0xffc46b });
+    const hook = new THREE.TorusGeometry(0.2, 0.055, 8, 20, Math.PI * 1.5);
+    const stem = new THREE.CylinderGeometry(0.055, 0.055, 0.2, 8);
+    const dot = new THREE.SphereGeometry(0.07, 10, 8);
+    this.sides = [-1, 1, 0, 0].map((home) => {
+      const stand = new THREE.Group();
+      const egg = new THREE.Mesh(body, dark);
+      egg.scale.set(1, SHADE_TALL, 1);
+      egg.castShadow = egg.receiveShadow = true;
+      const h = new THREE.Mesh(hook, mark);
+      h.rotation.z = -Math.PI / 2;
+      h.position.set(0, 0.42, 1.0);
+      const s = new THREE.Mesh(stem, mark);
+      s.position.set(0, 0.14, 1.03);
+      const d = new THREE.Mesh(dot, mark);
+      d.position.set(0, -0.14, 1.03);
+      stand.add(egg, h, s, d);
+      stand.visible = false;
+      scene.add(stand);
+      return { home, fighter: null, old: [], shade: { stand, up: false, x: 0, z: 0, y: 0, vy: 0, landed: false, leaving: false, squash: 0 } };
+    });
     this.stage.setMap('pc-case');
     scene.add(this.stage.root, new THREE.HemisphereLight(0xb4c8ff, 0x1c1410, 0.45));
     this.key.position.set(0, 10, 9);
@@ -131,23 +172,49 @@ export class Heroes {
         this.drop(s.fighter);
         s.fighter = null;
       }
+      if (i >= this.n) s.shade.up = s.shade.stand.visible = false;
     }
   }
 
-  /** Whether a side has its fighter. */
+  /** Whether a side has its fighter (or the shape of a hidden one). */
   has(side: number): boolean {
-    return this.sides[side]?.fighter != null;
+    return this.sides[side]?.fighter != null || this.sides[side]?.shade.up === true;
+  }
+
+  /** What stands for a side: a species' id, 'hidden' (the dark shape), '' (nothing). */
+  showing(side: number): string {
+    const s = this.sides[side];
+    return !s ? '' : s.shade.up ? 'hidden' : (s.fighter?.bug.species.id ?? '');
+  }
+
+  /** A side's pick is hidden from now on: the fighter there leaps out, the dark shape drops in. */
+  hide(side: number, delay = 0): void {
+    const s = this.sides[side];
+    if (s.fighter) {
+      this.leave(s);
+      s.fighter = null;
+    }
+    const k = s.shade;
+    if (k.up && !k.leaving) return;
+    Object.assign(k, { up: true, x: this.place(side), z: this.depth(side), y: 9 + delay * 30, vy: -6, landed: false, leaving: false, squash: 0 });
+    k.stand.visible = true;
+  }
+
+  private leave(s: Side): void {
+    const f = s.fighter;
+    if (!f) return;
+    f.leaving = true;
+    f.vy = 24;
+    f.y = 0.01;
+    s.old.push(f);
   }
 
   /** The fighter of a side from now on: the one there leaps out, the new one drops in. */
   set(side: number, species: BugSpecies, delay = 0): void {
     const s = this.sides[side];
-    if (s.fighter) {
-      s.fighter.leaving = true;
-      s.fighter.vy = 24;
-      s.fighter.y = 0.01;
-      s.old.push(s.fighter);
-    }
+    this.leave(s);
+    // (the shape of a hidden pick goes as a fighter does)
+    if (s.shade.up && !s.shade.leaving) Object.assign(s.shade, { leaving: true, vy: 24, y: Math.max(s.shade.y, 0.01) });
     const bug = new Bug(species);
     bug.grounded = true;
     const { view, face, stand } = this.make(side, species);
@@ -184,6 +251,10 @@ export class Heroes {
         this.make(i, s).stand.visible = true;
         this.make(i, s).stand.position.set(i * 3 - 4.5, 0, 0);
       }
+    for (const [i, s] of this.sides.entries()) {
+      s.shade.stand.visible = true;
+      s.shade.stand.position.set(i * 3 - 4.5, 0, -2);
+    }
     this.stage.setMap(map);
     this.pieces.visible = true;
   }
@@ -207,6 +278,7 @@ export class Heroes {
         // (and what a face shows only when used: an open mouth, a cry, lids)
         for (const o of k.face.hidden?.() ?? []) show(o);
       }
+      for (const s of this.sides) show(s.shade.stand);
       this.stage.showAll(maps, show);
       show(this.pieces);
       this.layer.scene.traverse((o) => {
@@ -224,6 +296,7 @@ export class Heroes {
 
   rest(map: string): void {
     for (const k of this.made.values()) k.stand.visible = false;
+    for (const s of this.sides) s.shade.up = s.shade.stand.visible = false;
     this.pieces.visible = false;
     this.stage.setMap(map);
   }
@@ -248,6 +321,7 @@ export class Heroes {
       for (const f of [...s.old, s.fighter]) f && this.drop(f);
       s.old.length = 0;
       s.fighter = null;
+      s.shade.up = s.shade.stand.visible = false;
     }
     this.charging = -1;
     this.raining = this.shake = this.gloom = 0;
@@ -358,6 +432,7 @@ export class Heroes {
           s.old.splice(k, 1);
         }
       }
+      if (s.shade.up) this.shadow(s, s.shade, dt, i);
     });
     if (this.raining > 0) this.rain(dt);
   }
@@ -450,6 +525,38 @@ export class Heroes {
     const squint = crouch * 0.3;
     f.face.blink(Math.max(squint, f.blink < 0 ? Math.sin(Math.PI * Math.min(1, -f.blink / 0.16)) : 0));
     f.face.jaws(Math.max(g * (0.75 + 0.25 * Math.sin(this.time * 30)), rush ? 1 : 0, 0.12 + 0.12 * Math.sin(this.time * 1.7 + side * 2)));
+  }
+
+  /** The shape of a hidden pick: it drops in, stands and breathes, turns a little to the pointer, and leaps out. */
+  private shadow(s: Side, k: Shade, dt: number, side: number): void {
+    if (!k.leaving && k.landed) {
+      k.x += (this.place(side) - k.x) * (1 - Math.exp(-dt * 5));
+      k.z += (this.depth(side) - k.z) * (1 - Math.exp(-dt * 5));
+    }
+    if (k.y > 0 || k.vy !== 0) {
+      k.vy -= GRAVITY * dt * (k.leaving ? 0.2 : 1);
+      k.y = Math.max(0, k.y + k.vy * dt);
+      if (k.y === 0 && k.vy < 0) {
+        k.squash = Math.min(1, -k.vy / 22);
+        if (!k.landed) {
+          k.landed = true;
+          this.shake = Math.max(this.shake, 0.4);
+          this.stage.ring(k.x, k.z, COLORS[side] ?? COLORS[0]);
+          this.onLand(side);
+        }
+        k.vy = 0;
+      }
+    }
+    if (k.leaving && k.y > 10) {
+      k.up = k.leaving = k.stand.visible = false;
+      return;
+    }
+    k.squash *= Math.exp(-dt * 7);
+    const size = SHADE_SIZE * (this.n === 2 ? 1 : this.n === 3 ? 0.8 : 0.7);
+    const press = 1 - 0.22 * k.squash + 0.012 * Math.sin(this.time * 2.1 + side * 1.4);
+    k.stand.scale.set(size * (2 - press), size * press, size * (2 - press));
+    k.stand.position.set(k.x, LEVEL + SHADE_TALL * size * press + k.y, k.z);
+    k.stand.rotation.y = -s.home * 0.35 + this.look.x * 0.14 + Math.sin(this.time * 0.5 + side * 2) * 0.05;
   }
 
   private gesture(f: Fighter, dt: number, side: number): void {

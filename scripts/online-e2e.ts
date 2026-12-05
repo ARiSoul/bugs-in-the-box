@@ -351,6 +351,9 @@ for (const sc of once ? SCENARIOS.slice(0, 1) : SCENARIOS) {
       await sleep(500);
       const hidden = await pages[s]?.run("(()=>{const r=__debug.session.room;const o=r.state.slots.filter((q)=>q.state==='player'&&q.member!==r.me);return o.length===1&&o.every((q)=>q.species===''&&q.classes.length===0)&&!/(ant|spider|cockroach|bee)/.test(JSON.stringify(o))})()");
       if (hidden !== true) why = `PICK-SHOWN (seat ${s})`;
+      // (nor does the menus' picture: its own fighter, and a dark shape for the other's, the same whatever it hides)
+      const drawn = String(await pages[s]?.run("(()=>{const r=__debug.session.room;return r.state.slots.filter((q)=>q.state!=='closed').map((q,i)=>(q.member===r.me?'own':'other')+':'+__debug.heroes.showing(i)).join()})()"));
+      if (!why && !/^(own:(ant|spider|cockroach|bee),other:hidden|other:hidden,own:(ant|spider|cockroach|bee))$/.test(drawn)) why = `PICK-DRAWN (seat ${s}: ${drawn})`;
     }
     if (!why && RANKED) {
       const kicked = await ask(pages[0], { t: 'lobby.kick', member: Number(await pages[1]?.run('__debug.session.room.me')) });
