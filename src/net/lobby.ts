@@ -120,6 +120,11 @@ export interface Lobby {
   /** A Quick Match room whose player chose to play the computer (D56): it may look for a player again (§3.8). */
   readonly soloed: boolean;
   readonly ranked: boolean;
+  /**
+   * What the room played before it turned ranked (the map and the rules the ranked preset wrote over): they come back
+   * when it turns casual again. Null: it is casual, or it was made ranked (what is there is then its casual start).
+   */
+  readonly casual: (Rules & { readonly scenario: string }) | null;
   readonly rated: { readonly on: boolean; readonly why?: string };
   readonly visibility: Visibility;
   /** The host locked it (a match locks it by itself: see `viewOf`). */
@@ -439,6 +444,24 @@ function applyRules(d: Draft, r: Rules): string[] {
   return what;
 }
 
+/**
+ * A ranked room turns casual: the map and the rules it had before it turned ranked come back (a new seed for a map
+ * that changes). A room made ranked has none: what it plays stays, as its casual start. What changed, by name.
+ */
+function backToCasual(d: Draft, now: number, draw: Draw): string[] {
+  const was = d.casual;
+  d.casual = null;
+  if (!was) return [];
+  const what = applyRules(d, was);
+  if (knownScenario(was.scenario) && was.scenario !== d.options.scenario) {
+    d.options.scenario = was.scenario;
+    d.options.seed = uint(draw.seed ?? d.options.seed);
+    newMap(d, now, false);
+    what.push('scenario');
+  }
+  return what;
+}
+
 // ---- making a room ----
 
 /** What a room is made with (`room.create`, or Quick Match: `auto`). */
@@ -488,6 +511,7 @@ export function createLobby(room: NewRoom, host: Identity, now: number, draw: Dr
     auto,
     soloed: false,
     ranked,
+    casual: null,
     rated: { on: ranked },
     visibility: room.solo !== undefined ? 'private' : (room.visibility ?? 'public'),
     hostLocked: false,
@@ -646,6 +670,8 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
           if (d.slots.some((s) => s.state === 'computer')) return no('ranked-computers', 'no computers in a ranked room');
           if (teamsOf(d) !== TEAMS_LEAST) return no('ranked-teams', 'a ranked room has two teams');
           if (!d.members.every(mayRank)) return no('ranked-members', 'every member needs an account with a confirmed email');
+          const o = d.options;
+          d.casual = { scenario: o.scenario, bugs: o.bugs, turnSeconds: o.turnSeconds, wind: o.wind, boxes: o.boxes, levels: o.levels };
           what.push(...applyRules(d, d.cfg.ranked));
           // (the map is the server's too: D35)
           const sc = knownScenario(draw.scenario) ? draw.scenario : d.options.scenario;
@@ -653,7 +679,7 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
           d.options.scenario = sc;
           d.options.seed = uint(draw.seed ?? d.options.seed);
           newMap(d, now, false);
-        }
+        } else what.push(...backToCasual(d, now, draw));
         d.ranked = a.on;
         d.rated = { on: a.on };
         unreadyAll(d);
@@ -872,7 +898,8 @@ export function reduce(lobby: Lobby, who: number, action: LobbyAction, now: numb
         if (d.members.length !== 1) return no('not-alone', 'someone else is here');
         d.ranked = false;
         d.rated = { on: false };
-        const what = ['ranked', ...applyRules(d, d.cfg.quick)];
+        // (a room that was casual before it was ranked plays what it played then; one made ranked, Quick Match's rules)
+        const what = ['ranked', ...(d.casual ? backToCasual(d, now, draw) : applyRules(d, d.cfg.quick))];
         unreadyAll(d);
         events.push({ e: 'changed', what });
         return true;
@@ -1105,6 +1132,7 @@ export function lobbyOf(view: RoomState, mine?: Mine, cfg: LobbyConfig = DEFAULT
     auto: view.auto,
     soloed: view.soloed === true,
     ranked: view.ranked,
+    casual: null,
     rated: view.rated,
     visibility: view.visibility,
     hostLocked: inRoom && view.locked,

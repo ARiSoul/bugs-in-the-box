@@ -10,7 +10,31 @@ import { WEAPONS } from '../src/game/weapons';
 import type { Inputs, ToClient, ToServer } from '../src/net/protocol';
 import { EVERY, type MatchSetup } from '../src/sim/record';
 import { setUp } from '../src/sim/replay';
-import type { Seat } from './room';
+import type { User } from './store';
+import type { Growth } from '../src/game/progress';
+
+/** One end of a connection, as a match sees it. */
+export interface Peer {
+  send(m: ToClient): void;
+}
+
+/** A seat of a match: who has it, and whether they are there. */
+export interface Seat {
+  readonly token: string;
+  name: string;
+  peer: Peer | null;
+  growths?: Readonly<Record<string, Growth>>;
+  /** The names its player gives its bugs, by species. */
+  names?: Readonly<Record<string, readonly string[]>>;
+  /** Its player's account (none: a guest). */
+  user: User | null;
+  /** The computer plays it, from the start (its skill's id); a solo room's. */
+  computer?: string;
+  /** When its connection last sat (ms, the room's clock): since then its page loads. */
+  sat: number;
+  /** It said its match is made, before the room's match began (a match that is on keeps this itself). */
+  made: boolean;
+}
 
 /**
  * The server keeps the clock: the seat whose turn it is must give its ticks. Gone (its connection closed) for

@@ -11,7 +11,7 @@ import type { InviteState, Presence } from './social';
 /**
  * Protocol 2: what clients and the room server say to each other once a room has a lobby (docs/ONLINE_PLAN.md, §10).
  * One connection for the whole online side, which says who it is once (`hello`); rooms with members and slots; the
- * lobby's requests; and the match's own messages, which are protocol 1's (their types are taken from there, not made
+ * lobby's requests; and the match's own messages, which are `protocol.ts`'s (their types are taken from there, not made
  * again). Pure data and its readers, shared by the game and the server. A reader gives a typed value or nothing: every
  * field checked, every length bounded, what is not known dropped, nothing a client sent ever taken as it came.
  */
@@ -219,7 +219,7 @@ type ToServerBody =
   | { readonly t: 'invite.seen'; readonly code: string; readonly how: 'seen' | 'dismissed' }
   /** A quick chat line, by its id. */
   | { readonly t: 'say'; readonly line: string }
-  // the match (protocol 1's, but for names: §10.4)
+  // the match (`protocol.ts`'s, but for names: §10.4)
   | Inputs
   | { readonly t: 'check'; readonly tick: number; readonly digest: string }
   | Hold
@@ -250,7 +250,7 @@ export type ClosedCode = 'empty' | 'idle' | 'restart' | 'broken';
 
 type Result1 = Extract<ToClient, { readonly t: 'result' }>;
 /**
- * Protocol 1's result, and, for each player: whether its match was rated and why not (`daily-cap`: the day's rated
+ * The match's result (`protocol.ts`), and, for each player: whether its match was rated and why not (`daily-cap`: the day's rated
  * games against that player are played; `early-leave`: the other left before the match was worth a gain, D38;
  * `no-result`: nobody was there to end it), whether it is out of the match and how (`leave`: it said so; `gone`: it
  * was waited for and did not come back; `desync`: its game went out of step twice), what a guest's would give an
@@ -299,7 +299,7 @@ export type ToClient2 =
   | { readonly t: 'claimed'; readonly xp: number; readonly goals: readonly GoalMoved[] }
   /** A ranked match waits for `seat`'s player, gone or silent, until `until` (server ms); null: it is back (D64). */
   | { readonly t: 'waiting'; readonly seat: number; readonly until: number | null }
-  // the match (protocol 1's)
+  // the match (`protocol.ts`'s)
   | Extract<ToClient, { readonly t: 'inputs' | 'held' | 'standIn' | 'desync' | 'goal' | 'refused' }>
   | Result2
   /** A fault of the server's own simulation: the match does not count (D36). */
@@ -607,7 +607,7 @@ export function readRoomState(v: unknown): RoomState | null {
   };
 }
 
-// (`goal` is protocol 1's, where it has it)
+// (`goal` is `protocol.ts`'s, where it has it)
 const TO_CLIENT: readonly string[] = ['welcome', 'bye', 'ping', 'notice', 'ok', 'no', 'rooms', 'room', 'room.changed', 'countdown', 'start', 'closed', 'kicked', 'said', 'invite', 'invite.state', 'presence', 'social', 'away', 'claimed', 'waiting', 'inputs', 'held', 'standIn', 'desync', 'goal', 'refused', 'result', 'fault'];
 
 /**

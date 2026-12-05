@@ -12,6 +12,8 @@ export interface FriendsPageHooks extends Pick<PersonHooks, 'signedIn' | 'say' |
   /** Invite a friend into the room this player is in; what it resolves with says why not ('': sent). */
   invite(name: string): Promise<string>;
   onPick(strong: boolean): void;
+  /** Ask before something that is not taken back by a press (a friend removed). */
+  sure(question: string): boolean;
 }
 
 /**
@@ -97,6 +99,11 @@ export class FriendsPage {
     // (an invite: to one who is online, from a lobby this player may invite into; "sent" and "seen" still stand)
     if (f.presence.status !== 'offline' && this.hooks.mayInvite() && sent !== 'sent' && sent !== 'seen' && sent !== 'joined')
       row.append(this.small('Invite', `Invite ${f.name} into your room`, () => void this.hooks.invite(f.name).then((why) => this.said(why))));
+    row.append(
+      this.small('Remove', `Remove ${f.name} from your friends: they are not told`, () => {
+        if (this.hooks.sure(`Remove ${f.name} from your friends? They are not told.`)) void this.friends.remove(f.name).then((t) => this.said(t));
+      }),
+    );
     row.append(this.small('Block', `Block ${f.name}: they are no friend any more, and are not told`, () => void this.friends.block(f.name, true).then((t) => this.said(t))));
     return row;
   }
@@ -114,7 +121,7 @@ export class FriendsPage {
     });
     const outgoing = f.outgoing.map((r) => {
       const row = el('div', 'friend-row request out');
-      row.append(el('b', '', r.to), el('span', '', r.byEmail ? 'request sent by email: if a player uses it, they will see it' : 'request sent'));
+      row.append(el('b', '', r.to), el('span', '', r.byEmail ? 'request sent by email: if a player uses it, they will see it' : 'request sent'), this.small('Cancel', `Cancel your request to ${r.to}`, () => void f.cancel(r.id).then((t) => this.said(t))));
       return row;
     });
     const recent = f.recent.map((name) => {

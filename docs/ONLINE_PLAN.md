@@ -743,6 +743,12 @@ One field on the Friends page: "Account name or email".
   email never does**: it stays a request like any other, answered by a person. (Otherwise A, holding a request from
   B, could type an email and learn from the instant friendship that it is B's.)
 - Requests are answered Accept, Decline (silent: the requester is not told), or Block.
+- (Added after P5, the owner's wish.) A sender may **cancel** a request it sent, by name or by email: it goes from
+  its list, and from the target's. Only its sender may; anyone else's id is "No such request". The answer is the same
+  whatever became of the request and whoever the email is of (nobody is looked up). One that was declined stays kept
+  (the 30 days still hold), out of the sender's list only.
+- (Added after P5.) A friend may be **removed** (Friends page, behind a confirm). The other is not told: they are no
+  longer friends at its next fetch, as with Block. Nothing else changes; either may ask again.
 
 ### 7.2 Presence
 

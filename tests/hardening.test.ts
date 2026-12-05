@@ -10,7 +10,7 @@ import { Brain, SKILLS } from '../src/game/brain';
 import { Match, NO_INPUT, type MatchInput } from '../src/game/match';
 import { computerGrowth } from '../src/game/progress';
 import { SPECIES } from '../src/game/species';
-import { INPUT_FIELDS, isInputChange, readToServer } from '../src/net/protocol';
+import { INPUT_FIELDS, isInputChange } from '../src/net/protocol';
 import { PROTOCOL2, readToServer2 } from '../src/net/protocol2';
 import { copyInput, GONE, inputChange } from '../src/sim/record';
 import { SCENARIOS } from '../src/terrain/scenarios';
@@ -19,6 +19,9 @@ import { Api, banLine, hashPassword, REPORTS_LEAST } from '../server/api';
 import { addressOf, originOk } from '../server/front';
 import { DRAIN_LAST_MS, LIMITS } from '../server/limits';
 import { LogMailer } from '../server/mail';
+import { Config } from '../server/config';
+import { Online } from '../server/online';
+import { Results } from '../server/results';
 import { bugNameOk, hasBadWord, isReserved, nameKey, playerNameWhy, spareName } from '../server/names';
 import { DELETED_NAME, SESSION_MS, SESSION_SLIDE_MS, SqliteStore, type User } from '../server/store';
 import { Client, guest, idle, makeRoom, startMatch, world, type World } from './helpers/online';
@@ -136,6 +139,8 @@ describe('names (D48)', () => {
       old.close();
       const store = new SqliteStore(path);
       expect(store.notes).toHaveLength(2);
+      // (a table that came later is there, empty)
+      expect(store.rankedLeaves(1, 0)).toEqual([]);
       expect(store.notes[0]).toContain('account 3 "ana l" reads as account 1 "Ana_1"');
       expect(store.notes[1]).toContain('"Admin" has a name the lists refuse now');
       // (both still sign in by their names; the key is the older one's; nobody new takes either reading)
@@ -225,6 +230,52 @@ describe('origins, the proxy, the limits of HTTP (§11.6)', () => {
     });
     expect(slow).toBe('cut');
     expect((await call('GET', '/api/info')).status).toBe(200);
+  });
+});
+
+describe('ranked leaves of the day (§11.4)', () => {
+  it('a restart keeps them; a new UTC day has none, and the sweep takes the old ones', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'bugs-leaves-'));
+    const path = join(dir, 'leaves.db');
+    try {
+      const store = new SqliteStore(path);
+      const u = store.createUser('Ana', 'ana@example.pt', 'h', null, 0) as User;
+      const other = store.createUser('Rui', 'rui@example.pt', 'h', null, 0) as User;
+      const time = { now: 500 * DAY + 3600_000 };
+      const make = (s: SqliteStore): Online => new Online(s, new Results(s, new Config(s)), { clock: () => time.now, log: () => undefined });
+      const first = make(store);
+      for (let k = 0; k < 3; k++) {
+        expect(first.stopped(u.id, time.now)).toBeNull();
+        first.leftRanked(u.id, time.now);
+        time.now += 60_000;
+      }
+      expect(first.stopped(u.id, time.now)?.code).toBe('ranked-leaves');
+      expect(first.stopped(other.id, time.now)).toBeNull();
+      store.close();
+      // (the server starts again on the same file: the stop holds, for its hour)
+      const again = new SqliteStore(path);
+      const second = make(again);
+      expect(second.stopped(u.id, time.now)?.code).toBe('ranked-leaves');
+      time.now += 3600_000;
+      expect(second.stopped(u.id, time.now)).toBeNull();
+      // (a fourth leave the same day stops it again; the next day starts from none)
+      second.leftRanked(u.id, time.now);
+      expect(second.stopped(u.id, time.now)?.code).toBe('ranked-leaves');
+      time.now = 501 * DAY + 1000;
+      expect(second.stopped(u.id, time.now)).toBeNull();
+      second.leftRanked(u.id, time.now);
+      expect(second.stopped(u.id, time.now)).toBeNull();
+      // (the sweep takes the days before; today's stay)
+      expect(again.rankedLeaves(u.id, 0)).toHaveLength(5);
+      expect(again.sweep(time.now)).toBe(4);
+      expect(again.rankedLeaves(u.id, 0)).toEqual([501 * DAY + 1000]);
+      // (an account deleted leaves none behind)
+      again.deleteUser(u.id, null, time.now);
+      expect(again.rankedLeaves(u.id, 0)).toEqual([]);
+      again.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 
@@ -636,13 +687,11 @@ describe('what a batch of inputs may hold (§11.3)', () => {
     expect(isInputChange(JSON.parse('{"__proto__":{"move":1}}'))).toBe(false);
     // (JSON reads these as infinity: never a number of the game's)
     for (const text of ['{"faceX":1e999}', '{"pitch":-1e999}', '{"mark":[0,1e999,0]}', '{"place":[0,0,0,0,0,-1e999]}', '{"weapon":1e999}']) expect(isInputChange(JSON.parse(text)), text).toBe(false);
-    // (and so a batch that holds one is no message at all, for either protocol)
+    // (and so a batch that holds one is no message at all)
     const batch = (change: string): string => `{"t":"inputs","from":0,"upTo":6,"changes":[[2,${change}]]}`;
     expect(readToServer2(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
-    expect(readToServer(batch('{"move":1}'))).toMatchObject({ t: 'inputs' });
     for (const change of ['{"faceX":1e999}', '{"move":"1"}', '{"nope":true}', '[]', 'null']) {
       expect(readToServer2(batch(change)), change).toBeNull();
-      expect(readToServer(batch(change)), change).toBeNull();
     }
   });
 

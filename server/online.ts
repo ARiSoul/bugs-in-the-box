@@ -71,8 +71,6 @@ export interface OnlineOptions {
   readonly log?: (line: string) => void;
   /** The lobby's own settings (the countdown, the rooms' defaults). */
   readonly lobby?: LobbyConfig;
-  /** Whether a room code is taken elsewhere (protocol 1's rooms, while they live). */
-  readonly taken?: (code: string) => boolean;
   /** Friends, blocks and what players chose (the accounts' API has the same one; none: its own, over the same store). */
   readonly social?: Social;
 }
@@ -101,12 +99,9 @@ export class Online implements RoomHost {
   scenario: (not?: string) => string;
   seats: () => number;
   log: (line: string) => void;
-  /** When each account left a ranked match, in the last day (§11.4). In memory, as the rooms are. */
-  private readonly leaves = new Map<number, number[]>();
   /** A guest's last match, held for the account it may become on that connection (D65): by the guest's key. */
   private readonly heldGuests = new Map<string, { held: HeldMatch; until: number }>();
   private readonly lobbyConfig: LobbyConfig;
-  private readonly taken: (code: string) => boolean;
   private nextConn = 1;
   /** Rooms made by each address and by each identity, in the last minute and the last hour (how many may be: the server's settings). */
   /** Whether a room made its match in the pulse that runs (see `RoomHost.mayStart`). */
@@ -151,7 +146,6 @@ export class Online implements RoomHost {
     this.seats = options.seats ?? ((): number => randomBytes(4).readUInt32BE(0));
     this.log = options.log ?? ((): void => {});
     this.lobbyConfig = options.lobby ?? DEFAULT_CONFIG;
-    this.taken = options.taken ?? ((): boolean => false);
     this.social = options.social ?? new Social(store, () => this.clock());
     this.social.presence = (user): Presence => this.presenceOf(user, this.clock());
     // (an account whose own lists changed is told so, and nothing more: it asks for them anew)
@@ -192,12 +186,6 @@ export class Online implements RoomHost {
     }
     this.conns.set(wire, { id: this.nextConn++, wire, who: null, session: null, room: null, member: -1, since: now, pingN: 0, pingAt: now, heardAt: now, blocks: new Set(), watching: false, roomsKey: '', roomsAt: Number.NEGATIVE_INFINITY, friendUsers: new Set(), presenceSent: new Map(), bucket: new Bucket(LIMITS.perSecond, LIMITS.burst, now), lobbyBucket: new Bucket(LIMITS.lobbyPerSecond, LIMITS.lobbyBurst, now), closed: false });
     return true;
-  }
-
-  /** A connection is not this protocol's after all (it spoke protocol 1): forgotten, not closed. */
-  release(wire: Wire): void {
-    const c = this.conns.get(wire);
-    if (c && !c.who) this.conns.delete(wire);
   }
 
   /** A connection closed. */
@@ -302,16 +290,13 @@ export class Online implements RoomHost {
 
   // ---- ranked: who left too often (§11.4) ----
 
+  /** When an account left ranked matches this UTC day: kept in the store, so a restart keeps them; a new day has none. */
   private leavesToday(user: number, now: number): number[] {
-    const day = Math.floor(now / DAY);
-    const list = (this.leaves.get(user) ?? []).filter((t) => Math.floor(t / DAY) === day);
-    if (list.length > 0) this.leaves.set(user, list);
-    else this.leaves.delete(user);
-    return list;
+    return this.store.rankedLeaves(user, Math.floor(now / DAY) * DAY);
   }
 
   leftRanked(user: number, now: number): void {
-    this.leaves.set(user, [...this.leavesToday(user, now), now]);
+    this.store.rankedLeft(user, now);
     this.log(`[leave] account ${user} left a ranked match (${this.leavesToday(user, now).length} today)`);
   }
 
@@ -463,7 +448,6 @@ export class Online implements RoomHost {
       c.wire.close();
     }
     this.goneAt.delete(user);
-    this.leaves.delete(user);
     this.invites = this.invites.filter((q) => q.from !== user && q.to !== user);
     this.log(`[delete] account ${user}`);
   }
@@ -910,7 +894,6 @@ export class Online implements RoomHost {
       this.invitedHour.sweep(now);
       for (const [key, at] of this.invitedAt) if (now - at >= SOCIAL.inviteAgainMs) this.invitedAt.delete(key);
       for (const [key, kept] of this.heldGuests) if (now >= kept.until) this.heldGuests.delete(key);
-      for (const user of [...this.leaves.keys()]) this.leavesToday(user, now);
     }
   }
 
@@ -991,7 +974,7 @@ export class Online implements RoomHost {
     for (;;) {
       const b = randomBytes(4);
       const code = [...b].map((x) => CODE_CHARS[x % CODE_CHARS.length]).join('');
-      if (!this.rooms.has(code) && !this.taken(code)) return code;
+      if (!this.rooms.has(code)) return code;
     }
   }
 }

@@ -158,8 +158,15 @@ export class PauseMenu {
     this.line.hidden = text === '';
   }
 
-  /** A button in the box's row, before the others, that opens something over it (the settings). */
-  addButton(label: string, icon: string, act: () => void): void {
+  /** The box out of sight while it stays open (the match still stands): something of its own is shown in its place. */
+  veil(on: boolean): void {
+    this.veiled = on;
+    this.show();
+  }
+  private veiled = false;
+
+  /** A button in the box's row, before the others, that opens something over it (the settings); the button, to hide where it does not apply. */
+  addButton(label: string, icon: string, act: () => void): HTMLButtonElement {
     const b = document.createElement('button');
     b.className = 'pause-extra';
     b.innerHTML = `${icon}<span>${label}</span><i></i>`;
@@ -168,6 +175,7 @@ export class PauseMenu {
       b.blur();
     });
     this.choices.get('restart')?.parentElement?.prepend(b);
+    return b;
   }
 
   /** Offer Restart, or not (a match online is not played again from its start). */
@@ -228,7 +236,8 @@ export class PauseMenu {
   }
 
   private show(): void {
-    this.root.hidden = !this.state.open;
+    if (!this.state.open) this.veiled = false;
+    this.root.hidden = !this.state.open || this.veiled;
     const now = performance.now();
     for (const [c, b] of this.choices) {
       if (c === 'continue') continue;
@@ -236,6 +245,6 @@ export class PauseMenu {
       (b.querySelector('span') as HTMLElement).textContent = LABEL[c][waits ? 1 : 0];
       b.classList.toggle('armed', waits);
     }
-    if (this.state.open) this.choices.get('continue')?.focus();
+    if (this.state.open && !this.veiled) this.choices.get('continue')?.focus();
   }
 }

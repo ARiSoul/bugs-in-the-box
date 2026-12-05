@@ -9,7 +9,7 @@ import type { Config } from './config';
 import { Bucket, LIMITS, ROOM_MS } from './limits';
 import { MatchRun } from './matchRun';
 import type { HeldMatch, Results } from './results';
-import type { Peer, Seat } from './room';
+import type { Peer, Seat } from './matchRun';
 import type { Store, User } from './store';
 
 /** One end of a protocol 2 connection, as the server sees it: what it is sent, how it is closed, where it is from. */

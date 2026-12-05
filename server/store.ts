@@ -7,6 +7,7 @@ import { hasBadWord, isReserved, nameKey, spareKey } from './names';
 export const SESSION_MS = 30 * 24 * 3600 * 1000;
 export const SESSION_SLIDE_MS = 15 * 24 * 3600 * 1000;
 /** The name a deleted account's rows in kept matches carry (§11.7). */
+const DAY_MS = 24 * 3600 * 1000;
 export const DELETED_NAME = 'Deleted player';
 
 /** A player's account, as the server keeps it (never with its password). */
@@ -59,6 +60,8 @@ export interface RequestRow {
   readonly created: number;
   readonly expires: number;
   readonly declined: number | null;
+  /** Its sender took it back after it was declined: it stays (the pair may not ask again till it ends), out of the sender's list. */
+  readonly cancelled: boolean;
 }
 
 /** A report as kept (§11.4): who made it, about whom (the account, if the name is one's), where, why; whether an admin dealt with it. */
@@ -239,6 +242,8 @@ export interface Store extends ConfigStore {
   requestsTo(user: number, hash: string | null, now: number): RequestRow[];
   /** A request is answered no, or dropped: it stays, declined, till `expires`. */
   declineRequest(id: number, now: number, expires: number): void;
+  /** A request is out of its sender's list and stays as it is otherwise (asked again, it is back in the list). */
+  hideRequest(id: number, now: number): void;
   deleteRequest(id: number): void;
   /** The accounts an account blocks, the newest first. */
   blocksOf(user: number): { user: number; since: number }[];
@@ -258,7 +263,14 @@ export interface Store extends ConfigStore {
   /** An account's ban, if it holds at `now`. */
   banOf(user: number, now: number): BanRow | null;
   bans(now: number): BanRow[];
-  /** What is out of date goes (§10.8): sessions, links, requests and bans whose time is over. How many rows went. */
+  /** An account left a ranked match (§11.4). */
+  rankedLeft(user: number, at: number): void;
+  /** When an account left ranked matches, from `since` on, the oldest first. */
+  rankedLeaves(user: number, since: number): number[];
+  /**
+   * What is out of date goes (§10.8): sessions, links, requests and bans whose time is over, and the ranked leaves of
+   * the days before `now`'s (UTC). How many rows went.
+   */
   sweep(now: number): number;
   /** When an account was last on the online side (null: never). */
   seenOf(user: number): number | null;
@@ -404,13 +416,29 @@ export class SqliteStore implements Store {
       );
     `);
     if (!(this.db.prepare('PRAGMA table_info(users)').all() as { name: string }[]).some((c) => c.name === 'seen')) this.db.exec('ALTER TABLE users ADD COLUMN seen INTEGER;');
+    if (!(this.db.prepare('PRAGMA table_info(friend_requests)').all() as { name: string }[]).some((c) => c.name === 'cancelled')) this.db.exec('ALTER TABLE friend_requests ADD COLUMN cancelled INTEGER;');
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS bans (
         user INTEGER PRIMARY KEY REFERENCES users(id),
         until INTEGER, reason TEXT NOT NULL, by INTEGER NOT NULL, created INTEGER NOT NULL
       );
     `);
+    // (the ranked leaves of the day, §11.4: kept here, so a restart does not forgive them)
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS ranked_leaves (
+        user INTEGER NOT NULL REFERENCES users(id), at INTEGER NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS ranked_leaves_user ON ranked_leaves (user, at);
+    `);
     this.keys();
+  }
+
+  rankedLeft(user: number, at: number): void {
+    this.db.prepare('INSERT INTO ranked_leaves (user, at) VALUES (?, ?)').run(user, at);
+  }
+
+  rankedLeaves(user: number, since: number): number[] {
+    return (this.db.prepare('SELECT at FROM ranked_leaves WHERE user = ? AND at >= ? ORDER BY at').all(user, since) as { at: number }[]).map((r) => r.at);
   }
 
   /**
@@ -457,7 +485,7 @@ export class SqliteStore implements Store {
   deleteUser(u: number, hash: string | null, now: number): void {
     this.db.exec('BEGIN');
     try {
-      for (const t of ['sessions', 'links', 'profiles', 'growth', 'ratings', 'goal_slots', 'goal_progress', 'rerolls', 'rewards', 'boons', 'bans']) this.db.prepare(`DELETE FROM ${t} WHERE user = ?`).run(u);
+      for (const t of ['sessions', 'links', 'profiles', 'growth', 'ratings', 'goal_slots', 'goal_progress', 'rerolls', 'rewards', 'boons', 'bans', 'ranked_leaves']) this.db.prepare(`DELETE FROM ${t} WHERE user = ?`).run(u);
       this.db.prepare('DELETE FROM friends WHERE a = ? OR b = ?').run(u, u);
       this.db.prepare('DELETE FROM friend_requests WHERE from_user = ? OR to_user = ? OR (to_email_hash IS NOT NULL AND to_email_hash = ?)').run(u, u, hash);
       this.db.prepare('DELETE FROM blocks WHERE user = ? OR blocked = ?').run(u, u);
@@ -522,6 +550,7 @@ export class SqliteStore implements Store {
   sweep(now: number): number {
     let n = 0;
     for (const sql of ['DELETE FROM sessions WHERE expires <= ?', 'DELETE FROM links WHERE expires <= ?', 'DELETE FROM friend_requests WHERE expires <= ?', 'DELETE FROM bans WHERE until IS NOT NULL AND until <= ?']) n += Number(this.db.prepare(sql).run(now).changes);
+    n += Number(this.db.prepare('DELETE FROM ranked_leaves WHERE at < ?').run(Math.floor(now / DAY_MS) * DAY_MS).changes);
     return n;
   }
 
@@ -547,9 +576,9 @@ export class SqliteStore implements Store {
     const had = (to !== null ? this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_user = ?').get(from, to) : this.db.prepare('SELECT id, declined, expires FROM friend_requests WHERE from_user = ? AND to_email_hash = ?').get(from, hash)) as { id: number; declined: number | null; expires: number } | undefined;
     if (!had) return Number(this.db.prepare('INSERT INTO friend_requests (from_user, to_user, to_email_hash, by_email, created, expires) VALUES (?, ?, ?, ?, ?, ?)').run(from, to, hash, hash !== null ? 1 : 0, now, expires).lastInsertRowid);
     // (one write either way: a declined one keeps its dates, so that it ends when it was to end; one whose time is over starts anew)
-    if (Number(had.expires) <= now) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, declined = NULL WHERE id = ?').run(now, expires, had.id);
-    else if (had.declined === null) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ? WHERE id = ?').run(now, expires, had.id);
-    else this.db.prepare('UPDATE friend_requests SET declined = declined WHERE id = ?').run(had.id);
+    if (Number(had.expires) <= now) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, declined = NULL, cancelled = NULL WHERE id = ?').run(now, expires, had.id);
+    else if (had.declined === null) this.db.prepare('UPDATE friend_requests SET created = ?, expires = ?, cancelled = NULL WHERE id = ?').run(now, expires, had.id);
+    else this.db.prepare('UPDATE friend_requests SET cancelled = NULL WHERE id = ?').run(had.id);
     return Number(had.id);
   }
 
@@ -568,6 +597,10 @@ export class SqliteStore implements Store {
 
   declineRequest(id: number, now: number, expires: number): void {
     this.db.prepare('UPDATE friend_requests SET declined = ?, expires = ? WHERE id = ? AND declined IS NULL').run(now, expires, id);
+  }
+
+  hideRequest(id: number, now: number): void {
+    this.db.prepare('UPDATE friend_requests SET cancelled = ? WHERE id = ?').run(now, id);
   }
 
   deleteRequest(id: number): void {
@@ -835,8 +868,8 @@ export class SqliteStore implements Store {
   }
 }
 
-const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined';
-const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined) });
+const REQUEST_COLS = 'id, from_user, to_user, to_email_hash, by_email, created, expires, declined, cancelled';
+const request = (r: Record<string, unknown>): RequestRow => ({ id: Number(r.id), from: Number(r.from_user), to: r.to_user === null ? null : Number(r.to_user), hash: r.to_email_hash === null ? null : String(r.to_email_hash), byEmail: Number(r.by_email) === 1, created: Number(r.created), expires: Number(r.expires), declined: r.declined === null ? null : Number(r.declined), cancelled: r.cancelled !== null && r.cancelled !== undefined });
 const ban = (r: Record<string, unknown>): BanRow => ({ user: Number(r.user), until: r.until === null ? null : Number(r.until), reason: String(r.reason), by: Number(r.by), created: Number(r.created) });
 const COLS = 'id, name, pass, discord, created, email, confirmed, admin';
 interface Row {

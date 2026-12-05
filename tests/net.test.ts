@@ -5,11 +5,11 @@ import { computerGrowth } from '../src/game/progress';
 import { RULE, TUNING } from '../src/game/tuning';
 import { PauseReserve } from '../src/ui/pause';
 import { Lockstep } from '../src/net/lockstep';
-import { isCode, PROTOCOL, readToServer, type ToClient, type ToServer } from '../src/net/protocol';
+import { isCode, readInputs, type ToClient } from '../src/net/protocol';
+import { readToServer2 } from '../src/net/protocol2';
 import { EVERY, setUp, type MatchSetup } from '../src/sim';
-import { GONE_MS, LOAD_MS, MatchRun, STALL_MS, type RunRoom } from '../server/matchRun';
-import type { Peer, Room, Seat } from '../server/room';
-import { Rooms } from '../server/rooms';
+import { GONE_MS, LOAD_MS, MatchRun, STALL_MS, type RunRoom, type Seat } from '../server/matchRun';
+import { SeatRooms as Rooms, type Ask, type SeatRoom as Room, type TestPeer as Peer, type Told } from './helpers/seatRoom';
 
 const SETUP: MatchSetup = {
   scenario: 'pc-case',
@@ -26,7 +26,7 @@ const SETUP: MatchSetup = {
 
 /** A client as the game is one: its own match, stepped in lockstep; its own ticks played by the computer. */
 class Client {
-  readonly inbox: ToClient[] = [];
+  readonly inbox: Told[] = [];
   seat = -1;
   token = '';
   code = '';
@@ -36,14 +36,14 @@ class Client {
   desync = -1;
   standIn: [number, boolean][] = [];
   private sentChecks = 0;
-  readonly peer: Peer = { send: (m) => this.inbox.push(JSON.parse(JSON.stringify(m)) as ToClient) };
+  readonly peer: Peer = { send: (m) => this.inbox.push(JSON.parse(JSON.stringify(m)) as Told) };
 
   constructor(
     private readonly rooms: Rooms,
     readonly name: string,
   ) {}
 
-  say(m: ToServer): void {
+  say(m: Ask): void {
     this.rooms.hear(this.peer, JSON.stringify(m));
   }
 
@@ -92,23 +92,23 @@ const room = (): { rooms: Rooms; a: Client; b: Client } => {
   const rooms = new Rooms();
   const a = new Client(rooms, 'Ana');
   const b = new Client(rooms, 'Rui');
-  a.say({ t: 'create', protocol: PROTOCOL, name: a.name, setup: SETUP });
+  a.say({ t: 'create', name: a.name, setup: SETUP });
   a.read();
   expect(isCode(a.code)).toBe(true);
-  b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: b.name, growths: { bee: computerGrowth('bee', 2), ant: computerGrowth('ant', 9) } });
+  b.say({ t: 'join', code: a.code, name: b.name, growths: { bee: computerGrowth('bee', 2), ant: computerGrowth('ant', 9) } });
   a.read();
   b.read();
   return { rooms, a, b };
 };
 
-describe('the protocol', () => {
-  it('takes only what is well formed', () => {
-    expect(readToServer('nonsense')).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'join', protocol: PROTOCOL, code: 'ab' }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'join', protocol: 0, code: 'K7QF' }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'inputs', from: 5, upTo: 3, changes: [] }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'inputs', from: 0, upTo: 9, changes: [[4, {}], [2, {}]] }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'inputs', from: 0, upTo: 9, changes: [[2, { move: 1 }]] }))).toEqual({ t: 'inputs', from: 0, upTo: 9, changes: [[2, { move: 1 }]] });
+describe('a batch of inputs', () => {
+  it('is taken only well formed', () => {
+    expect(readInputs({ t: 'inputs', from: 5, upTo: 3, changes: [] })).toBe(null);
+    expect(readInputs({ t: 'inputs', from: 0, upTo: 9, changes: [[4, {}], [2, {}]] })).toBe(null);
+    expect(readInputs({ t: 'inputs', from: 0, upTo: 9, changes: [[2, { move: 1 }]] })).toEqual({ t: 'inputs', from: 0, upTo: 9, changes: [[2, { move: 1 }]] });
+    // (the server speaks protocol 2 only: what the first room server took to make and join a room is not understood)
+    expect(readToServer2(JSON.stringify({ t: 'create', protocol: 1, name: 'x', setup: SETUP }))).toBe(null);
+    expect(readToServer2(JSON.stringify({ t: 'join', protocol: 1, code: 'K7QF', name: 'x' }))).toBe(null);
   });
 });
 
@@ -144,7 +144,7 @@ describe('a room', () => {
     playOut(rooms, a, b, 900);
     rooms.gone(b.peer);
     const back = new Client(rooms, 'Rui');
-    back.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Rui', token: b.token });
+    back.say({ t: 'join', code: a.code, name: 'Rui', token: b.token });
     back.read();
     expect(back.seat).toBe(1);
     // (it catches up with every input the server has, then plays on)
@@ -153,7 +153,7 @@ describe('a room', () => {
     expect(back.desync).toBe(-1);
     // (a stranger with no token finds the room full)
     const c = new Client(rooms, 'Eva');
-    c.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Eva' });
+    c.say({ t: 'join', code: a.code, name: 'Eva' });
     expect(c.inbox.some((m) => m.t === 'error' && /full/.test(m.message))).toBe(true);
   });
 
@@ -164,7 +164,7 @@ describe('a room', () => {
     a.say({ t: 'check', tick: EVERY, digest: 'deadbeef' });
     rooms.gone(a.peer);
     const back = new Client(rooms, 'Ana');
-    back.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token: a.token });
+    back.say({ t: 'join', code: a.code, name: 'Ana', token: a.token });
     back.read();
     b.read();
     expect(back.seat).toBe(0);
@@ -188,16 +188,6 @@ describe('a room', () => {
     expect(b.desync % EVERY).toBe(0);
     expect(rooms.byCode.get(a.code)?.run?.desync).toBe(b.desync);
   });
-
-  it('rooms nobody is in are cleared', () => {
-    const { rooms, a, b } = room();
-    rooms.gone(a.peer);
-    rooms.sweep(0);
-    expect(rooms.size).toBe(1);
-    rooms.gone(b.peer);
-    rooms.sweep(1000, Date.now() + 2000);
-    expect(rooms.size).toBe(0);
-  });
 });
 
 describe('a room of four', () => {
@@ -213,11 +203,11 @@ describe('a room of four', () => {
       ],
     };
     const cs = ['Ana', 'Rui', 'Eva', 'Teo'].map((n) => new Client(rooms, n));
-    cs[0].say({ t: 'create', protocol: PROTOCOL, name: 'Ana', setup: four });
+    cs[0].say({ t: 'create', name: 'Ana', setup: four });
     cs[0].read();
     for (const c of cs.slice(1)) {
       expect(rooms.byCode.get(cs[0].code)?.started).toBe(false);
-      c.say({ t: 'join', protocol: PROTOCOL, code: cs[0].code, name: c.name, growths: { spider: computerGrowth('spider', 4) } });
+      c.say({ t: 'join', code: cs[0].code, name: c.name, growths: { spider: computerGrowth('spider', 4) } });
     }
     for (const c of cs) c.read();
     expect(cs.map((c) => c.seat)).toEqual([0, 1, 2, 3]);
@@ -227,7 +217,7 @@ describe('a room of four', () => {
     expect(r?.run?.lock?.match.teams[2].growth?.level).toBe(4);
     // (a fifth is turned away)
     const late = new Client(rooms, 'Ze');
-    late.say({ t: 'join', protocol: PROTOCOL, code: cs[0].code, name: 'Ze' });
+    late.say({ t: 'join', code: cs[0].code, name: 'Ze' });
     expect(late.inbox.some((m) => m.t === 'error')).toBe(true);
     for (let n = 0; n < 2400 * 4 && cs.some((c) => (c.lock?.tick ?? 0) < 2400); n++) {
       for (const c of cs) c.read();
@@ -242,18 +232,15 @@ describe('a room of four', () => {
     }
     // (more than two teams had turns)
     expect(cs[0].lock?.match.turnNumber).toBeGreaterThan(3);
-    // (a room is made for two to four teams only)
-    expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [...four.teams, four.teams[0]] } }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'create', protocol: PROTOCOL, name: 'x', setup: { ...four, teams: [four.teams[0]] } }))).toBe(null);
   });
 });
 
 describe('holding the match', () => {
   it('a hold is read only as one: reading, paused, or none, with a time left', () => {
-    expect(readToServer(JSON.stringify({ t: 'hold', why: 'reading', left: 12.5 }))).toEqual({ t: 'hold', why: 'reading', left: 12.5 });
-    expect(readToServer(JSON.stringify({ t: 'hold', why: null, left: 0 }))).toEqual({ t: 'hold', why: null, left: 0 });
-    expect(readToServer(JSON.stringify({ t: 'hold', why: 'sleeping', left: 3 }))).toBe(null);
-    expect(readToServer(JSON.stringify({ t: 'hold', why: 'paused', left: 1e9 }))).toEqual({ t: 'hold', why: 'paused', left: 3600 });
+    expect(readToServer2(JSON.stringify({ t: 'hold', why: 'reading', left: 12.5 }))).toEqual({ t: 'hold', why: 'reading', left: 12.5 });
+    expect(readToServer2(JSON.stringify({ t: 'hold', why: null, left: 0 }))).toEqual({ t: 'hold', why: null, left: 0 });
+    expect(readToServer2(JSON.stringify({ t: 'hold', why: 'sleeping', left: 3 }))).toBe(null);
+    expect(readToServer2(JSON.stringify({ t: 'hold', why: 'paused', left: 1e9 }))).toEqual({ t: 'hold', why: 'paused', left: 3600 });
   });
 
   it('the seat whose turn it is tells the other why it waits; the other seat may not hold the match', () => {
@@ -353,7 +340,7 @@ describe('the server keeps the clock', () => {
     });
     expect(r.run?.standsIn(0)).toBe(true);
     const back = new Client(rooms, 'Ana');
-    back.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: 'Ana', token: a.token });
+    back.say({ t: 'join', code: a.code, name: 'Ana', token: a.token });
     back.read();
     b.read();
     expect(r.run?.standsIn(0)).toBe(false);
@@ -424,13 +411,13 @@ describe('the server keeps the clock', () => {
 
 
 describe('the names players give their bugs', () => {
-  it("a player who joins brings them, by species; their team's bugs take them, on every side; a bad one is not taken", () => {
+  it("a player who joins brings them, by species; their team's bugs take them, on every side", () => {
     const rooms = new Rooms();
     const a = new Client(rooms, 'Ana');
     const b = new Client(rooms, 'Rui');
-    a.say({ t: 'create', protocol: PROTOCOL, name: a.name, setup: { ...SETUP, teams: [{ ...SETUP.teams[0], names: ['Zé', ''] }, SETUP.teams[1]] } });
+    a.say({ t: 'create', name: a.name, setup: { ...SETUP, teams: [{ ...SETUP.teams[0], names: ['Zé', ''] }, SETUP.teams[1]] } });
     a.read();
-    b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: b.name, names: { bee: ['Abelhuda', 'Mel'], ant: ['Not', 'Mine'] } });
+    b.say({ t: 'join', code: a.code, name: b.name, names: { bee: ['Abelhuda', 'Mel'], ant: ['Not', 'Mine'] } });
     a.read();
     b.read();
     const names = (l: Lockstep | null | undefined) => l?.match.units.map((u) => u.name);
@@ -438,7 +425,6 @@ describe('the names players give their bugs', () => {
     expect(names(server)).toEqual(['Zé', 'Abelhuda', 'ant 2', 'Mel']);
     expect(names(a.lock)).toEqual(names(server));
     expect(names(b.lock)).toEqual(names(server));
-    expect(readToServer(JSON.stringify({ t: 'join', protocol: PROTOCOL, code: 'K7QF', name: 'x', names: { bee: ['<b>'] } }))).toMatchObject({ t: 'join', names: undefined });
   });
 });
 
@@ -455,7 +441,7 @@ describe("a room's match is a thing of its own (MatchRun)", () => {
     const rooms = new Rooms();
     const a = new Client(rooms, 'Ana');
     const b = new Client(rooms, 'Rui');
-    a.say({ t: 'create', protocol: PROTOCOL, name: a.name, setup: SETUP });
+    a.say({ t: 'create', name: a.name, setup: SETUP });
     a.read();
     const r = rooms.byCode.get(a.code) as Room;
     expect([r.run, r.started]).toEqual([null, false]);
@@ -466,7 +452,7 @@ describe("a room's match is a thing of its own (MatchRun)", () => {
     r.pulse(Date.now());
     a.say({ t: 'ready' });
     expect(r.seats[0]).toMatchObject({ made: true });
-    b.say({ t: 'join', protocol: PROTOCOL, code: a.code, name: b.name });
+    b.say({ t: 'join', code: a.code, name: b.name });
     b.say({ t: 'hold', why: null, left: 0 });
     expect(r.run).toBeInstanceOf(MatchRun);
     expect(r.started).toBe(true);

@@ -281,6 +281,95 @@ describe('friends: the limits (§7.5)', () => {
   });
 });
 
+describe('a request taken back, a friend removed', () => {
+  const cancel = (k: Kit, token: string, id: unknown): Promise<Answer> => k.call('POST', '/api/friends/cancel', { id }, token);
+
+  it('only its sender cancels a request; it goes from both lists, and may be sent again', async () => {
+    const k = await kit();
+    const [ana, rui, eva] = [k.make('Ana'), k.make('Rui'), k.make('Eva')];
+    const sent = await k.ask(ana.token, 'Rui');
+    // (not the one it was sent to, not a third account, not a number nobody has, not without a session: the same answer)
+    const none = { status: 404, body: { error: 'No such request.' } };
+    expect(await cancel(k, rui.token, sent.body.id)).toEqual(none);
+    expect(await cancel(k, eva.token, sent.body.id)).toEqual(none);
+    expect(await cancel(k, ana.token, 99999)).toEqual(none);
+    expect(await cancel(k, ana.token, 'x')).toEqual(none);
+    expect((await k.call('POST', '/api/friends/cancel', { id: sent.body.id })).status).toBe(401);
+    expect((await k.page(rui.token)).incoming.length).toBe(1);
+    const told: number[] = [];
+    k.api.social.onChange = (users) => void told.push(...users);
+    expect(await cancel(k, ana.token, sent.body.id)).toEqual({ status: 200, body: { ok: true } });
+    expect(told.sort()).toEqual([ana.user.id, rui.user.id].sort());
+    expect([(await k.page(ana.token)).outgoing, (await k.page(rui.token)).incoming]).toEqual([[], []]);
+    expect(await cancel(k, ana.token, sent.body.id)).toEqual(none);
+    // (sent again: it waits again, and may be accepted)
+    const again = await k.ask(ana.token, 'Rui');
+    expect((await k.page(rui.token)).incoming).toEqual([{ id: again.body.id, name: 'Ana', byEmail: false }]);
+  });
+
+  it('a declined request cancelled looks the same to its sender, and still may not be asked again for 30 days', async () => {
+    const k = await kit();
+    const [ana, rui, eva] = [k.make('Ana'), k.make('Rui'), k.make('Eva')];
+    const [toRui, toEva] = [await k.ask(ana.token, 'Rui'), await k.ask(ana.token, 'Eva')];
+    await k.call('POST', '/api/friends/answer', { id: toRui.body.id, how: 'decline' }, rui.token);
+    const told: number[] = [];
+    k.api.social.onChange = (users) => void told.push(...users);
+    // (the declined one and the one that waits: the same answer; the one who declined is not told anything)
+    expect(await cancel(k, ana.token, toRui.body.id)).toEqual(await cancel(k, ana.token, toEva.body.id));
+    expect(told.filter((u) => u === rui.user.id)).toEqual([]);
+    expect((await k.page(ana.token)).outgoing).toEqual([]);
+    expect(await cancel(k, ana.token, toRui.body.id)).toEqual({ status: 404, body: { error: 'No such request.' } });
+    // (asked again: it looks sent, to both; Eva sees hers, Rui does not, till the 30 days are over)
+    expect(shape(await k.ask(ana.token, 'Rui'))).toEqual(shape(await k.ask(ana.token, 'Eva')));
+    expect((await k.page(ana.token)).outgoing.map((o) => o.name).sort()).toEqual(['Eva', 'Rui']);
+    expect([(await k.page(rui.token)).incoming.length, (await k.page(eva.token)).incoming.length]).toEqual([0, 1]);
+    k.time.now += 31 * DAY;
+    await k.ask(ana.token, 'Rui');
+    expect((await k.page(rui.token)).incoming.length).toBe(1);
+  });
+
+  it('a request by email is cancelled the same whatever the email is, and nobody is looked up for it', async () => {
+    const k = await kit();
+    const [ana, rui, eva] = [k.make('Ana'), k.make('Rui'), k.make('Eva', false)];
+    const cases = [await k.ask(ana.token, 'rui@mail.test'), await k.ask(ana.token, 'eva@mail.test'), await k.ask(ana.token, 'nobody@mail.test')];
+    await settle();
+    expect((await k.page(rui.token)).incoming.length).toBe(1);
+    // (not another's to cancel: Rui, whom it found, may answer it, not take it back)
+    expect((await cancel(k, rui.token, cases[0].body.id)).status).toBe(404);
+    const told: number[] = [];
+    k.api.social.onChange = (users) => void told.push(...users);
+    const answers = [];
+    for (const c of cases) answers.push(await cancel(k, ana.token, c.body.id));
+    await settle();
+    expect(answers).toEqual([answers[0], answers[0], answers[0]]);
+    expect(answers[0]).toEqual({ status: 200, body: { ok: true } });
+    // (only the sender is told its list changed: never the email's owner)
+    expect([...new Set(told)]).toEqual([ana.user.id]);
+    expect([(await k.page(ana.token)).outgoing, (await k.page(rui.token)).incoming]).toEqual([[], []]);
+    expect(eva.user.confirmed).toBe(false);
+  });
+
+  it('a friend is removed by name: the other is told nothing and is no friend at its next read; either may ask again', async () => {
+    const k = await kit();
+    const [ana, rui, eva] = [k.make('Ana'), k.make('Rui'), k.make('Eva')];
+    k.store.addFriend(ana.user.id, rui.user.id, 1);
+    const told: number[] = [];
+    k.api.social.onChange = (users) => void told.push(...users);
+    const remove = (token: string, name: string): Promise<Answer> => k.call('POST', '/api/friends/remove', { name }, token);
+    // (not a friend, nobody, oneself: one answer, which says nothing of who has an account)
+    const none = { status: 404, body: { error: 'No friend with that name.' } };
+    expect([await remove(ana.token, 'Eva'), await remove(ana.token, 'Nobody'), await remove(ana.token, 'Ana'), await remove(eva.token, 'Rui')]).toEqual([none, none, none, none]);
+    expect((await k.page(rui.token)).friends.length).toBe(1);
+    expect(await remove(ana.token, 'rui')).toEqual({ status: 200, body: { ok: true } });
+    expect(told).toEqual([ana.user.id]);
+    const [mine, theirs] = [await k.page(ana.token), await k.page(rui.token)];
+    expect([mine.friends, mine.blocked, theirs.friends, theirs.blocked]).toEqual([[], [], [], []]);
+    expect(await remove(ana.token, 'Rui')).toEqual(none);
+    expect((await k.ask(rui.token, 'Ana')).status).toBe(200);
+    expect((await k.page(ana.token)).incoming.map((r) => r.name)).toEqual(['Rui']);
+  });
+});
+
 describe('blocks on the account (§7.4)', () => {
   it('by name; it ends the friendship and the other side is told nothing; taken back, they are not friends again', async () => {
     const k = await kit();

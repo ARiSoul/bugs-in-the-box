@@ -17,6 +17,8 @@ export interface FriendsRemote {
   friends(): Promise<Answer<FriendsData>>;
   friendRequest(to: string): Promise<Answer<{ id?: number; friend?: boolean; message: string }>>;
   friendAnswer(id: number, how: 'accept' | 'decline' | 'block'): Promise<Answer<unknown>>;
+  friendCancel(id: number): Promise<Answer<unknown>>;
+  friendRemove(name: string): Promise<Answer<unknown>>;
   block(name: string, on: boolean): Promise<Answer<{ blocked: string[] }>>;
   importBlocks(names: readonly string[]): Promise<Answer<{ blocked: string[] }>>;
   report(name: string, reason: ReportReason, room: string, match: number | null): Promise<Answer<unknown>>;
@@ -276,6 +278,22 @@ export class Friends {
     const r = await this.remote.friendAnswer(id, how);
     await this.load();
     return r.ok ? '' : r.why;
+  }
+
+  /** A request this account sent is taken back; the line to say of it. */
+  async cancel(id: number): Promise<string> {
+    const r = await this.remote.friendCancel(id);
+    await this.load();
+    return r.ok ? 'Request cancelled.' : r.why;
+  }
+
+  /** A friend is removed (they are not told); the line to say of it. Nothing of an invite sent to them stays. */
+  async remove(name: string): Promise<string> {
+    const was = this.friend(name);
+    const r = await this.remote.friendRemove(name);
+    if (r.ok && was) this.sent.delete(was.id);
+    await this.load();
+    return r.ok ? `${name} is not your friend any more.` : r.why;
   }
 
   /**
