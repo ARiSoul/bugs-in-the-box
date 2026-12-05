@@ -1,3 +1,4 @@
+import type { AdminHistory, AdminPlayer, AdminReports, AdminSetting, AdminStats } from './admin';
 import { emailWhy, nameWhy, passwordWhy } from './accounts';
 import type { RoomRow } from './protocol2';
 import type { FriendsData, InvitesFrom, ReportReason } from './social';
@@ -266,6 +267,60 @@ export class AccountClient {
 
   friendAnswer(id: number, how: 'accept' | 'decline' | 'block'): Promise<Answer<{ ok: true }>> {
     return this.call('POST', '/api/friends/answer', { id, how });
+  }
+
+  // ---- an admin's (the server refuses anyone else: 403)
+
+  adminSettings(): Promise<Answer<{ settings: AdminSetting[] }>> {
+    return this.call('GET', '/api/admin/config');
+  }
+
+  /** A setting of the server's changed (null: as shipped). */
+  adminSet(id: string, value: number | null): Promise<Answer<{ settings: AdminSetting[] }>> {
+    return this.call('PUT', '/api/admin/config', { id, value });
+  }
+
+  adminReports(): Promise<Answer<AdminReports>> {
+    return this.call('GET', '/api/admin/reports');
+  }
+
+  adminHandled(id: number, handled: boolean): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/admin/reports', { id, handled });
+  }
+
+  /** A ban (`days` null: for good). */
+  adminBan(name: string, reason: string, days: number | null): Promise<Answer<{ ok: true; until: number | null }>> {
+    return this.call('POST', '/api/admin/ban', { name, reason, days });
+  }
+
+  adminLift(name: string): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/admin/ban', { name, off: true });
+  }
+
+  /** Another name ('': a spare one, "Player 48213"). */
+  adminRename(name: string, to: string): Promise<Answer<{ ok: true; name: string }>> {
+    return this.call('POST', '/api/admin/rename', to === '' ? { name } : { name, to });
+  }
+
+  /** The server restarts in so many minutes (null: not after all). */
+  adminDrain(minutes: number | null): Promise<Answer<{ draining: number | null }>> {
+    return this.call('POST', '/api/admin/drain', { minutes });
+  }
+
+  adminStats(reset = false): Promise<Answer<AdminStats>> {
+    return this.call('GET', `/api/admin/stats${reset ? '?reset=1' : ''}`);
+  }
+
+  adminPlayer(name: string): Promise<Answer<AdminPlayer>> {
+    return this.call('GET', `/api/admin/player?name=${encodeURIComponent(name)}`);
+  }
+
+  adminHistory(offset = 0): Promise<Answer<AdminHistory>> {
+    return this.call('GET', `/api/admin/history?offset=${offset}`);
+  }
+
+  adminUndo(id: number): Promise<Answer<{ ok: true }>> {
+    return this.call('POST', '/api/admin/undo', { id });
   }
 
   /** A request this account sent is taken back. */

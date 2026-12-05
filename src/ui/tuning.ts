@@ -173,44 +173,66 @@ export class TuningPage {
 
   private row(id: string, changed: boolean): HTMLElement {
     const d = this.of.get(id);
-    const v = this.set.get(id);
-    const k = decimals(d.step);
-    const row = document.createElement('div');
-    row.className = `tuning-row${changed ? ' changed' : ''}`;
-    row.title = `${d.id}${d.help ? ` — ${d.help}` : ''}`;
-    const name = document.createElement('span');
-    name.textContent = d.label;
-    const range = document.createElement('input');
-    range.type = 'range';
-    const num = document.createElement('input');
-    num.type = 'number';
-    for (const i of [range, num]) {
-      i.min = String(d.min);
-      i.max = String(d.max);
-      i.step = String(d.step);
-      i.value = v.toFixed(k);
-    }
-    const unit = document.createElement('small');
-    unit.textContent = d.unit ?? '';
-    const back = document.createElement('button');
-    back.className = 'tuning-back';
-    back.textContent = '↺';
-    back.title = `back as shipped: ${d.value}`;
-    back.disabled = !changed;
-    back.addEventListener('click', () => this.put(this.set.without(id)));
-    range.addEventListener('input', () => {
-      num.value = Number(range.value).toFixed(k);
-    });
-    const commit = (raw: string): void => {
-      const x = Number(raw);
-      if (!Number.isFinite(x)) return;
-      // (on the step's grid, so a slider's float noise is not a change)
-      const snapped = Number((Math.round(x / d.step) * d.step).toFixed(k));
-      this.put(this.set.with({ [id]: snapped }));
-    };
-    range.addEventListener('change', () => commit(range.value));
-    num.addEventListener('change', () => commit(num.value));
-    row.append(name, range, num, unit, back);
-    return row;
+    return settingRow({ ...d, unit: d.unit ?? '', help: d.help ?? '' }, this.set.get(id), changed, (v) => this.put(this.set.with({ [id]: v })), () => this.put(this.set.without(id)));
   }
+}
+
+/** A setting as a row shows it. */
+export interface RowDef {
+  readonly id: string;
+  readonly label: string;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  /** As shipped. */
+  readonly value: number;
+  readonly unit: string;
+  readonly help: string;
+}
+
+/**
+ * A setting's row: its name, a slider and a number in step with it, the unit, and the way back as shipped. Shared by the
+ * local settings page and the admin page's (the server's settings). `put`: the value chosen, on the step's grid.
+ */
+export function settingRow(d: RowDef, now: number, changed: boolean, put: (v: number) => void, back: () => void): HTMLElement {
+  const k = decimals(d.step);
+  const row = document.createElement('div');
+  row.className = `tuning-row${changed ? ' changed' : ''}`;
+  row.title = `${d.id}${d.help ? ` — ${d.help}` : ''}`;
+  row.dataset.id = d.id;
+  const name = document.createElement('span');
+  name.textContent = d.label;
+  const range = document.createElement('input');
+  range.type = 'range';
+  const num = document.createElement('input');
+  num.type = 'number';
+  for (const i of [range, num]) {
+    i.min = String(d.min);
+    i.max = String(d.max);
+    i.step = String(d.step);
+    i.value = now.toFixed(k);
+    i.setAttribute('aria-label', d.label);
+  }
+  const unit = document.createElement('small');
+  unit.textContent = d.unit;
+  const undo = document.createElement('button');
+  undo.className = 'tuning-back';
+  undo.textContent = '↺';
+  undo.title = `back as shipped: ${d.value}`;
+  undo.setAttribute('aria-label', `${d.label}: back as shipped`);
+  undo.disabled = !changed;
+  undo.addEventListener('click', back);
+  range.addEventListener('input', () => {
+    num.value = Number(range.value).toFixed(k);
+  });
+  const commit = (raw: string): void => {
+    const x = Number(raw);
+    if (!Number.isFinite(x)) return;
+    // (on the step's grid, so a slider's float noise is not a change)
+    put(Number((Math.round(x / d.step) * d.step).toFixed(k)));
+  };
+  range.addEventListener('change', () => commit(range.value));
+  num.addEventListener('change', () => commit(num.value));
+  row.append(name, range, num, unit, undo);
+  return row;
 }

@@ -8,6 +8,7 @@ import type { AccountPane } from '../accountPane';
 import { GoalsPage, lookName } from '../goalsPage';
 import { RankingsPage } from '../rankingsPage';
 import { AccountPage } from './accountPage';
+import { AdminPage } from './adminPage';
 import { FriendsPage } from './friendsPage';
 import { button, el } from './dom';
 import { GUEST_LINE, guestWhy } from './gate';
@@ -15,7 +16,7 @@ import { LobbyPage, type LobbyHooks } from './lobby';
 import { PlayPage, type PlayHooks } from './playPage';
 
 /** The hub's pages (`room`: the lobby of the room the player is in). */
-export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account';
+export type HubPage = 'room' | 'play' | 'goals' | 'rankings' | 'friends' | 'account' | 'admin';
 
 export interface HubHooks extends Omit<PlayHooks, 'rooms' | 'today' | 'guest' | 'room' | 'onReturn' | 'mayRank' | 'onAccount' | 'computer' | 'first' | 'ratedCap' | 'serverNow' | 'mayFriends'>, Omit<LobbyHooks, 'ahead' | 'signedIn' | 'onFriends' | 'invite'> {
   /** The guest's name kept in the client's data ('': none). */
@@ -36,6 +37,8 @@ const PAGES: readonly (readonly [HubPage, string, string])[] = [
   ['friends', 'Friends', 'who is online, requests, invites'],
   ['account', 'Account', 'your name, your email'],
 ];
+/** An admin's account has one more (the server refuses its calls to anyone else, whatever the menu shows). */
+const ADMIN_PAGE: readonly [HubPage, string, string] = ['admin', 'Admin', 'reports, players, the server, its settings'];
 /** The pages a guest has no use for: they lead to signing in. */
 const NEEDS_ACCOUNT: readonly HubPage[] = ['goals', 'friends'];
 
@@ -66,6 +69,7 @@ export class Hub {
   private readonly rankings: RankingsPage;
   private readonly account: AccountPage;
   private readonly friendsPage: FriendsPage;
+  private readonly adminPage: AdminPage;
   private readonly friends: Friends;
   private readonly friendsButton: HTMLButtonElement;
   private readonly friendsPanel: FriendsPanel;
@@ -134,6 +138,7 @@ export class Hub {
       sure: (question) => window.confirm(question),
       onPick: hooks.onPick,
     });
+    this.adminPage = new AdminPage(client, { me: () => this.me?.user.name ?? '', onPick: hooks.onPick });
     // ---- the top bar
     const top = el('div', 'hub-top');
     this.card.type = 'button';
@@ -339,6 +344,7 @@ export class Hub {
     this.play.close();
     this.lobby.close();
     this.friendsPage.close();
+    this.adminPage.close();
     this.closePanel();
     this.social();
   }
@@ -503,6 +509,8 @@ export class Hub {
     // (a guest has no goals and no friends: the way to them is an account)
     if (NEEDS_ACCOUNT.includes(page) && !this.signedIn) page = 'account';
     if (page === 'room' && !this.session.room) page = 'play';
+    if (page === 'admin' && !(this.signedIn && this.client.admin)) page = 'play';
+    if (this.page === 'admin' && page !== 'admin') this.adminPage.close();
     if (this.page === 'play' && page !== 'play') this.play.close();
     if (this.page === 'room' && page !== 'room') this.lobby.close();
     if (this.page === 'friends' && page !== 'friends') this.friendsPage.close();
@@ -513,6 +521,7 @@ export class Hub {
       this.play.close();
       this.lobby.close();
       this.friendsPage.close();
+      this.adminPage.close();
       const box = el('div', 'hub-part hub-offline');
       box.append(el('h3', '', failText('offline')));
       if (this.hooks.dev) box.append(el('p', 'settings-note', 'Start it with: npm run server'));
@@ -540,6 +549,9 @@ export class Hub {
     } else if (page === 'friends') {
       this.slot.replaceChildren(this.friendsPage.root);
       this.friendsPage.open();
+    } else if (page === 'admin') {
+      this.slot.replaceChildren(this.adminPage.root);
+      this.adminPage.open();
     } else {
       this.slot.replaceChildren(this.account.root);
       this.account.open(this.signedIn);
@@ -554,6 +566,13 @@ export class Hub {
     this.drainBar.hidden = !on;
     const text = on ? drainLine(at - Date.now()) : '';
     if (this.drainBar.textContent !== text) this.drainBar.textContent = text;
+  }
+
+  /** Whether who is signed in is an admin changed (the server said): the Admin entry comes or goes, and its page with it. */
+  adminChanged(): void {
+    if (!this.open) return;
+    if (this.page === 'admin' && !this.client.admin) this.show_('play');
+    else this.draw();
   }
 
   /** An admin gave the account another name: said, and who is signed in is asked anew. */
@@ -612,7 +631,7 @@ export class Hub {
       this.card.title = 'What you show by your name';
     }
     // ---- the side menu
-    const pages: (readonly [HubPage, string, string])[] = [...(room ? [['room', `Room ${room.state.code}`, 'the lobby: seats, teams, Ready'] as const] : []), ...PAGES];
+    const pages: (readonly [HubPage, string, string])[] = [...(room ? [['room', `Room ${room.state.code}`, 'the lobby: seats, teams, Ready'] as const] : []), ...PAGES, ...(!guest && this.client.admin ? [ADMIN_PAGE] : [])];
     this.menu.replaceChildren(
       ...pages.map(([id, name, about]) => {
         const locked = guest && NEEDS_ACCOUNT.includes(id);
