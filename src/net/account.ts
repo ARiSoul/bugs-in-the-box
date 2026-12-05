@@ -311,8 +311,9 @@ export class AccountClient {
     return this.call('GET', `/api/admin/stats${reset ? '?reset=1' : ''}`);
   }
 
-  adminPlayer(name: string): Promise<Answer<AdminPlayer>> {
-    return this.call('GET', `/api/admin/player?name=${encodeURIComponent(name)}`);
+  /** A player by its whole name, or its whole email (in a body: no address in a log holds an email). */
+  adminPlayer(find: string): Promise<Answer<AdminPlayer>> {
+    return this.call('POST', '/api/admin/player', { find });
   }
 
   adminHistory(offset = 0): Promise<Answer<AdminHistory>> {

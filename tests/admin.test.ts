@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { HISTORY_PAGE, undoRefusal, type AdminEntry, type AdminPlayer, type AdminWhat } from '../src/net/admin';
+import { HISTORY_PAGE, LOOKUP_ONCE_MS, undoRefusal, type AdminEntry, type AdminPlayer, type AdminWhat } from '../src/net/admin';
 import { Api } from '../server/api';
 import { LogMailer } from '../server/mail';
 import { DELETED_NAME, SqliteStore } from '../server/store';
@@ -68,7 +68,8 @@ const ROUTES: readonly (readonly [string, string, unknown?])[] = [
   ['POST', '/api/admin/drain', { minutes: null }],
   ['GET', '/api/admin/stats'],
   ['GET', '/api/admin/stats?reset=1'],
-  ['GET', '/api/admin/player?name=Eva'],
+  ['POST', '/api/admin/player', { find: 'Eva' }],
+  ['POST', '/api/admin/player', { find: 'eva@example.pt' }],
   ['GET', '/api/admin/history'],
   ['POST', '/api/admin/undo', { id: 1 }],
   ['GET', '/api/admin/anything-else'],
@@ -91,12 +92,12 @@ describe('the admin routes are an admin\'s only', () => {
     expect(w.online.draining()).toBeNull();
     expect(w.store.reports(10)[0].handled).toBe(false);
     // (and the admin does get them)
-    expect((await call('GET', '/api/admin/player?name=Eva', undefined, boss)).status).toBe(200);
+    expect((await call('POST', '/api/admin/player', { find: 'Eva' }, boss)).status).toBe(200);
   });
 });
 
-describe('what an admin may know of a player (§11.7)', () => {
-  it('the name, since when, confirmed, admin, online, the ban, the reports about them: no email, no id', async () => {
+describe('what an admin may know of a player (§11.7, D70)', () => {
+  it('the name, the email, since when, confirmed, admin, online, the ban, the reports about them: no id', async () => {
     const { w, call, boss } = await office();
     const eva = w.users[2];
     const reported = w.time.now - 5;
@@ -105,24 +106,109 @@ describe('what an admin may know of a player (§11.7)', () => {
     const c = new Client(w);
     expect(c.hello({ session: w.sessions[2] })).toBe('ok');
     await call('POST', '/api/admin/ban', { name: 'Ana', reason: 'spoiling', days: 2 }, boss);
-    const r = await call('GET', '/api/admin/player?name=eva', undefined, boss);
+    const r = await call('POST', '/api/admin/player', { find: 'eva' }, boss);
     expect(r.status).toBe(200);
     const p = r.body as unknown as AdminPlayer;
-    expect(Object.keys(p).sort()).toEqual(['admin', 'ban', 'confirmed', 'created', 'name', 'online', 'reports']);
-    expect(p).toMatchObject({ name: 'Eva', created: 0, confirmed: true, admin: false, online: true, ban: null });
+    expect(Object.keys(p).sort()).toEqual(['admin', 'ban', 'confirmed', 'created', 'email', 'name', 'online', 'reports']);
+    expect(p).toMatchObject({ name: 'Eva', email: 'eva@example.pt', created: 0, confirmed: true, admin: false, online: true, ban: null });
     expect(p.reports).toEqual([{ id: 1, by: 'Ana', about: 'Eva', now: 'Eva', room: 'ABCD', match: 7, reason: 'rude', created: reported, handled: false }]);
-    // (nothing of the answer holds an email, whoever's)
-    expect(JSON.stringify(r.body)).not.toContain('@');
-    expect(JSON.stringify(r.body)).not.toContain('example.pt');
-    const ana = (await call('GET', '/api/admin/player?name=Ana', undefined, boss)).body as unknown as AdminPlayer;
+    // (the account's own email, and nobody else's: not the reporter's, not the admin's)
+    expect(JSON.stringify(r.body).match(/[\w.]+@[\w.]+/g)).toEqual(['eva@example.pt']);
+    const ana = (await call('POST', '/api/admin/player', { find: 'Ana' }, boss)).body as unknown as AdminPlayer;
     expect(ana.online).toBe(false);
     expect(ana.ban).toEqual({ until: w.time.now + 2 * DAY, reason: 'spoiling', by: 'Boss', created: w.time.now });
-    expect(((await call('GET', '/api/admin/player?name=Boss', undefined, boss)).body as unknown as AdminPlayer).admin).toBe(true);
-    // (nobody: one answer, for a name that is none and one that could be none)
-    for (const name of ['Nobody', '', 'x', 'ana@example.pt', "a'; DROP"]) {
-      const none = await call('GET', `/api/admin/player?name=${encodeURIComponent(name)}`, undefined, boss);
-      expect([none.status, none.body], name).toEqual([404, { error: 'no such player' }]);
+    expect(((await call('POST', '/api/admin/player', { find: 'Boss' }, boss)).body as unknown as AdminPlayer).admin).toBe(true);
+    // (an account made by Discord has no email)
+    w.store.createUser('Dina', null, null, 'discord-1', 5);
+    expect(((await call('POST', '/api/admin/player', { find: 'Dina' }, boss)).body as unknown as AdminPlayer).email).toBeNull();
+  });
+
+  it('found by the whole email, whatever its case; nobody: one answer for a name and for an email; nothing by a part', async () => {
+    const { w, call, boss } = await office();
+    for (const find of ['eva@example.pt', ' EVA@Example.PT ']) {
+      const r = await call('POST', '/api/admin/player', { find }, boss);
+      expect([r.status, r.body.name, r.body.email], find).toEqual([200, 'Eva', 'eva@example.pt']);
     }
+    // (one email, one account: the store keeps emails unique, and an account made by Discord has none)
+    expect(w.store.createUser('Eva Two', 'eva@example.pt', 'h', null, 5)).toBeNull();
+    for (const find of ['Nobody', '', 'x', 'nobody@example.pt', 'eva@', '@example.pt', 'eva@example', 'eva', '%@example.pt', "a'; DROP", 'e_a@example.pt']) {
+      if (find === 'eva') continue;
+      const none = await call('POST', '/api/admin/player', { find }, boss);
+      expect([none.status, none.body], find).toEqual([404, { error: 'no such player' }]);
+    }
+    // (the old way of asking, in the address, is no route: an email is never in an address)
+    expect((await call('GET', '/api/admin/player?name=Eva', undefined, boss)).status).toBe(404);
+    expect((await call('POST', '/api/admin/player', undefined, boss)).status).toBe(404);
+  });
+
+  it('an email read by an admin is written in the history: the account, never the email; once in ten minutes', async () => {
+    const { w, call, boss, history, undo } = await office();
+    const find = (q: string, token = boss): Promise<Answer> => call('POST', '/api/admin/player', { find: q }, token);
+    const whats = async (): Promise<unknown[]> => (await history()).map((e) => e.what).reverse();
+    await find('Eva');
+    expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }]);
+    // (the page reads the account again after each thing done: no second entry within the window)
+    w.time.now += 60_000;
+    await find('Eva');
+    await find('eva');
+    expect((await whats()).length).toBe(1);
+    // (by its email: written, though it was just looked up by name; and then again by name, nothing more)
+    await find('eva@example.pt');
+    await find('EVA@example.pt');
+    await find('Eva');
+    expect(await whats()).toEqual([{ kind: 'lookup', name: 'Eva', by: 'name' }, { kind: 'lookup', name: 'Eva', by: 'email' }]);
+    // (another account; an email that is nobody's: both written, the second with no name and no email)
+    await find('Ana');
+    await find('nobody@example.pt');
+    await find('nobody-else@example.pt');
+    expect((await whats()).slice(2)).toEqual([{ kind: 'lookup', name: 'Ana', by: 'name' }, { kind: 'lookup', name: '', by: 'email' }]);
+    // (a name that is nobody's shows nothing: not written; nor an account with no email)
+    w.store.createUser('Dina', null, null, 'discord-1', 5);
+    await find('Nobody');
+    await find('Dina');
+    expect((await whats()).length).toBe(4);
+    // (after the window: written again; another admin: its own entry)
+    w.time.now += LOOKUP_ONCE_MS + 1;
+    await find('Eva');
+    expect((await whats()).length).toBe(5);
+    w.store.setAdmin('Ana', true);
+    await find('Eva', w.sessions[1]);
+    const all = await history();
+    expect([all.length, all[0].by, all[0].what]).toEqual([6, 'Ana', { kind: 'lookup', name: 'Eva', by: 'name' }]);
+    // (no entry holds an email; none is undone)
+    expect(JSON.stringify(all)).not.toContain('@');
+    for (const e of all) expect((await undo(e.id)).body.error).toBe('a look-up is not undone');
+    expect(undoRefusal({ what: { kind: 'lookup', name: 'Eva', by: 'email' }, undone: null })).toBe('a look-up is not undone');
+    // (the account deleted: its name goes from the entries; its own export never held them)
+    const mine = await call('GET', '/api/me/export', undefined, w.sessions[2]);
+    expect(mine.status).toBe(200);
+    expect(JSON.stringify(mine.body)).not.toMatch(/lookup|admin_log|Boss/);
+    w.store.deleteUser(w.users[2].id, null, w.time.now);
+    expect(JSON.stringify(await history())).not.toContain('Eva');
+  });
+
+  it("no other answer carries another account's email: the public routes, the friends', an account's own, the admin's others", async () => {
+    const { w, call, boss, ana } = await office();
+    const eva = w.users[2];
+    w.store.addFriend(w.users[1].id, eva.id, w.time.now);
+    w.store.addReport({ by: eva.id, about: w.users[1].id, aboutName: 'Ana', room: 'ABCD', match: null, reason: 'rude', created: w.time.now });
+    const match = w.store.addMatch({ code: 'K7QF', ranked: false, started: 1, ended: 2, scenario: 'desk', players: [{ seat: 0, user: w.users[1].id, name: 'Ana', species: 'ant', place: 1, left: false, stats: {}, ratings: {} }, { seat: 1, user: eva.id, name: 'Eva', species: 'bee', place: 2, left: false, stats: {}, ratings: {} }] }, '{}', '[]');
+    await call('POST', '/api/friends/request', { to: 'Boss' }, ana);
+    await call('POST', '/api/friends/request', { to: 'eva@example.pt' }, boss);
+    await call('POST', '/api/admin/ban', { name: 'Eva', reason: 'x', days: 1 }, boss);
+    await call('POST', '/api/admin/player', { find: 'eva@example.pt' }, boss);
+    // (as Ana, an account that is no admin: her own email only, and only where it is hers to read)
+    const own = new Set(['GET /api/me', 'GET /api/me/export']);
+    for (const [method, path] of [['GET', '/api/info'], ['GET', '/api/rooms'], ['GET', '/api/rankings'], ['GET', '/api/players/Eva'], ['GET', '/api/players/Boss'], ['GET', `/api/matches/${match}`], ['GET', '/api/me'], ['GET', '/api/me/export'], ['GET', '/api/goals'], ['GET', '/api/friends']] as const) {
+      const r = await call(method, path, undefined, ana);
+      const emails = JSON.stringify(r.body).match(/[\w.+-]+@[\w.-]+/g) ?? [];
+      expect(emails.filter((e) => !(own.has(`${method} ${path}`) && e === 'ana@example.pt')), `${method} ${path}`).toEqual([]);
+      expect(JSON.stringify(r.body), `${method} ${path}`).not.toContain('eva@example.pt');
+    }
+    // (the admin's other calls: none)
+    for (const path of ['/api/admin/reports', '/api/admin/history', '/api/admin/stats', '/api/admin/config']) expect(JSON.stringify((await call('GET', path, undefined, boss)).body), path).not.toContain('@');
+    // (the friends' page of the one who asked by email keeps what they typed, their own doing; the other side has none)
+    expect(JSON.stringify((await call('GET', '/api/friends', undefined, w.sessions[2])).body)).not.toContain('@');
   });
 });
 

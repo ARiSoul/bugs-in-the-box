@@ -3,7 +3,7 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import { SPECIES } from '../src/game/species';
 import { TUNING } from '../src/game/tuning';
 import { emailWhy, NAME_RULE, passwordWhy, readTeams } from '../src/net/accounts';
-import { HISTORY_PAGE, undoRefusal, type AdminEntry, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminWhat } from '../src/net/admin';
+import { HISTORY_PAGE, isEmailQuery, LOOKUP_ONCE_MS, undoRefusal, type AdminEntry, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminWhat } from '../src/net/admin';
 import { levelOf } from '../src/game/progress';
 import { PROTOCOL2 } from '../src/net/protocol2';
 import type { RoomRow } from '../src/net/protocol2';
@@ -182,8 +182,10 @@ export function banLine(b: { readonly until: number | null; readonly reason: str
  *   in a week, the names that clash, the bans), `POST /api/admin/reports` `{ id, handled }`; `POST /api/admin/ban`
  *   `{ name, reason, days }` (`days` null: for good; `{ name, off: true }`: lifted); `POST /api/admin/rename`
  *   `{ name, to }` (no `to`: "Player 48213"); `POST /api/admin/drain` `{ minutes }` (null: not after all);
- *   `GET /api/admin/stats` (`?reset=1`: measured anew from now); `GET /api/admin/player?name=` (what an admin may
- *   know of a player: no email, §11.7); every one of those that changes something is written down:
+ *   `GET /api/admin/stats` (`?reset=1`: measured anew from now); `POST /api/admin/player` `{ find }` (what an admin
+ *   may know of a player, found by its whole name or its whole email: its email too, §11.7, D70; asked in a body, so
+ *   that no address in a log holds an email); every one of those that changes something, and every reading of an
+ *   email, is written down:
  *   `GET /api/admin/history?offset=&limit=` (the newest first), `POST /api/admin/undo` `{ id }` (an entry put back,
  *   where that has a meaning and nothing changed since: 409 and why, else);
  * - anyone's: `GET /api/rankings?scope=all|<species>&offset&limit` (and where one signed in stands),
@@ -551,7 +553,7 @@ export class Api {
   /** An entry of the history as an admin reads it: an account deleted since is not named. */
   private entry(r: AdminLogRow): AdminEntry {
     const gone = r.target !== null && !this.store.userById(r.target);
-    const scrub = (w: AdminWhat): AdminWhat => (!gone ? w : w.kind === 'ban' || w.kind === 'unban' ? { ...w, name: DELETED_NAME } : w.kind === 'rename' ? { ...w, from: DELETED_NAME, to: DELETED_NAME } : w.kind === 'report' ? { ...w, about: DELETED_NAME } : w.kind === 'undo' ? { ...w, what: scrub(w.what) } : w);
+    const scrub = (w: AdminWhat): AdminWhat => (!gone ? w : w.kind === 'ban' || w.kind === 'unban' ? { ...w, name: DELETED_NAME } : w.kind === 'rename' ? { ...w, from: DELETED_NAME, to: DELETED_NAME } : w.kind === 'report' ? { ...w, about: DELETED_NAME } : w.kind === 'lookup' ? { ...w, name: w.name === '' ? '' : DELETED_NAME } : w.kind === 'undo' ? { ...w, what: scrub(w.what) } : w);
     return { id: r.id, at: r.at, by: this.store.userById(r.by)?.name ?? DELETED_NAME, what: scrub(JSON.parse(r.what) as AdminWhat), undone: r.undone };
   }
 
@@ -629,14 +631,26 @@ export class Api {
       const offset = int('offset', 0, Number.MAX_SAFE_INTEGER, 0);
       return send(res, 200, { entries: this.store.adminLog(offset, int('limit', 1, HISTORY_PAGE, HISTORY_PAGE)).map((r) => this.entry(r)), total: this.store.adminLogCount(), offset } satisfies AdminHistory);
     }
-    // (what an admin may know of a player: no email and no id, §11.7)
-    if (route === 'GET /api/admin/player') {
-      const name = url.searchParams.get('name') ?? '';
-      const u = NAME_RULE.test(name) ? this.store.userByName(name) : null;
+    const body = (await this.body(req)) ?? {};
+    const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
+    // (what an admin may know of a player, by its whole name or its whole email: the email too, and no id; §11.7, D70)
+    if (route === 'POST /api/admin/player') {
+      const find = str('find').trim();
+      const byEmail = isEmailQuery(find);
+      const u = byEmail ? this.store.userByEmail(find.toLowerCase()) : NAME_RULE.test(find) ? this.store.userByName(find) : null;
+      // (an admin's reading of personal data leaves a trace: a look-up by email, found or not, and one that shows an
+      // email; the account's name, never the email; once in a while for the same admin, account and way)
+      if (byEmail || u?.email) {
+        const entry = (by: 'name' | 'email'): string => JSON.stringify({ kind: 'lookup', name: u?.name ?? '', by } satisfies AdminWhat);
+        const has = (by: 'name' | 'email'): boolean => this.store.adminLogHas(admin.id, u?.id ?? null, entry(by), now - LOOKUP_ONCE_MS);
+        // (one by its name, after one by its email, is the page reading the same account again)
+        if (!(has('email') || (!byEmail && has('name')))) this.store.addAdminLog({ at: now, by: admin.id, target: u?.id ?? null, what: entry(byEmail ? 'email' : 'name') });
+      }
       if (!u) return send(res, 404, { error: 'no such player' });
       const ban = this.store.banOf(u.id, now);
       return send(res, 200, {
         name: u.name,
+        email: u.email,
         created: u.created,
         confirmed: u.confirmed,
         admin: u.admin,
@@ -645,8 +659,6 @@ export class Api {
         reports: this.store.reportsAbout(u.id, 50).map((r) => this.reportOf(r)),
       } satisfies AdminPlayer);
     }
-    const body = (await this.body(req)) ?? {};
-    const str = (k: string): string => (typeof body[k] === 'string' ? (body[k] as string) : '');
     if (route === 'POST /api/admin/undo') {
       const r = typeof body.id === 'number' ? this.store.adminLogById(body.id) : null;
       if (!r) return send(res, 404, { error: 'no such entry' });

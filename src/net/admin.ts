@@ -16,6 +16,11 @@ export type AdminWhat =
   | { readonly kind: 'drain'; readonly until: number | null }
   /** A report dealt with (`handled`), or open again. */
   | { readonly kind: 'report'; readonly report: number; readonly handled: boolean; readonly about: string }
+  /**
+   * An account's personal data read by an admin (its email shown; or an email searched for): which account (''
+   * with `by` 'email': the email searched for is no account's). Never the email itself.
+   */
+  | { readonly kind: 'lookup'; readonly name: string; readonly by: 'name' | 'email' }
   /** An entry undone: which, and what it was. */
   | { readonly kind: 'undo'; readonly of: number; readonly what: AdminWhat };
 
@@ -49,6 +54,7 @@ export function undoRefusal(e: Pick<AdminEntry, 'what' | 'undone'>): string {
   if (e.undone !== null) return 'undone already';
   const w = e.what;
   if (w.kind === 'undo') return 'an undo is not undone: do the thing again';
+  if (w.kind === 'lookup') return 'a look-up is not undone';
   if (w.kind === 'unban') return 'a lifted ban is not put back by an undo: that is a new ban, which an admin gives on purpose';
   if (w.kind === 'drain' && w.until === null) return 'a restart called off is not set again by an undo: set it again, with its minutes';
   return '';
@@ -87,12 +93,23 @@ export interface AdminReports {
 }
 
 /**
- * What an admin may know of a player (docs/ONLINE_PLAN.md, §11.7: an email is seen only by its owner, so there is none
- * here, nor an account id): the name, since when, whether its email is confirmed, whether it is an admin, whether it is
- * connected now, its ban, the reports about it.
+ * How long (ms) the same admin's look-up of the same account, found the same way, writes no second entry in the
+ * history: the admin page reads a player again after each thing done to it.
+ */
+export const LOOKUP_ONCE_MS = 10 * 60_000;
+
+/** What is searched for is an email (it holds an `@`), not a name. */
+export const isEmailQuery = (find: string): boolean => find.includes('@');
+
+/**
+ * What an admin may know of a player (docs/ONLINE_PLAN.md, §11.7, D70: an admin sees an account's email here, for
+ * support and security, and nowhere else; each time is written in the history): the name, the email (null: an account
+ * made by Discord has none), whether it is confirmed, since when, whether it is an admin, whether it is connected now,
+ * its ban, the reports about it. No account id.
  */
 export interface AdminPlayer {
   readonly name: string;
+  readonly email: string | null;
   readonly created: number;
   readonly confirmed: boolean;
   readonly admin: boolean;
