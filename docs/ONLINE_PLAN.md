@@ -1336,7 +1336,15 @@ For one small Node process the aim is: cheap to refuse, bounded memory, no singl
 
 ### 11.7 Privacy
 
-- Emails are seen only by their owner (`ownUser`). No list, page, room or message of the protocol carries one.
+- Emails are seen only by their owner (`ownUser`), with one exception (D70): an admin, in the admin's player
+  look-up, for support and security. Nowhere else: no list, page, room or message of the protocol carries one, nor a
+  ranking, the export of another account, another admin call, or a line of the server's log.
+- D70. **An admin may see an account's email, and find an account by its email** (the owner's decision, 2026-12-05;
+  before it, nobody but the owner saw one). Only in the look-up (`POST /api/admin/player {find}`: a whole name, or a
+  whole email, case-folded; no search by a part, no list of emails; asked in a body, so that no address holds an
+  email). An admin's reading of personal data leaves a trace: every look-up by email, found or not, and every look-up
+  that showed an email, is an entry of the admin history (who, when, which account: its name, never the email), with
+  no undo; the same admin reading the same account again within 10 minutes writes no second entry.
 - Account ids never leave the server in room messages (members have small per-room ids); friends are referred to by
   a friendship id.
 - Matches are public by id as today (no setup, no inputs, no account ids).
@@ -1703,6 +1711,7 @@ Each has a recommendation; the plan above assumes it.
 | O16 | **Alone in a casual Quick Match room: "Play the computer now"** (D56). | **Yes**, with its line that it counts for goals and experience and not for rankings. It is the player's own click, so it is not the silent routing that was refused. | No button: the player goes back and picks the solo tile themselves. |
 | O17 | **A guest who signs up or in on the results gets that match's experience and any goals it moves** (D65). | **Yes**: one match, held 30 minutes, counted at the claim. The best moment to ask for an account is right after a good match. | No: an account starts from its next match (simpler; the results then only say what an account would give). |
 | O18 | **Creature levels in casual Quick Match rooms** (D16). | **Off.** The first match against a person is on equal terms; hosted casual rooms keep the host's choice (default on), and the solo room keeps levels on. | On (as hosted rooms): progress shows everywhere, and a new player or a guest at creature level 1 meets levelled accounts in their first human match. |
+| O19 | **May an admin see an account's email?** (decided 2026-12-05) | **Yes, in the admin's player look-up only, for support and security** (D70): the look-up finds by name or by the whole email, shows the email, and every such reading is written in the admin history. | Nobody but the owner sees it (the plan until this date): support cannot find an account by the address its owner writes from. |
 
 ---
 

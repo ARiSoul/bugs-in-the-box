@@ -285,6 +285,8 @@ export interface Store extends ConfigStore {
   adminLog(offset: number, limit: number): AdminLogRow[];
   adminLogCount(): number;
   adminLogById(id: number): AdminLogRow | null;
+  /** Whether `by` wrote this very entry (`what`, about `target`) since `since`. */
+  adminLogHas(by: number, target: number | null, what: string, since: number): boolean;
   /** An entry was undone, by the entry `by`. */
   setAdminLogUndone(id: number, by: number): void;
   /** An account left a ranked match (§11.4). */
@@ -479,6 +481,10 @@ export class SqliteStore implements Store {
   adminLogById(id: number): AdminLogRow | null {
     const r = this.db.prepare('SELECT id, at, by, target, what, undone FROM admin_log WHERE id = ?').get(id) as Record<string, unknown> | undefined;
     return r ? logRow(r) : null;
+  }
+
+  adminLogHas(by: number, target: number | null, what: string, since: number): boolean {
+    return this.db.prepare('SELECT 1 FROM admin_log WHERE by = ? AND target IS ? AND what = ? AND at >= ? LIMIT 1').get(by, target, what, since) !== undefined;
   }
 
   setAdminLogUndone(id: number, by: number): void {

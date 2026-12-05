@@ -50,12 +50,13 @@ describe('reports', () => {
 });
 
 describe('a player', () => {
-  const p: AdminPlayer = { name: 'Eva', created: T, confirmed: true, admin: false, online: true, ban: null, reports: [] };
+  const p: AdminPlayer = { name: 'Eva', email: 'eva@example.pt', created: T, confirmed: true, admin: false, online: true, ban: null, reports: [] };
 
   it('what an admin reads: since when, confirmed, online, the ban, the reports; nothing else', () => {
-    expect(playerLines(p)).toEqual(['Account since 2026-12-05 09:30 UTC', 'Email confirmed', 'Online now', 'Not banned', 'No reports about them']);
+    expect(playerLines(p)).toEqual(['Email: eva@example.pt (confirmed)', 'Account since 2026-12-05 09:30 UTC', 'Online now', 'Not banned', 'No reports about them']);
+    expect(playerLines({ ...p, email: null })[0]).toBe('No email (an account made with Discord)');
     const q: AdminPlayer = { ...p, confirmed: false, online: false, admin: true, ban: { until: T + DAY, reason: 'spoiling', by: 'Boss', created: T }, reports: [report(), report({ id: 2, handled: true })] };
-    expect(playerLines(q)).toEqual(['Account since 2026-12-05 09:30 UTC', 'Email not confirmed', 'Not online', 'An admin', 'Banned until 2026-12-06 09:30 UTC: spoiling (by Boss, 2026-12-05 09:30 UTC)', '2 reports about them (1 not handled)']);
+    expect(playerLines(q)).toEqual(['Email: eva@example.pt (not confirmed)', 'Account since 2026-12-05 09:30 UTC', 'Not online', 'An admin', 'Banned until 2026-12-06 09:30 UTC: spoiling (by Boss, 2026-12-05 09:30 UTC)', '2 reports about them (1 not handled)']);
     expect(playerLines({ ...p, ban: { until: null, reason: 'x', by: null, created: T }, reports: [report()] }).slice(3)).toEqual(['Banned for good: x', '1 report about them (1 not handled)']);
   });
 
@@ -119,6 +120,9 @@ describe('the history tab', () => {
     expect(whatLine({ kind: 'report', report: 3, handled: true, about: 'Eva' })).toBe('Handled report 3 (about Eva)');
     expect(whatLine({ kind: 'report', report: 3, handled: false, about: 'Eva' })).toBe('Opened report 3 again (about Eva)');
     expect(whatLine({ kind: 'undo', of: 2, what: { kind: 'rename', from: 'Eva', to: 'Evita' } })).toBe('Undid entry 2: Renamed Eva → Evita');
+    expect(whatLine({ kind: 'lookup', name: 'Eva', by: 'name' })).toBe('Looked Eva up, and saw its email');
+    expect(whatLine({ kind: 'lookup', name: 'Eva', by: 'email' })).toBe('Found Eva by its email');
+    expect(whatLine({ kind: 'lookup', name: '', by: 'email' })).toBe('Looked for an email that is no account’s');
     expect(entryLine(entry({ kind: 'drain', until: null }, 9))).toEqual({ head: '2026-12-05 09:30 UTC · Boss', text: 'Called the restart off', undone: 'undone (entry 9)' });
   });
 
@@ -131,6 +135,7 @@ describe('the history tab', () => {
     const lift = undoOf(entry({ kind: 'unban', name: 'Eva', until: null, reason: 'x' }));
     expect([lift.may, lift.why]).toEqual([false, expect.stringContaining('a new ban, which an admin gives on purpose')]);
     expect(undoOf(entry({ kind: 'drain', until: null })).may).toBe(false);
+    expect(undoOf(entry({ kind: 'lookup', name: 'Eva', by: 'email' }))).toEqual({ may: false, why: 'a look-up is not undone' });
     expect(undoOf(entry({ kind: 'undo', of: 1, what: { kind: 'drain', until: T } })).may).toBe(false);
     // (one undone already: no button, and its row says by which entry, not why)
     expect(undoOf(entry({ kind: 'rename', from: 'a', to: 'b' }, 7))).toEqual({ may: false, why: '' });

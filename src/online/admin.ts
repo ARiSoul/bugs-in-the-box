@@ -102,8 +102,8 @@ export const reportTarget = (r: AdminReport): string | null => r.now;
 /** What an admin reads of a player, a line each. */
 export function playerLines(p: AdminPlayer): string[] {
   return [
+    p.email === null ? 'No email (an account made with Discord)' : `Email: ${p.email} (${p.confirmed ? 'confirmed' : 'not confirmed'})`,
     `Account since ${when(p.created)}`,
-    p.confirmed ? 'Email confirmed' : 'Email not confirmed',
     p.online ? 'Online now' : 'Not online',
     ...(p.admin ? ['An admin'] : []),
     p.ban ? `Banned ${banTill(p.ban.until)}: ${p.ban.reason}${p.ban.by ? ` (by ${p.ban.by}, ${when(p.ban.created)})` : ''}` : 'Not banned',
@@ -199,6 +199,7 @@ export function whatLine(w: AdminWhat, labels: ReadonlyMap<string, string> = new
   if (w.kind === 'rename') return `Renamed ${w.from} → ${w.to}`;
   if (w.kind === 'drain') return w.until === null ? 'Called the restart off' : `Set the server to restart at ${when(w.until)}`;
   if (w.kind === 'report') return w.handled ? `Handled report ${w.report} (about ${w.about})` : `Opened report ${w.report} again (about ${w.about})`;
+  if (w.kind === 'lookup') return w.name === '' ? 'Looked for an email that is no account’s' : w.by === 'email' ? `Found ${w.name} by its email` : `Looked ${w.name} up, and saw its email`;
   return `Undid entry ${w.of}: ${whatLine(w.what, labels)}`;
 }
 

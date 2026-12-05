@@ -1,5 +1,5 @@
 import type { AccountClient, Answer } from '../../net/account';
-import { HISTORY_PAGE, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminSetting, type AdminStats } from '../../net/admin';
+import { HISTORY_PAGE, isEmailQuery, type AdminHistory, type AdminPlayer, type AdminReport, type AdminReports, type AdminSetting, type AdminStats } from '../../net/admin';
 import { ADMIN_TABS, banDays, banTill, banWhy, drainMinutes, entryLine, groupOf, pageOf, playerLines, playerMay, reasonText, reportLine, reportsShown, reportTarget, settingGroups, settingHelp, statRows, sureOf, undoOf, when, type AdminAct, type AdminTab, type ReportFilter } from '../../online/admin';
 import { settingRow } from '../tuning';
 import { button, el } from './dom';
@@ -273,7 +273,7 @@ export class AdminPage {
     if (r.ok) this.player = r.value;
     else if (tell) {
       this.player = null;
-      this.say(r.why === 'no such player' ? `No player is named "${name}".` : `Not done: ${r.why}.`);
+      this.say(r.why === 'no such player' ? (isEmailQuery(name) ? 'No account has that email.' : `No player is named "${name}".`) : `Not done: ${r.why}.`);
     }
     if (tell && this.up && this.tab === 'players') this.draw();
   }
@@ -281,7 +281,7 @@ export class AdminPage {
   private drawPlayers(): HTMLElement[] {
     const form = el('form', 'friends-add');
     const label = el('label');
-    const input = this.field('find', 'The player’s name, whole', 'find', 20);
+    const input = this.field('find', 'The player’s name, or email, whole', 'find', 254);
     label.append(el('span', '', 'Find a player'), input);
     const go = el('button', 'hub-go', 'Find');
     go.type = 'submit';
@@ -294,7 +294,8 @@ export class AdminPage {
       void this.find(name, true);
     });
     const p = this.player;
-    if (!p) return [form];
+    const about = el('p', 'settings-note', 'An email is shown for support and security only. Each time one is shown or searched for is written in the History.');
+    if (!p) return [form, about];
     const may = playerMay(p, this.hooks.me());
     const card = el('div', 'admin-player');
     card.append(el('h4', '', p.name), ...playerLines(p).map((line) => el('p', '', line)));
@@ -348,7 +349,7 @@ export class AdminPage {
     });
     card.append(rename);
     // ---- the reports about them
-    const out: HTMLElement[] = [form, card];
+    const out: HTMLElement[] = [form, about, card];
     if (p.reports.length > 0) out.push(el('i', 'friends-title', `Reports about ${p.name}`), ...p.reports.map((r) => this.reportRow(r)));
     return out;
   }
